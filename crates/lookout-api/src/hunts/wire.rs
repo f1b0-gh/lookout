@@ -13,7 +13,54 @@ pub(super) struct Create {
     start_us: i64,
     end_us: i64,
     lookups: Vec<Lookup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    event_filters: Vec<EventFilter>,
 }
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(super) struct EventFilter {
+    // Flattening requires an object at the JSON boundary, including in callbacks.
+    #[serde(flatten)]
+    term: EventTerm,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
+enum EventTerm {
+    Owner { value: String },
+    SrcIp { value: String },
+}
+
+impl EventFilter {
+    fn column(&self) -> &'static str {
+        match self.term {
+            EventTerm::Owner { .. } => "owner",
+            EventTerm::SrcIp { .. } => "src_ip",
+        }
+    }
+
+    fn validate(&self, profile: &Profile) -> Result<(), Reply> {
+        let valid = match &self.term {
+            EventTerm::Owner { value } => {
+                !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+            }
+            EventTerm::SrcIp { value } => {
+                value.len() <= 45 && value.parse::<std::net::IpAddr>().is_ok()
+            }
+        };
+        if !valid {
+            return Err(invalid());
+        }
+        if !profile
+            .payload_fields
+            .iter()
+            .any(|field| field == self.column())
+        {
+            return Err(error(403, "denied"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
@@ -120,6 +167,22 @@ impl Command {
         view.source_request_id = Some(id.to_owned());
         Ok(())
     }
+    pub(super) fn event_filters(&self) -> &[EventFilter] {
+        match self {
+            Self::Create(c) => &c.event_filters,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn worker_path(&self) -> &'static str {
+        match self {
+            Self::Create(c) if !c.event_filters.is_empty() => "/v1/hunts/filtered",
+            Self::Create(_) => "/v1/hunts",
+            Self::View(_) => "/v1/hunts/view",
+            Self::Release(_) => "/v1/hunts/release",
+        }
+    }
+
     pub(super) fn source_request(&self) -> Option<&str> {
         match self {
             Self::View(view) => view.source_request_id.as_deref(),
@@ -143,9 +206,14 @@ impl Command {
                     || x.start_us >= x.end_us
                     || x.hunt_reason.trim().is_empty()
                     || x.hunt_reason.len() > 4096
+                    || x.event_filters.len() > 2
+                    || matches!(x.event_filters.as_slice(), [a, b] if a.column() == b.column())
                     || !(1..=256).contains(&x.lookups.len())
                 {
                     return Err(invalid());
+                }
+                for filter in &x.event_filters {
+                    filter.validate(profile)?;
                 }
                 let mut labels = BTreeSet::new();
                 for lookup in &x.lookups {
@@ -624,6 +692,74 @@ mod tests {
         let problem: SearchProblem = serde_json::from_str(r#""private query or bearer""#).unwrap();
         assert_eq!(serde_json::to_value(problem).unwrap(), "search_unverified");
     }
+    #[test]
+    fn event_filters_require_projected_fields_and_preserve_ip_spelling() {
+        let body = json!({
+            "request_id":"00000000-0000-4000-8000-000000000001","hunt_reason":"find relay",
+            "start_us":0,"end_us":3,"lookups":[{"ioc":"item","definition":"pid",
+            "predicates":[{"scope":"component","name":"pid","op":"equal","value":1}]}]
+        });
+        let owner = json!({"field":"owner","value":"é".repeat(128)});
+        let ip = json!({"field":"src_ip","value":"2001:0DB8::1"});
+        let command = |filters: Value| {
+            let mut body = body.clone();
+            body["event_filters"] = filters;
+            Command::parse("/v1/hunts", body.to_string().as_bytes())
+        };
+        let filters = json!([owner, ip]);
+        let cmd = command(filters.clone()).ok().unwrap();
+        assert_eq!(
+            cmd.validate(&profile()).err().unwrap().status,
+            http::StatusCode::FORBIDDEN
+        );
+        let mut allowed = profile();
+        allowed
+            .payload_fields
+            .extend(["owner", "src_ip", "host_group"].map(str::to_owned));
+        assert!(cmd.validate(&allowed).is_ok());
+        let binding = Binding {
+            actor: Actor {
+                issuer: "idp".into(),
+                subject: "alice".into(),
+            },
+            authority_id: "lease".into(),
+            case_id: "case".into(),
+            request_id: cmd.request_id().map(str::to_owned),
+            tenant: "t".into(),
+            producer: "p".into(),
+            host_group: "dmz".into(),
+            event_filters: cmd.event_filters().to_vec(),
+        };
+        let encoded: Value =
+            serde_json::from_slice(&cmd.encode(&binding, ("s", "t"), 10).ok().unwrap()).unwrap();
+        assert_eq!(encoded["event_filters"], filters);
+        assert_eq!(cmd.worker_path(), "/v1/hunts/filtered");
+        let legacy = Command::parse("/v1/hunts", body.to_string().as_bytes())
+            .ok()
+            .unwrap();
+        assert_eq!(legacy.worker_path(), "/v1/hunts");
+        assert_eq!(
+            command(json!([])).ok().unwrap().worker_path(),
+            legacy.worker_path()
+        );
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!([["owner", "blue"]]),
+            json!([owner, owner]),
+            json!([owner, ip, owner]),
+            json!([{"field":"owner","value":"a","op":"equal"}]),
+            json!([{"field":"host_group","value":"dmz"}]),
+            json!([{"field":"owner","value":7}]),
+            json!([{"field":"owner","value":""}]),
+            json!([{"field":"owner","value":"é".repeat(129)}]),
+            json!([{"field":"owner","value":"a\u{85}"}]),
+            json!([{"field":"src_ip","value":"1.2.3.4/32"}]),
+            json!([{"field":"src_ip","value":"fe80::1%lo"}]),
+        ] {
+            assert!(command(bad).and_then(|cmd| cmd.validate(&allowed)).is_err());
+        }
+    }
     fn profile() -> Profile {
         serde_json::from_value(json!({"tenant":"t","producer":"p","host_group":"dmz","payload_fields":["message"],"definitions":{"pid":{"component:pid":"id"}}})).unwrap()
     }
@@ -647,6 +783,7 @@ mod tests {
             producer: "p".into(),
             host_group: "dmz".into(),
             request_id: None,
+            event_filters: vec![],
         };
         let value: Value =
             serde_json::from_slice(&cmd.encode(&binding, ("s", "t"), 1).ok().unwrap()).unwrap();
@@ -705,6 +842,7 @@ mod tests {
             authority_id: "xxx".into(),
             case_id: id.into(),
             request_id: Some(id.into()),
+            event_filters: vec![],
             tenant: "t".into(),
             producer: "p".into(),
             host_group: "dmz".into(),

@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
 import EventRows from './EventRows';
 import type { Row, Session } from '../workspace';
-import { diagnosticReason, diagnosticText, encodeLookup, huntTime, searchProblemText, sourceKey, statusText, type HuntPredicate, type HuntRequest, type HuntView } from '../hunts';
+import { diagnosticReason, diagnosticText, encodeLookup, eventFilters, huntTime, searchProblemText, sourceKey, statusText, type HuntPredicate, type HuntRequest, type HuntView } from '../hunts';
 
 type Indicator={label:string;encoded:string};
 const date=(us:number)=>new Date(Math.floor(us/1000)).toISOString();
@@ -9,6 +9,7 @@ const initialCondition=():HuntPredicate=>({scope:'component',op:'equal',name:'',
 export default function CaseHunts(props:{caseId:string;session:Session;from:string;to:string;readEvidence:(id:string,at:number,fields:string[])=>void}) {
   const [reason,setReason]=createSignal(''),[family,setFamily]=createSignal('');
   const [start,setStart]=createSignal(props.from),[end,setEnd]=createSignal(props.to);
+  const [owner,setOwner]=createSignal(''),[sourceIp,setSourceIp]=createSignal('');
   const [label,setLabel]=createSignal(''),[definition,setDefinition]=createSignal('');
   const [conditions,setConditions]=createSignal<HuntPredicate[]>([initialCondition()]);
   const [indicators,setIndicators]=createSignal<Indicator[]>([]);
@@ -103,7 +104,7 @@ export default function CaseHunts(props:{caseId:string;session:Session;from:stri
       const inputs=label()||definition()||!indicators().length?[...indicators(),indicator()]:indicators();
       const from=Date.parse(start()+'Z')*1000,to=Date.parse(end()+'Z')*1000;
       if(!reason().trim()||!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from>=to)throw new Error('Enter a hunt reason and an increasing UTC time window.');
-      const body=JSON.stringify({request_id:crypto.randomUUID(),hunt_id:family()||undefined,hunt_reason:reason(),start_us:from,end_us:to}).slice(0,-1)+',"lookups":['+inputs.map(i=>i.encoded).join(',')+']}';
+      const body=JSON.stringify({request_id:crypto.randomUUID(),hunt_id:family()||undefined,hunt_reason:reason(),start_us:from,end_us:to,event_filters:eventFilters(owner(),sourceIp())}).slice(0,-1)+',"lookups":['+inputs.map(i=>i.encoded).join(',')+']}';
       setPending({operation:'',body});void read('',body,true);
     }catch(e){setNotice((e as Error).message);}
   };
@@ -116,6 +117,10 @@ export default function CaseHunts(props:{caseId:string;session:Session;from:stri
       <div class="time-window"><label>Hunt start (UTC)<input type="datetime-local" required value={start()} onInput={e=>setStart(e.currentTarget.value)}/></label><label>Hunt end (UTC)<input type="datetime-local" required value={end()} onInput={e=>setEnd(e.currentTarget.value)}/></label></div>
       <Show when={view()?.requests.length}><label>Hunt<select value={family()} onChange={e=>setFamily(e.currentTarget.value)}><option value="">New hunt</option><For each={Array.from(new Map(view()?.requests.map(r=>[r.hunt_id,r])).values())}>{r=><option value={r.hunt_id}>{r.hunt_reason} · {r.hunt_id}</option>}</For></select></label></Show>
       <label>Hunt reason<textarea required maxlength={4096} value={reason()} onInput={e=>setReason(e.currentTarget.value)}/></label>
+      <fieldset><legend>Filter matching originals (optional)</legend>
+        <div class="time-window"><label>Original event owner<input maxlength={256} value={owner()} onInput={e=>setOwner(e.currentTarget.value)}/></label>
+          <label>Original source IP<input maxlength={45} value={sourceIp()} onInput={e=>setSourceIp(e.currentTarget.value)} placeholder="IPv4 or IPv6 address"/></label></div>
+      </fieldset>
       <label>Indicator label<input value={label()} onInput={e=>setLabel(e.currentTarget.value)}/></label>
       <label>Indicator definition<input value={definition()} onInput={e=>setDefinition(e.currentTarget.value)}/></label>
       <For each={conditions().map((_,i)=>i)}>{i=><div class="time-window">

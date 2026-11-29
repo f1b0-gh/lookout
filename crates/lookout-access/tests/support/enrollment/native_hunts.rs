@@ -130,6 +130,7 @@ async fn exercise(
         return retention::exercise(&cases, db, alice, &charlie, request_id).await;
     }
     let submit = json!({"request_id":request_id,"hunt_reason":"Investigate relay resolution","start_us":1700000000000000_i64,"end_us":1700000000000100_i64,
+        "event_filters":[{"field":"owner","value":"lab"},{"field":"src_ip","value":"192.0.2.1"}],
         "lookups":[{"ioc":"relay","definition":"name","predicates":[{"scope":"component","name":"name","op":"equal","value":"relay.example"}]}]});
     let read = json!({});
     assert_eq!(cases.post(None, false, "/view", &read).await?.0, 401);
@@ -137,6 +138,9 @@ async fn exercise(
     let (denied, hidden) = cases.authorized(&bob, "/view", &read).await?;
     assert_eq!(denied, 403, "narrow field and row grant returned {hidden}");
     assert!(hidden.get("requests").is_none() && hidden.get("rows").is_none());
+    let (status, refused) = cases.authorized(&bob, "", &submit).await?;
+    assert_eq!(status, 403, "narrow grant on filtered create: {refused}");
+    assert!(refused.get("requests").is_none() && refused.get("rows").is_none());
     let result = submit_ready(&cases, alice, &submit).await?;
     let rows = assert_rows(&result, &[request_id]);
     let shared_id: String = db
@@ -186,10 +190,33 @@ async fn exercise(
         assert_eq!(record["end_actor"], record["actor"]);
         assert!(record["ended_us"].is_i64());
     }
+    let absent_id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await?
+        .get(0);
+    let mut absent = submit.clone();
+    absent["request_id"] = json!(&absent_id);
+    absent["event_filters"][0]["value"] = json!("other-owner");
+    let empty = submit_ready(&cases, alice, &absent).await?;
+    let record = empty["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["request_id"] == absent_id)
+        .unwrap();
+    assert_eq!(record["matched_count"], 0);
+    assert_eq!(empty["rows"], json!([]));
+    assert_eq!(
+        cases
+            .authorized(alice, "/release", &json!({"request_id":absent_id}))
+            .await?
+            .0,
+        200
+    );
     db.execute("UPDATE lookout.membership SET active=false WHERE actor_id='00000000-0000-4000-8000-000000000002'",&[]).await?;
     assert_eq!(cases.post(Some(alice), true, "/view", &read).await?.0, 403);
     Ok(
-        json!({"create_status":200,"ready_count":4,"native_hot_read":true,"rows":rows,"two_signed_actors":true,"request_scoped_view":true,"first_release_retained_rows":true,"last_release_removed_rows":true,"narrow_grant_status":denied,"unauthenticated_status":401,"missing_csrf_status":403,"released":true,"reason_retained":true,"revoked_member_status":403}),
+        json!({"create_status":200,"ready_count":4,"native_hot_read":true,"rows":rows,"two_signed_actors":true,"request_scoped_view":true,"same_original_filters":{"matched":4,"wrong_owner":0,"narrow_grant_status":403},"first_release_retained_rows":true,"last_release_removed_rows":true,"narrow_grant_status":denied,"unauthenticated_status":401,"missing_csrf_status":403,"released":true,"reason_retained":true,"revoked_member_status":403}),
     )
 }
 

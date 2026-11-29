@@ -57,6 +57,43 @@ accepts opaque row, history and provenance cursors. The browser can continue old
 history or one row's provenance independently of the log page. A changed case
 revision invalidates the cursor and the first page is fetched again.
 
+In **Indicator hunts**, enter an **Original event owner** or **Original source IP**
+to narrow every indicator lookup in the request. This create request searches
+one hour for a DNS indicator on events owned by Blue Team with source address
+`2001:db8::7`.
+
+```json
+{
+  "request_id": "0947ec42-3f29-4f05-91da-48f0229cab51",
+  "hunt_reason": "Trace relay.example on Blue Team events",
+  "start_us": 1793491200000000,
+  "end_us": 1793494800000000,
+  "lookups": [{
+    "ioc": "relay.example",
+    "definition": "name",
+    "predicates": [{"scope": "component", "name": "name", "op": "equal", "value": "relay.example"}]
+  }],
+  "event_filters": [
+    {"field": "owner", "value": "Blue Team"},
+    {"field": "src_ip", "value": "2001:db8::7"}
+  ]
+}
+```
+
+All supplied filters must match the same original. Owner comparison is exact
+and case-sensitive, including spaces. The value must contain 1–256 UTF-8
+bytes and cannot contain control characters. Source IP accepts a single IPv4
+or IPv6 address. Equivalent IPv6 spellings match. A mapped IPv6 address
+retains its IPv6 identity. A missing or nonmatching field excludes the
+original. The selected fields must belong to the team's authorized
+`payload_fields`. Leaving both inputs empty preserves the ordinary hunt.
+Use the same filters, values and order when renewing or attaching a request.
+
+Filtered creates use the private worker route `/v1/hunts/filtered` with the
+ordinary create grant. An older worker refuses this route. Deploy the worker
+and search executable with event-filter support before enabling filtered
+creates in Lookout.
+
 Before continuing a protected effect the worker calls
 `POST /v1/authority/check` on the authority socket with the original
 `authority_id`, actor, case, tenant, producer, host group and request ID

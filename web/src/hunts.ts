@@ -34,6 +34,16 @@ function atom(input:string):string {
   }
   return JSON.stringify(input);
 }
+export function eventFilters(owner:string, sourceIp:string) {
+  const filters:{field:'owner'|'src_ip';value:string}[]=[];
+  if(owner) {
+    if(new TextEncoder().encode(owner).length>256 || /[\p{Cc}\p{Cs}]/u.test(owner))
+      throw new Error('Enter an event owner of at most 256 UTF-8 bytes without control characters.');
+    filters.push({field:'owner',value:owner});
+  }
+  if(sourceIp)filters.push({field:'src_ip',value:sourceIp});
+  return filters.length?filters:undefined;
+}
 export function encodeLookup(label:string,definition:string,conditions:HuntPredicate[]):string {
   if(!label.trim() || !definition.trim() || !conditions.length)throw new Error('Enter an indicator, its definition and at least one condition.');
   const predicates=conditions.map(p=>{

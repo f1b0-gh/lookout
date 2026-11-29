@@ -72,6 +72,8 @@ struct Binding {
     host_group: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    event_filters: Vec<wire::EventFilter>,
 }
 struct Authority {
     binding: Binding,
@@ -297,6 +299,7 @@ impl Service {
             producer: profile.producer.clone(),
             host_group: profile.host_group.clone(),
             request_id: command.request_id().map(str::to_owned),
+            event_filters: command.event_filters().to_vec(),
         };
         // A worker uses UTC time while this original lease has a monotonic
         // deadline. Translate the remaining budget once, rounding downward.
@@ -327,7 +330,7 @@ impl Service {
         hunts.install(authority.clone())?;
         let result = socket::worker(
             &hunts.config.worker_socket,
-            operation,
+            command.worker_path(),
             &bytes,
             &delivery.0,
             gate,
