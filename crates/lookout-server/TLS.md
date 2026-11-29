@@ -63,12 +63,9 @@ and choose a new path before retrying. Protect the operator account and its
 OpenSSL installation: this tool does not isolate malicious code running as that
 same account.
 
-No browser or system trust store is modified. Inspect and compare the exported
-root's fingerprint before explicitly importing it into the intended browser or
-test profile's certificate-authority trust settings. Import only the exported
-public certificate; never import or distribute either private key. Browser
-settings and system trust integration vary by platform. Remove the imported root
-when the demo is retired.
+Inspect the exported public root and compare its fingerprint with the deployment's
+CA before importing it into your browser. Remove the imported root when the demo
+is retired.
 
 ```sh
 openssl x509 -in "$LOOKOUT_RUN/lookout-root.pem" -noout -subject -dates -fingerprint -sha256
@@ -83,10 +80,23 @@ actually listening on the configured endpoint; adjust its port to match the
 deployment. Neither alone proves that a browser trusts the root or that an
 authenticated application read succeeds.
 
-For Chrome on Linux, import the verified public root for TLS server authentication
-in the current user's certificate store. Use the distribution's NSS tools when
-managing trust from the command line. A different NSS version can list the CA as
-trusted even when Chrome's installed library reads its trust flags as empty.
+For Chrome on Linux, start Chrome once to initialize its certificate store. Install
+the distribution's NSS tools (`libnss3-tools` on Debian or Ubuntu, `nss-tools` on
+Fedora), then import the public root as the desktop user:
+
+```sh
+python3 scripts/tls.py import-ca "$LOOKOUT_RUN/lookout-root.pem"
+```
+
+The command selects Chrome's existing per-user NSS database and prints the
+nickname, SHA-256 fingerprint and database path after verifying the import.
+Repeated imports reuse the same certificate, including one previously imported
+under another nickname. If NSS already contains a different certificate with the
+same CA subject, inspect the two fingerprints before retiring the old root.
+Use `--nss-db /absolute/path` to target another user-owned NSS database and
+`--certutil /absolute/path/to/certutil` to select the distribution executable.
+A different NSS version can list the CA as trusted even when Chrome's installed
+library reads its trust flags as empty.
 After import, open `https://localhost:4349/` and check the connection in Chrome's
 site information. If an existing window still shows **Not secure**, save any work,
 relaunch Chrome and check the same URL again.

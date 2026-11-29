@@ -106,6 +106,7 @@ CA or server private keys. Trust installation remains an explicit operator actio
 
 ```sh
 openssl x509 -in "$LOOKOUT_RUN/root.pem" -noout -subject -dates -fingerprint -sha256
+python3 scripts/tls.py import-ca "$LOOKOUT_RUN/root.pem"  # Chrome on Linux, as the desktop user
 python3 scripts/demo.py credentials --run "$LOOKOUT_RUN"
 python3 scripts/demo.py serve --run "$LOOKOUT_RUN"
 ```
