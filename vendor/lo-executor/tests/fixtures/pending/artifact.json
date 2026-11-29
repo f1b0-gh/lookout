@@ -1,0 +1,10 @@
+{
+  "descriptor": {
+    "format": 1,
+    "component": "cf0acd126bb6cb1e8541161136667a1bdd4f2297be0101b79ea0a53e97b3d689",
+    "actions": {
+      "test.pending": "evaluate"
+    }
+  },
+  "pin": "05ef70c8ea21793d397bc0037d777814f01f0c5244721365064e984ef99e795f"
+}

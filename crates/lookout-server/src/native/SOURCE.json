@@ -1,0 +1,46 @@
+{
+  "source": "../lo/.local/lo-sqlcoord/apps/api/src (inspected reference snapshot; never a runtime dependency)",
+  "license": "Apache-2.0",
+  "changes": [
+    "Kept private pinned files, existing-only stores, original client/issuer trust and retained cleanup ownership.",
+    "Extracted only PinnedClient and its signature clock from request_authority/gnap.rs.",
+    "Local duplicate-reject parser because the maintained native crate does not export one.",
+    "Removed source test probes; native/tests.rs exercises real file/store boundaries.",
+    "Stores::new uses fallible Handle::try_current instead of a panicking runtime lookup.",
+    "PinnedFile accepts canonical 64-character lowercase hexadecimal SHA-256 strings as well as exactly 32 historical bytes, using a bounded custom visitor."
+  ],
+  "files": [
+    {
+      "source": "startup/files.rs",
+      "destination": "files.rs",
+      "source_sha256": "226a7bad22ad40fa41c9feedd05beda6824e1025b5403b2b91b9972fc03346b1"
+    },
+    {
+      "source": "startup/stores.rs",
+      "destination": "stores.rs",
+      "source_sha256": "1401119b17abb8416cc1a092d5896e9d8874b36a46c4c97eef67702a1209d10c"
+    },
+    {
+      "source": "startup/trust.rs",
+      "destination": "trust.rs",
+      "source_sha256": "eadf0dfa90765c89c3e0838cb398f508121e6e13875186db21ff867b6c927228"
+    },
+    {
+      "source": "startup/host/owners.rs",
+      "destination": "owners.rs",
+      "source_sha256": "af9b34a0e59046fb31988545c46db4e88a451df5359e4602cdc0d85e84b48d51"
+    },
+    {
+      "source": "strict_json.rs",
+      "source_sha256": "c9128393cd6ee02b97f16440d9963cb1949e3eb590bb92952fe68b8f47eafaf0"
+    },
+    {
+      "source": "request_authority/gnap.rs",
+      "source_sha256": "849a868974b8b566f4fac5bf9620f89aac94840c537bb02eb741b5e84f38347c"
+    },
+    {
+      "source": "startup_input_tests.rs",
+      "source_sha256": "2b95e418a56f0df0bc0c3a43f7a78200fbd17792d3bbf1c407da129dff93146f"
+    }
+  ]
+}

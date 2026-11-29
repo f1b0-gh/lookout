@@ -1,0 +1,12 @@
+[package]
+name = "lookout-policy-fields"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "Apache-2.0"
+
+[dependencies]
+lo-pdp = { workspace = true, features = ["dogwood"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "=0.11.1"

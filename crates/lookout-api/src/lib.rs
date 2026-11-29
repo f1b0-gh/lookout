@@ -1,0 +1,676 @@
+//! Authenticated investigation API. Source query execution is integrated separately.
+mod cases;
+mod data_policy;
+#[cfg(test)]
+mod delivery_tests;
+mod evidence;
+mod generation;
+mod hunts;
+mod investigation;
+pub use hunts::HuntConfig;
+mod query;
+mod searches;
+mod security_events;
+mod site;
+mod transport;
+pub use data_policy::DataPolicy;
+use http::{Method, Request, StatusCode};
+use lookout_access::{
+    EnrolledLease, Host, SessionGrant, SharedLease,
+    io::{AuthorizedSocket, EnrolledSocket},
+};
+use lookout_auth::{BrowserAuth, Session};
+use lookout_store::Store;
+pub use query::{EnrollmentFuture, QuerySource, SourceEnrollment};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+pub use site::StaticSite;
+use std::{
+    collections::HashMap,
+    io,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncWrite, AsyncWriteExt},
+    net::TcpStream,
+    sync::{Mutex as AsyncMutex, Semaphore},
+    task::JoinHandle,
+};
+
+/// A trusted, local database endpoint. Remote deployments need a separately
+/// qualified TLS transport; NoTls is deliberately limited to loopback here.
+pub struct Database {
+    address: SocketAddr,
+    config: tokio_postgres::Config,
+    retention: lookout_executor::CaseDatabase,
+}
+impl Database {
+    pub fn loopback(address: SocketAddr, mut config: tokio_postgres::Config) -> io::Result<Self> {
+        if !address.ip().is_loopback() || address.port() == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "database must be loopback",
+            ));
+        }
+        let retention = lookout_executor::CaseDatabase::loopback(config.clone())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        if retention.address() != address {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "case database endpoints differ",
+            ));
+        }
+        config.ssl_mode(tokio_postgres::config::SslMode::Disable);
+        config.options("-c statement_timeout=6000 -c lock_timeout=2000");
+        Ok(Self {
+            address,
+            config,
+            retention,
+        })
+    }
+    async fn connect(&self, lease: SharedLease) -> Result<Connection, Reply> {
+        let stream = TcpStream::connect(self.address)
+            .await
+            .map_err(|_| unavailable(false))?;
+        let stream = AuthorizedSocket::new(stream, lease);
+        let (client, connection) = self
+            .config
+            .connect_raw(stream, tokio_postgres::NoTls)
+            .await
+            .map_err(|_| unavailable(false))?;
+        Ok(Connection {
+            store: Store::new(client),
+            driver: Some(tokio::spawn(async move {
+                let _ = connection.await;
+            })),
+        })
+    }
+}
+struct Connection {
+    store: Store,
+    driver: Option<JoinHandle<()>>,
+}
+impl Connection {
+    async fn close(mut self) -> Result<(), Reply> {
+        let driver = self.driver.take().ok_or_else(|| unavailable(false))?;
+        driver.abort();
+        match driver.await {
+            Ok(()) => Ok(()),
+            Err(error) if error.is_cancelled() => Ok(()),
+            Err(_) => Err(unavailable(false)),
+        }
+    }
+}
+impl Drop for Connection {
+    fn drop(&mut self) {
+        // Cancellation must also stop the driver. A lost commit acknowledgement
+        // remains an unknown outcome, resolved only by replaying the same key.
+        if let Some(driver) = &self.driver {
+            driver.abort();
+        }
+    }
+}
+type GrantSlot = Arc<AsyncMutex<Option<SessionGrant>>>;
+struct CachedGrant {
+    session: Session,
+    slot: GrantSlot,
+}
+pub struct Service {
+    auth: Arc<BrowserAuth>,
+    host: Arc<Host>,
+    database: Database,
+    grants: Mutex<HashMap<[u8; 32], CachedGrant>>,
+    requests: Semaphore,
+    queries: Option<QuerySource>,
+    hunts: Option<hunts::Hunts>,
+    data_policy: Option<DataPolicy>,
+    generation: Option<lookout_generation::GenerationService>,
+    proposals: Mutex<generation::Proposals>,
+    security_events: Option<Arc<lookout_access::security_events::Receiver>>,
+    site: Option<StaticSite>,
+}
+impl Service {
+    /// Serve the trusted loopback side of the configured HTTPS origin.
+    pub async fn serve(
+        self: Arc<Self>,
+        listener: tokio::net::TcpListener,
+        shutdown: impl std::future::Future<Output = ()> + Send,
+    ) -> io::Result<()> {
+        if let Some(hunts) = &self.hunts {
+            tokio::select! {
+                result = transport::serve(self.clone(), listener, shutdown) => result,
+                result = hunts.serve_callbacks(self.clone()) => result,
+            }
+        } else {
+            transport::serve(self, listener, shutdown).await
+        }
+    }
+    pub fn new(auth: Arc<BrowserAuth>, host: Arc<Host>, database: Database) -> Self {
+        Self {
+            auth,
+            host,
+            database,
+            grants: Mutex::new(HashMap::new()),
+            requests: Semaphore::new(16),
+            queries: None,
+            hunts: None,
+            data_policy: None,
+            generation: None,
+            security_events: None,
+            proposals: Mutex::new(generation::Proposals::default()),
+            site: None,
+        }
+    }
+    pub fn with_hunts(mut self, mut config: HuntConfig) -> io::Result<Self> {
+        if !(1..=120).contains(&config.request_proof_seconds) {
+            return Err(io::Error::other("invalid hunt proof duration"));
+        }
+        let store_seconds = self
+            .data_policy
+            .as_ref()
+            .map_or(30, |p| p.observation_seconds);
+        let proof_seconds = config.request_proof_seconds.min(store_seconds);
+        config.request_proof_seconds = proof_seconds;
+        self.hunts = Some(hunts::Hunts::new(config)?);
+        self.host
+            .enable_hunts(proof_seconds)
+            .map_err(|_| io::Error::other("invalid hunt proof duration"))?;
+        Ok(self)
+    }
+    pub fn connection_timeout(&self) -> std::time::Duration {
+        let seconds = self.hunts.as_ref().map_or(45, |h| h.request_budget() + 15);
+        std::time::Duration::from_secs(seconds)
+    }
+    pub fn with_queries(mut self, source: QuerySource) -> Self {
+        self.queries = Some(source);
+        self
+    }
+    /// Attach only a trusted operator-configured generator. Proposals never run SQL.
+    pub fn with_generation(mut self, generation: lookout_generation::GenerationService) -> Self {
+        self.generation = Some(generation);
+        self
+    }
+    /// Consume notifications from the same GNAP AS; this never replaces admission.
+    pub fn with_security_events(
+        mut self,
+        receiver: Arc<lookout_access::security_events::Receiver>,
+    ) -> Self {
+        self.security_events = Some(receiver);
+        self
+    }
+    pub fn with_data_policy(mut self, policy: DataPolicy) -> Self {
+        self.data_policy = Some(policy);
+        self
+    }
+    /// Attach an immutable public Astrok build. Authentication and API routes
+    /// continue through their original session and publication boundaries.
+    pub fn with_site(mut self, site: StaticSite) -> Self {
+        self.site = Some(site);
+        self
+    }
+    pub async fn handle(&self, request: Request<Vec<u8>>) -> Reply {
+        // Event admission has its own bounded verifier capacity: busy analyst
+        // requests must not consume every slot needed to invalidate their work.
+        if request.uri().path() == security_events::PATH {
+            return security_events::receive(self.security_events.clone(), request).await;
+        }
+        let Ok(_permit) = self.requests.try_acquire() else {
+            return error(429, "capacity");
+        };
+        let mutation = request.method() == Method::POST;
+        // Include admission/provisioning overhead without extending any admitted
+        // request: the executor, persistence and delivery retain its own deadline.
+        let budget = if let Some(hunts) = &self.hunts
+            && hunts::route(request.method(), request.uri().path()).is_some()
+        {
+            hunts.request_budget()
+        } else if mutation
+            && (query::case(request.uri().path()).is_some()
+                || generation::route(request.method(), request.uri().path()).is_some())
+        {
+            40
+        } else {
+            20
+        };
+        match tokio::time::timeout(Duration::from_secs(budget), self.route(request)).await {
+            Ok(Ok(reply)) | Ok(Err(reply)) => reply,
+            Err(_) => unavailable(mutation),
+        }
+    }
+    fn grant_slot(&self, session: &Session) -> Result<GrantSlot, Reply> {
+        let key: [u8; 32] = Sha256::digest(session.token().expose().as_bytes()).into();
+        let mut cache = self.grants.lock().map_err(|_| unavailable(false))?;
+        cache.retain(|_, entry| {
+            self.auth
+                .authenticate(entry.session.token().expose(), None)
+                .is_ok()
+        });
+        if let Some(entry) = cache.get(&key) {
+            return Ok(entry.slot.clone());
+        }
+        if cache.len() >= 4096 {
+            return Err(error(429, "capacity"));
+        }
+        let slot = Arc::new(AsyncMutex::new(None));
+        cache.insert(
+            key,
+            CachedGrant {
+                session: session.clone(),
+                slot: slot.clone(),
+            },
+        );
+        Ok(slot)
+    }
+    async fn authorize(
+        &self,
+        session: &Session,
+        request: &Request<Vec<u8>>,
+    ) -> Result<SharedLease, Reply> {
+        let slot = self.grant_slot(session)?;
+        let mut grant = slot.lock().await;
+        self.host
+            .admit_cached(
+                session,
+                &mut grant,
+                request.method().as_str(),
+                request.uri().path(),
+                request.body().clone(),
+            )
+            .await
+            .map(|lease| Arc::new(AsyncMutex::new(lease)))
+            .map_err(access_error)
+    }
+    async fn route(&self, request: Request<Vec<u8>>) -> Result<Reply, Reply> {
+        let session = lookout_auth::http::authenticate_request(&self.auth, &request).map_err(
+            |e| match e {
+                lookout_auth::Error::Session => error(401, "invalid_session"),
+                lookout_auth::Error::Csrf => error(403, "invalid_csrf"),
+                lookout_auth::Error::Callback => error(400, "invalid_request"),
+                _ => unavailable(false),
+            },
+        )?;
+        if let Some((case, operation)) = hunts::route(request.method(), request.uri().path()) {
+            return self.hunt_request(&session, &request, case, operation).await;
+        }
+        if let Some(target) = searches::route(request.method(), request.uri().path()) {
+            return self.saved_search_request(&session, &request, target).await;
+        }
+        if let Some(team) = generation::route(request.method(), request.uri().path()) {
+            return self.generation_request(&session, &request, team).await;
+        }
+        if request.method() == Method::GET
+            && let Some(target) = cases::route(request.uri().path())
+        {
+            return self.case_read(&session, &request, target).await;
+        }
+        if request.method() == Method::POST
+            && let Some(case) = investigation::question_case(request.uri().path())
+        {
+            return self.put_question(&session, &request, case).await;
+        }
+        if request.method() == Method::GET
+            && let Some((case, id)) = investigation::recovery(request.uri().path())
+        {
+            return self.recover_query(&session, &request, case, id).await;
+        }
+        if request.method() == Method::POST
+            && let Some(case) = evidence::case(request.uri().path())
+        {
+            return self.save_evidence(&session, &request, case).await;
+        }
+        if request.method() == Method::POST
+            && let Some(case) = query::case(request.uri().path())
+        {
+            let started = std::time::Instant::now();
+            query::trace_preflight("preflight_start", started, None);
+            content_type(&request)?;
+            lookout_executor::Executor::validate_request(request.body())
+                .map_err(|_| error(400, "invalid_request"))?;
+            query::trace_preflight("request_validated", started, None);
+            let lease = self.authorize(&session, &request).await?;
+            query::trace_preflight(
+                "request_authorized",
+                started,
+                Some(Arc::strong_count(&lease)),
+            );
+            let mut connection = self.database.connect(lease.clone()).await?;
+            query::trace_preflight(
+                "database_connected",
+                started,
+                Some(Arc::strong_count(&lease)),
+            );
+            let principal = session.identity().principal();
+            let team = connection
+                .store
+                .case_team_for_identity(&principal.issuer, &principal.subject, case)
+                .await
+                .map_err(|e| storage_error(e, false))?;
+            query::trace_preflight("membership_complete", started, None);
+            let input = lookout_executor::Input::parse(request.body())
+                .map_err(|_| error(400, "invalid_request"))?;
+            let actor = connection
+                .store
+                .actor_for_identity(&principal.issuer, &principal.subject)
+                .await
+                .map_err(|e| storage_error(e, false))?;
+            query::trace_preflight("actor_complete", started, None);
+            let mut origin = lookout_executor::QueryOrigin::manual(
+                input.search_id.is_some() || input.proposal_id.is_some(),
+            );
+            if let (Some(id), Some(revision)) = (&input.search_id, input.search_revision)
+                && let Some(search) = self
+                    .resolve_query_search(&session, &actor, &team, id, revision, &input.sql)
+                    .await?
+            {
+                origin = lookout_executor::QueryOrigin::saved_search(&search);
+            }
+            if let Some(id) = &input.proposal_id {
+                let verified = self
+                    .proposals
+                    .lock()
+                    .map_err(|_| unavailable(false))?
+                    .verified(
+                        &actor,
+                        &team,
+                        id,
+                        &input.sql,
+                        &input.from.to_rfc3339(),
+                        &input.to.to_rfc3339(),
+                    );
+                if let Some(metadata) = verified {
+                    origin = lookout_executor::QueryOrigin::generated(metadata);
+                }
+            }
+            if let Some(id) = lookout_executor::Executor::operation_id(request.body())
+                .map_err(|_| error(400, "invalid_request"))?
+            {
+                let digest = format!("{:x}", Sha256::digest(request.body()));
+                if !connection
+                    .store
+                    .begin_attempt(&actor, case, &id, &digest)
+                    .await
+                    .map_err(|e| storage_error(e, true))?
+                {
+                    connection.close().await?;
+                    return Ok(Reply {
+                        status: StatusCode::CONFLICT,
+                        body: json!({"error":"execution_already_started","operation_id":id})
+                            .to_string()
+                            .into_bytes(),
+                        lease: Some(ReplyLease::Request(lease)),
+                        headers: None,
+                        _cause: None,
+                    });
+                }
+            }
+            // The preflight driver must actually release the original owner
+            // before it is consumed by native enrollment. Never copy or rebuild
+            // authority from the historical request evidence.
+            query::trace_preflight(
+                "database_close_start",
+                started,
+                Some(Arc::strong_count(&lease)),
+            );
+            connection.close().await?;
+            query::trace_preflight("lease_take", started, Some(Arc::strong_count(&lease)));
+            let lease = Arc::try_unwrap(lease)
+                .map_err(|lease| {
+                    query::trace_preflight(
+                        "lease_take_refused",
+                        started,
+                        Some(Arc::strong_count(&lease)),
+                    );
+                    unavailable(false)
+                })?
+                .into_inner();
+            let source = self.queries.as_ref().ok_or_else(|| unavailable(false))?;
+            let policy = self
+                .data_policy
+                .as_ref()
+                .ok_or_else(|| unavailable(false))?;
+            return source
+                .execute(
+                    policy,
+                    lease,
+                    request.body(),
+                    &self.database.retention,
+                    origin,
+                )
+                .await;
+        }
+        let command = match (request.method(), request.uri().path()) {
+            (&Method::GET, "/api/alerts") => None,
+            (&Method::POST, "/api/cases") => {
+                content_type(&request)?;
+                let command: CreateCase = serde_json::from_slice(request.body())
+                    .map_err(|_| error(400, "invalid_request"))?;
+                if !uuid(&command.alert_id)
+                    || command.title.trim().is_empty()
+                    || command.title.len() > 256
+                    || command.request_key.trim().is_empty()
+                    || command.request_key.len() > 128
+                {
+                    return Err(error(400, "invalid_request"));
+                }
+                Some(command)
+            }
+            _ => return Err(error(404, "not_found")),
+        };
+        let lease = self.authorize(&session, &request).await?;
+        let mut connection = self.database.connect(lease.clone()).await?;
+        let principal = session.identity().principal();
+        let actor = connection
+            .store
+            .actor_for_identity(&principal.issuer, &principal.subject)
+            .await
+            .map_err(|e| storage_error(e, false))?;
+        let (status, body) = match command {
+            Some(command) => {
+                let id = connection
+                    .store
+                    .create_case_once(
+                        &actor,
+                        &command.alert_id,
+                        &command.title,
+                        &command.request_key,
+                    )
+                    .await
+                    .map_err(|e| storage_error(e, true))?;
+                (StatusCode::CREATED, json!({"id":id}))
+            }
+            None => (
+                StatusCode::OK,
+                connection
+                    .store
+                    .alerts(&actor)
+                    .await
+                    .map_err(|e| storage_error(e, false))?,
+            ),
+        };
+        Ok(Reply {
+            status,
+            body: body.to_string().into_bytes(),
+            lease: Some(ReplyLease::Request(lease)),
+            headers: None,
+            _cause: None,
+        })
+    }
+}
+fn content_type(request: &Request<Vec<u8>>) -> Result<(), Reply> {
+    let mut types = request.headers().get_all("content-type").iter();
+    if types.next().and_then(|v| v.to_str().ok()) != Some("application/json")
+        || types.next().is_some()
+    {
+        return Err(error(400, "invalid_request"));
+    }
+    Ok(())
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateCase {
+    alert_id: String,
+    title: String,
+    request_key: String,
+}
+fn uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
+}
+fn access_error(e: lookout_access::Error) -> Reply {
+    match e {
+        lookout_access::Error::Denied => error(403, "denied"),
+        lookout_access::Error::StalePolicy => error(409, "authority_changed"),
+        lookout_access::Error::Invalid => error(400, "invalid_request"),
+        _ => unavailable(false),
+    }
+}
+fn storage_error(e: lookout_store::Error, mutation: bool) -> Reply {
+    match e {
+        lookout_store::Error::Denied => error(403, "denied"),
+        lookout_store::Error::Conflict => error(409, "conflict"),
+        lookout_store::Error::Invalid => error(400, "invalid_request"),
+        lookout_store::Error::Database(_) => unavailable(mutation),
+    }
+}
+fn unavailable(mutation: bool) -> Reply {
+    error(
+        503,
+        if mutation {
+            "outcome_unknown"
+        } else {
+            "unavailable"
+        },
+    )
+}
+fn error(status: u16, code: &str) -> Reply {
+    Reply {
+        status: StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        body: json!({"error":code}).to_string().into_bytes(),
+        lease: None,
+        headers: None,
+        _cause: None,
+    }
+}
+/// Private response bytes cannot escape through a getter before authorization.
+pub struct Reply {
+    status: StatusCode,
+    body: Vec<u8>,
+    lease: Option<ReplyLease>,
+    headers: Option<Box<http::HeaderMap>>,
+    _cause: Option<lookout_executor::Error>,
+}
+enum ReplyLease {
+    Request(SharedLease),
+    Native(NativeDelivery),
+    Hunt(
+        Arc<NativeDelivery>,
+        Option<std::time::SystemTime>,
+        Box<Connection>,
+        tokio::sync::OwnedMutexGuard<()>,
+    ),
+}
+/// Owns the child through execution, retention and output. Cancellation before
+/// polling output and completed delivery both release the original child.
+struct NativeDelivery(Arc<EnrolledLease>);
+impl Drop for NativeDelivery {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+impl Reply {
+    /// The HTTP listener passes its connected local socket here. A prepared
+    /// protected reply still has to pass current authority at every write poll.
+    pub async fn write_to(self, stream: TcpStream) -> io::Result<()> {
+        let framing = if self.status == StatusCode::NO_CONTENT {
+            if !self.body.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "204 response contains a body",
+                ));
+            }
+            String::new()
+        } else {
+            format!("Content-Length: {}\r\n", self.body.len())
+        };
+        let mut header = format!(
+            "HTTP/1.1 {} {}\r\n{}Content-Type: application/json\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n",
+            self.status.as_u16(),
+            self.status.canonical_reason().unwrap_or("Response"),
+            framing
+        ).into_bytes();
+        for (name, value) in self.headers.iter().flat_map(|headers| headers.iter()) {
+            if matches!(
+                name.as_str(),
+                "content-length"
+                    | "content-type"
+                    | "connection"
+                    | "cache-control"
+                    | "x-content-type-options"
+                    | "transfer-encoding"
+            ) {
+                continue;
+            }
+            header.extend_from_slice(name.as_str().as_bytes());
+            header.extend_from_slice(b": ");
+            header.extend_from_slice(value.as_bytes());
+            header.extend_from_slice(b"\r\n");
+        }
+        header.extend_from_slice(b"\r\n");
+        match self.lease {
+            Some(ReplyLease::Request(lease)) => {
+                send(AuthorizedSocket::new(stream, lease), &header, &self.body).await
+            }
+            Some(ReplyLease::Hunt(owner, deadline, mut membership, _native_output)) => {
+                let driver = membership
+                    .driver
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("case membership unavailable"))?;
+                tokio::select! {
+                    biased;
+                    _ = driver => Err(io::Error::other("case membership lock ended")),
+                    result = send(EnrolledSocket::new(stream, owner.0.clone()).with_valid_until(deadline), &header, &self.body) => result,
+                }
+            }
+            Some(ReplyLease::Native(owner)) => {
+                let started = std::time::Instant::now();
+                let result = send(
+                    EnrolledSocket::new(stream, owner.0.clone()),
+                    &header,
+                    &self.body,
+                )
+                .await;
+                query::trace_delivery(started, &owner.0, &result);
+                result
+            }
+            None => send(stream, &header, &self.body).await,
+        }
+    }
+}
+async fn send(mut stream: impl AsyncWrite + Unpin, header: &[u8], body: &[u8]) -> io::Result<()> {
+    // A small reply fits in one enrolled write. Sending headers separately
+    // forced another full authority observation before any body bytes, even
+    // when the socket could accept the entire response at once. Keep staging
+    // bounded to the enrolled transport's write limit; partial writes and every
+    // retry still go through that transport's original authority checks.
+    let prefix = body.len().min(65536_usize.saturating_sub(header.len()));
+    if prefix == 0 {
+        stream.write_all(header).await?;
+    } else {
+        let mut first = Vec::with_capacity(header.len() + prefix);
+        first.extend_from_slice(header);
+        first.extend_from_slice(&body[..prefix]);
+        stream.write_all(&first).await?;
+        // Release the extra prefix before waiting on the remaining body.
+    }
+    stream.write_all(&body[prefix..]).await?;
+    stream.shutdown().await
+}

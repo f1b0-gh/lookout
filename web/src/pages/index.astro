@@ -1,0 +1,19 @@
+---
+import Workspace from '../components/Workspace';
+import '../workspace.css';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="color-scheme" content="light" />
+    <title>Lookout · Investigations</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#workspace">Skip to workspace</a>
+    <Workspace client:load />
+    <noscript><main><h1>Lookout</h1><p>JavaScript is required to use the investigation workspace.</p></main></noscript>
+  </body>
+</html>

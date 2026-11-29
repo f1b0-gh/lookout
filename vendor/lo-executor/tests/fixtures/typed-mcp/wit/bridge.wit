@@ -1,0 +1,50 @@
+package lo:mcp-h2da43ae373987ba80f747fe28f4442ef402ecb362231d2be10d60b28efe7324b@1.0.0;
+interface v-records-append {
+type v-input-field-v-invocationid = string;
+type v-input-field-v-record = string;
+type v-input-field-v-tenant = string;
+type v-input-field-v-text = string;
+record v-input {
+  v-invocationid: v-input-field-v-invocationid,
+  v-record: v-input-field-v-record,
+  v-tenant: v-input-field-v-tenant,
+  v-text: v-input-field-v-text,
+}
+type v-output-field-v-index = u64;
+record v-output {
+  v-index: v-output-field-v-index,
+}
+record protocol-failure { code: s64, message: string }
+record tool-failure { content: list<string>, structured: option<v-output> }
+record response { content: list<string>, structured: v-output }
+variant bridge-error { protocol(protocol-failure), tool(tool-failure), trap(string), cancelled, unknown, unsupported-result }
+invoke: async func(arguments: v-input) -> result<response, bridge-error>;
+}
+interface v-records-read {
+type v-input-field-v-record = string;
+type v-input-field-v-tenant = string;
+record v-input {
+  v-record: v-input-field-v-record,
+  v-tenant: v-input-field-v-tenant,
+}
+type v-output-field-v-entries-item = string;
+type v-output-field-v-entries = list<v-output-field-v-entries-item>;
+record v-output {
+  v-entries: v-output-field-v-entries,
+}
+record protocol-failure { code: s64, message: string }
+record tool-failure { content: list<string>, structured: option<v-output> }
+record response { content: list<string>, structured: v-output }
+variant bridge-error { protocol(protocol-failure), tool(tool-failure), trap(string), cancelled, unknown, unsupported-result }
+invoke: async func(arguments: v-input) -> result<response, bridge-error>;
+}
+world mcp-imports {
+import v-records-append;
+import v-records-read;
+}
+world mcp-exports {
+export v-records-append;
+export v-records-read;
+}
+
+world mcp-proxy { import v-records-append; export v-records-append; }

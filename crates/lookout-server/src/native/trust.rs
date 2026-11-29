@@ -1,0 +1,285 @@
+// Adapted from SQLCoord startup/trust.rs; Apache-2.0.
+// Changes: maintained Lookout imports/visibility and owned lifecycle; see SOURCE.json.
+//! Original host trust, independent of received requests and token claims.
+//! Loading does not provision keys, renew checkpoints or rotate issuer history.
+use super::files::{self, PinnedFile};
+use lo_control::cas::Error;
+use lo_gnap_db::StoreClock;
+use lo_gnap_db::StoreError;
+use lo_gnap_http::{ProofContext, RequestEnvelope, authenticate_request};
+use lo_gnap_jwt::native::{JwtIssuer, VerificationKey};
+use serde::Deserialize;
+
+fn time(clock: &dyn StoreClock, observed: u64, until: u64, floor: u64) -> Result<u64, Error> {
+    let now = clock.now()?;
+    if observed >= until || now < observed.max(floor) || now >= until {
+        return Err("Original SQL trust is expired, unavailable or clock-regressed".into());
+    }
+    Ok(now)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Checkpoint {
+    aid: [u8; 32],
+    sequence: u64,
+    digest: [u8; 32],
+    observed_at: u64,
+    valid_until: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientConfig {
+    version: u8,
+    binding: PinnedFile,
+    keyset: PinnedFile,
+    events: Vec<PinnedFile>,
+    checkpoint: Checkpoint,
+}
+
+/// Public holder identity and the same validated trust for request signatures.
+/// This carries no grant or approval and must be mapped to the host's business
+/// identity independently of request input.
+pub struct ClientTrust {
+    pub key_id: String,
+    pub client: PinnedClient,
+}
+impl ClientConfig {
+    pub fn read(input: &PinnedFile) -> Result<Self, Error> {
+        let config: Self = files::decode(&input.read(65_536)?)?;
+        config.validate()?;
+        Ok(config)
+    }
+    fn validate(&self) -> Result<(), Error> {
+        if self.version != 1 || self.events.is_empty() || self.events.len() > 256 {
+            return Err("Unsupported SQL client trust configuration".into());
+        }
+        Ok(())
+    }
+    pub fn load(&self, clock: &dyn StoreClock) -> Result<ClientTrust, Error> {
+        self.validate()?;
+        let cp = &self.checkpoint;
+        let now = time(clock, cp.observed_at, cp.valid_until, 0)?;
+        let binding = lo_appkey::Binding::decode(&self.binding.read(1700)?)?;
+        let keyset = lo_appkey::KeySet::decode(&self.keyset.read(131_072)?)?;
+        let mut remaining = 262_144;
+        let mut events = Vec::with_capacity(self.events.len());
+        for event in &self.events {
+            let bytes = event.read(remaining)?;
+            remaining -= bytes.len();
+            events.push(bytes);
+        }
+        let checkpoint = lo_sig_appkey::TrustedCheckpoint {
+            aid: lo_kernel::Aid(cp.aid),
+            head: (lo_kernel::Sn(cp.sequence), cp.digest),
+            observed_at: cp.observed_at,
+            valid_until: cp.valid_until,
+        };
+        let request = lo_appkey::Request {
+            aid: checkpoint.aid,
+            key_id: binding.id(),
+            purpose: lo_appkey::Purpose::Application,
+            domain: binding.domain(),
+            now,
+        };
+        let refs: Vec<_> = events.iter().map(Vec::as_slice).collect();
+        if keyset.authorize_lo_at(&refs, checkpoint.head, request) != lo_appkey::Decision::Accept {
+            return Err("SQL client evidence does not authenticate the original checkpoint".into());
+        }
+        // KEL verification may outlive its original window or the application
+        // key. Recheck both without deriving a new checkpoint or expiry.
+        let now = time(clock, cp.observed_at, cp.valid_until, now)?;
+        if keyset.authorize(lo_appkey::Request { now, ..request }) != lo_appkey::Decision::Accept {
+            return Err("SQL client key expired during trust validation".into());
+        }
+        Ok(ClientTrust {
+            key_id: lo_sig_appkey::key_id(&binding),
+            client: PinnedClient::new(binding, keyset, events, checkpoint)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RetainedKey {
+    key_id: String,
+    public_key: PinnedFile,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IssuerConfig {
+    version: u8,
+    issuer: String,
+    audience: String,
+    key_id: String,
+    seed: PinnedFile,
+    history: PinnedFile,
+    retained: Vec<RetainedKey>,
+    observed_at: u64,
+    valid_until: u64,
+}
+impl IssuerConfig {
+    pub fn read(input: &PinnedFile) -> Result<Self, Error> {
+        let config: Self = files::decode(&input.read(65_536)?)?;
+        config.validate()?;
+        Ok(config)
+    }
+    fn validate(&self) -> Result<(), Error> {
+        if self.version != 1 || self.retained.len() >= lo_gnap_jwt::MAX_ISSUER_KEYS {
+            return Err("Unsupported SQL issuer trust configuration".into());
+        }
+        Ok(())
+    }
+    /// Restore original native issuer lifecycle state and its exact accepted
+    /// keys. The existing AS API requires the current seed even for a host that
+    /// only authorizes existing tokens. No credential is issued by loading.
+    pub fn load(&self, clock: &dyn StoreClock) -> Result<JwtIssuer, Error> {
+        self.validate()?;
+        let now = time(clock, self.observed_at, self.valid_until, 0)?;
+        let history = self.history.read(1_048_576)?;
+        files::unique(&history)?;
+        let issuer = JwtIssuer::restore_history(&history, &self.issuer, &self.audience)?;
+        let original = issuer.export_history()?;
+        let seed: [u8; 32] = self
+            .seed
+            .read(32)?
+            .try_into()
+            .map_err(|_| "SQL issuer seed requires exactly 32 bytes")?;
+        let retained = self
+            .retained
+            .iter()
+            .map(|key| {
+                Ok(VerificationKey {
+                    kid: key.key_id.clone(),
+                    public_key: lo_gnap_jwt::MlDsa44PublicKey::from_bytes(
+                        &key.public_key.read(1312)?,
+                    )?,
+                })
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        issuer.replace_from_seed_until(&seed, &self.key_id, &retained, self.valid_until)?;
+        if issuer.export_history()? != original {
+            return Err("SQL startup cannot rotate or replace original issuer history".into());
+        }
+        time(clock, self.observed_at, self.valid_until, now)?;
+        Ok(issuer)
+    }
+}
+
+pub struct PinnedClient {
+    binding: lo_appkey::Binding,
+    keyset: lo_appkey::KeySet,
+    events: Vec<Vec<u8>>,
+    checkpoint: lo_sig_appkey::TrustedCheckpoint,
+}
+impl PinnedClient {
+    /// Explicit scheduled controller custody, never an analyst credential.
+    pub(crate) fn sign(
+        &self,
+        request: RequestEnvelope,
+        seed: &[u8; 32],
+        now: u64,
+        nonce: &str,
+    ) -> Result<RequestEnvelope, Error> {
+        let key = lo_appkey::MlDsa44Key::from_seed(seed);
+        let signer = lo_sig_appkey::HttpSigner::new(&key, &self.binding)?;
+        let now = i64::try_from(now)?;
+        Ok(lo_gnap_http::sign_request(
+            request,
+            &signer,
+            now,
+            now.checked_add(300).ok_or("Source proof clock overflow")?,
+            nonce,
+        )?)
+    }
+    /// Authenticate exact bytes against this original client and replay owner.
+    /// This establishes proof only; callers must separately authorize its use.
+    pub(crate) async fn authenticate(
+        &self,
+        request: RequestEnvelope,
+        clock: &dyn StoreClock,
+        replay: &(dyn lo_sig::AsyncReplayStore<Error = StoreError> + Send),
+    ) -> Result<lo_gnap_http::AuthenticatedRequest, Error> {
+        let refs: Vec<_> = self.events.iter().map(Vec::as_slice).collect();
+        let clock = SignatureClock(clock);
+        let proof = authenticate_request(
+            request,
+            ProofContext {
+                view: lo_sig_appkey::View {
+                    aid: self.binding.aid(),
+                    domain: self.binding.domain(),
+                    checkpoint: Some(&self.checkpoint),
+                    evidence: Some(lo_sig_appkey::Evidence {
+                        keyset: &self.keyset,
+                        events: &refs,
+                    }),
+                },
+                clock: &clock,
+                replay,
+            },
+        )
+        .await?;
+        if proof.key_id() != lo_sig_appkey::key_id(&self.binding) {
+            return Err("Signed SQL client differs from the pinned identity".into());
+        }
+        Ok(proof)
+    }
+    /// These public trust bytes must come from independent host configuration,
+    /// not the request. The native verifier checks their chain on every proof.
+    pub fn new(
+        binding: lo_appkey::Binding,
+        keyset: lo_appkey::KeySet,
+        events: Vec<Vec<u8>>,
+        checkpoint: lo_sig_appkey::TrustedCheckpoint,
+    ) -> Result<Self, Error> {
+        if binding.aid() != keyset.aid()
+            || checkpoint.aid != binding.aid()
+            || keyset.binding(binding.id()) != Some(&binding)
+            || checkpoint.observed_at >= checkpoint.valid_until
+            || events.is_empty()
+            || events.len() > 256
+            || events.iter().map(Vec::len).sum::<usize>() > 262144
+        {
+            return Err("Invalid pinned SQL client trust".into());
+        }
+        Ok(Self {
+            binding,
+            keyset,
+            events,
+            checkpoint,
+        })
+    }
+}
+
+struct SignatureClock<'a>(&'a dyn StoreClock);
+impl lo_sig::Clock for SignatureClock<'_> {
+    type Error = StoreError;
+    fn now(&self) -> Result<i64, StoreError> {
+        self.0.now()?.try_into().map_err(|_| StoreError::Clock)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    struct Fixed(u64);
+    impl StoreClock for Fixed {
+        fn now(&self) -> Result<u64, StoreError> {
+            Ok(self.0)
+        }
+    }
+    #[test]
+    fn original_trust_window_refuses_future_expired_and_regressed_clocks() {
+        assert_eq!(time(&Fixed(1001), 1000, 1050, 1000).unwrap(), 1001);
+        for (now, observed, until, floor) in [
+            (999, 1000, 1050, 0),
+            (1050, 1000, 1050, 0),
+            (1001, 1000, 1050, 1002),
+            (1001, 1050, 1000, 0),
+        ] {
+            assert!(time(&Fixed(now), observed, until, floor).is_err());
+        }
+    }
+}

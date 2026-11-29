@@ -1,0 +1,483 @@
+{
+  "purpose": "Source extraction baseline; original files were ignored in their enclosing repository. Hashes identify the inspected source snapshot. Only crate/module imports and dependency locations are adapted initially. Native SOC host-binding strings are unchanged.",
+  "files": [
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/policy.rs",
+      "destination": "crates/lookout-sql/tests/policy.rs",
+      "source_sha256": "04a8210c378682cfd181c75a2b9e0645274e72738d854cdd522f5356388dce1c"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/function_case.rs",
+      "destination": "crates/lookout-sql/tests/function_case.rs",
+      "source_sha256": "df4c3046662668e2c7f6b0deaee6682592621e471eefda2ef6a8902c045f4b03"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/search_boolean_soundness.rs",
+      "destination": "crates/lookout-sql/tests/search_boolean_soundness.rs",
+      "source_sha256": "4e0facaded4c2a7bfd833ed77ad768c7dacc9e9dc4c938c532719f93ecc966e8"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/remote.rs",
+      "destination": "crates/lookout-sql/tests/remote.rs",
+      "source_sha256": "3d229ddc24cb203ed48cc97f5252fd25439eee0a98ffca080694c18ce1908461"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/search_index.rs",
+      "destination": "crates/lookout-sql/tests/search_index.rs",
+      "source_sha256": "b353fe455bad0ce7a07233c7583a588c82664c9be23aea3942c4ef5f9ff47ad1"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/columns.rs",
+      "destination": "crates/lookout-sql/tests/columns.rs",
+      "source_sha256": "1a474b25e14e311433c91b7b2ac08d298bea68ffe30bd097cecf1eed9df56ff0"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/managed_policy.rs",
+      "destination": "crates/lookout-sql/tests/managed_policy.rs",
+      "source_sha256": "b1aaaa2c50b38ffcd4e1abfea804c41517cd2c81ed3069a570bd0b76ab03aefb"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/search_identities.rs",
+      "destination": "crates/lookout-sql/tests/search_identities.rs",
+      "source_sha256": "d353b57e8ae22404dcc9511359077711350fa6b8f50603ef74d6ed05392565f3"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/segment_group_budget.rs",
+      "destination": "crates/lookout-sql/tests/segment_group_budget.rs",
+      "source_sha256": "39dbbc5dc82f2b01f28f2b0c354264a10d6ecaceccb12f539b56de78a76859a4"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/search_groups.rs",
+      "destination": "crates/lookout-sql/tests/search_groups.rs",
+      "source_sha256": "d30a8af69302351d87fd642384145bb07f057d3d9b2cd8b41dc6af2e15ab5ca4"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/wildcard.rs",
+      "destination": "crates/lookout-sql/tests/wildcard.rs",
+      "source_sha256": "597329f7c6b8561528ce4473890fa6bd1a66c234f0ef7b6ff54ebfff701048fd"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/scope.rs",
+      "destination": "crates/lookout-sql/tests/scope.rs",
+      "source_sha256": "66710b4c570ed3cff3c3b038c975de6603445042d34aadf9cb742e6a035b2c50"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/requirements.rs",
+      "destination": "crates/lookout-sql/tests/requirements.rs",
+      "source_sha256": "39f8b9046c5bf782f69ae7fdd87bb2554369da6132a03c80edb600d2127cf44d"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/search_segments.rs",
+      "destination": "crates/lookout-sql/tests/search_segments.rs",
+      "source_sha256": "77b426466045c1241d34d818febb207757944b31975bd31fc884bfede4db0c4c"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/policy.rs",
+      "destination": "crates/lookout-sql/src/policy.rs",
+      "source_sha256": "2111550d70a5e75c5753baa2400e5ed93734f85446e6afaa63abd72b3819df78"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/main.rs",
+      "destination": "crates/lookout-sql/src/main.rs",
+      "source_sha256": "f9e0da46925d75cc09af3af5acadc2978e533636d5f69340260360e4e267d744"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/remote.rs",
+      "destination": "crates/lookout-sql/src/remote.rs",
+      "source_sha256": "f6737e32a6d75eab6aa7985d38ee6cda5c2d5a61e62f60cab5052c2d49e8566a"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/search_index.rs",
+      "destination": "crates/lookout-sql/src/search_index.rs",
+      "source_sha256": "2a03bf2fc8d5ec29087359304f2ab26d11a38220aa6e84615a60ebb59762a123"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/lib.rs",
+      "destination": "crates/lookout-sql/src/lib.rs",
+      "source_sha256": "8a760eef3e52078f0b16d53d21da2610f1bde3517dad6304e35c6067aace6372"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/columns.rs",
+      "destination": "crates/lookout-sql/src/columns.rs",
+      "source_sha256": "8ad5cfe0e3bb769033885c73116f5e4d289d2d90f99aeb8ab6c16321f8ab514d"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/remote_policy.rs",
+      "destination": "crates/lookout-sql/src/remote_policy.rs",
+      "source_sha256": "2e2876e9fe5af13e5ed5af127d755627406d694be50df00233f9518587586faa"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/wildcard.rs",
+      "destination": "crates/lookout-sql/src/wildcard.rs",
+      "source_sha256": "83b5840847638103d230c07ed58669c28e3eeb395a1a3bc088d153e74a8aa76c"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/requirements.rs",
+      "destination": "crates/lookout-sql/src/requirements.rs",
+      "source_sha256": "3ec1c360791c7e2d913610429015b2d99c8194e52fda33f19ce55842f3d93d0a"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/examples/search-segment-plans.rs",
+      "destination": "crates/lookout-sql/examples/search-segment-plans.rs",
+      "source_sha256": "604b717ace2b836cb1891854c52c007f8a745365d61d85555f34458f175d60d2"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/examples/search-group-plans.rs",
+      "destination": "crates/lookout-sql/examples/search-group-plans.rs",
+      "source_sha256": "09426041e17f99cc92d44e7b17d17f4b9e0484ac60af22c6e953861e9c6b4a38"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/examples/policy-query.rs",
+      "destination": "crates/lookout-sql/examples/policy-query.rs",
+      "source_sha256": "940cbc51d6f05ab5876cb5c3b5a20148f34d1f10e096fbe6b11b7b89df99d886"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/examples/search-identity-plans.rs",
+      "destination": "crates/lookout-sql/examples/search-identity-plans.rs",
+      "source_sha256": "03371d7455831d145d20126c63f4a6b76a709e18a98b6fb5c9780f372d0f6886"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/examples/managed-query.rs",
+      "destination": "crates/lookout-sql/examples/managed-query.rs",
+      "source_sha256": "ede93f8f667075d28d82c788c98fad428d4e9931c3fe899c9a2e1e65b2a60162"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/examples/segment-group-plans.rs",
+      "destination": "crates/lookout-sql/examples/segment-group-plans.rs",
+      "source_sha256": "d5155147c28516ab919db7b742cd3452466cb99c1182b14a73679937ce8a1c19"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/support/segment_groups.rs",
+      "destination": "crates/lookout-sql/tests/support/segment_groups.rs",
+      "source_sha256": "dbf428668a0549d7064c8cb2c391139256d0da9b57af210851b9e89adbdf5695"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/tests/support/search_groups.rs",
+      "destination": "crates/lookout-sql/tests/support/search_groups.rs",
+      "source_sha256": "d5419d6690ae299889a9b95ca4ca91689a45de98be5f4e77a0b387469d40cd14"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/search_index/boolean_groups.rs",
+      "destination": "crates/lookout-sql/src/search_index/boolean_groups.rs",
+      "source_sha256": "51d8a7974eb58f87ca2802b94b6a399d870ab5fc45ba0d40bd1cdc9514e57024"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/search_index/segments.rs",
+      "destination": "crates/lookout-sql/src/search_index/segments.rs",
+      "source_sha256": "c67b7829b2de6ca5304bcf6b660737225fbc84e50f205eed9fa13c584541c44f"
+    },
+    {
+      "source": "lo-sqlcoord/packages/sql-scope/src/search_index/identities.rs",
+      "destination": "crates/lookout-sql/src/search_index/identities.rs",
+      "source_sha256": "615820fd848deafdbecc22b1af770fb5bfff434646894ea6635e8d66009ca7b7"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/tests/managed.rs",
+      "destination": "crates/lookout-policy-sql/tests/managed.rs",
+      "source_sha256": "82ce344b142c6459f431b3627335793c98efc4246d8d8a32a4a055ed72c9cf54"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/tests/compiler_soc.rs",
+      "destination": "crates/lookout-policy-sql/tests/compiler_soc.rs",
+      "source_sha256": "c62fa7b0748692a4ac094e274cf7942def2f2ef687943e8aa13a25a3c7cc2eab"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/tests/managed_alerts.rs",
+      "destination": "crates/lookout-policy-sql/tests/managed_alerts.rs",
+      "source_sha256": "873976344e1cd70707a609725447639a381b5b53ea5830bf5026fb5262310d69"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/tests/lowering.rs",
+      "destination": "crates/lookout-policy-sql/tests/lowering.rs",
+      "source_sha256": "7da9be5f107b5d31a472bc599faff3d72c47112fa5cdc252326ebcc5069f6e5c"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/src/main.rs",
+      "destination": "crates/lookout-policy-sql/src/main.rs",
+      "source_sha256": "5f2f4832db444d5404eece16287d328cc39d29af23132fba7977ec522d6ca525"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/src/managed.rs",
+      "destination": "crates/lookout-policy-sql/src/managed.rs",
+      "source_sha256": "617b730c9c88fe20fb51305696e9a390134fc82b14e55f7a8fcbfa2562c8a2c0"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/src/lib.rs",
+      "destination": "crates/lookout-policy-sql/src/lib.rs",
+      "source_sha256": "55ba853439a657d4d41234cc3544672260c6a2c082da272a288440b4cca2d2bf"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/examples/oracle.rs",
+      "destination": "crates/lookout-policy-sql/examples/oracle.rs",
+      "source_sha256": "f754f7b8fd2f4b13f130c78abf7685d4a7e7c51956ed5eab9501aa68c0248ecc"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/examples/managed_oracle.rs",
+      "destination": "crates/lookout-policy-sql/examples/managed_oracle.rs",
+      "source_sha256": "f96a014614d159f670bb014d84d84c26fc7d05b7c2d8654118dc18884ae6813a"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/tests/support/mod.rs",
+      "destination": "crates/lookout-policy-sql/tests/support/mod.rs",
+      "source_sha256": "f21c5d057dd424611dc6754bfc6a51d13f24c894f850fd36865c8ff529562da1"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-to-sql/src/managed/alerts.rs",
+      "destination": "crates/lookout-policy-sql/src/managed/alerts.rs",
+      "source_sha256": "74ea1a24ff0aaf9c3e6358967bd54ebcfbda9c9ee7d51de17aa4d7896dd8f1eb"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-fields/src/lib.rs",
+      "destination": "crates/lookout-policy-fields/src/lib.rs",
+      "source_sha256": "391807dd1b1779161c0d1dfc718b41012bfdec4c53d92c54e45a89c8aa0af1b1"
+    },
+    {
+      "source": "lo-sqlcoord/packages/policy-fields/tests/fields.rs",
+      "destination": "crates/lookout-policy-fields/tests/fields.rs",
+      "source_sha256": "0886093218b4ec28ada6afdd9682799d2b1ee96aa20b5baf017c9d0db916e09e"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/managed_policy.rs",
+      "destination": "crates/lookout-query/src/managed_policy.rs",
+      "source_sha256": "d65b077311764ac4464a9f89ce00cd357af223c6a4e775af13582f25da1c8705"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/search_plan.rs",
+      "destination": "crates/lookout-query/src/search_plan.rs",
+      "source_sha256": "b2f6c77a924e0dcaa926559af5aba450a8ad43645f0c1da6e7264bdc4921e44c"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_postgres.rs",
+      "destination": "crates/lookout-native/src/native_postgres.rs",
+      "source_sha256": "f0d12fe527ea21579df67275771ef5ba11073cf29719eaaf3b4a00279ba7d5b2"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_postgres/adoption.rs",
+      "destination": "crates/lookout-native/src/native_postgres/adoption.rs",
+      "source_sha256": "0830e34c4b9b1cc7412bc4af753b27c476b6e593537a3dabe50aacd5dde99a57"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_postgres/participant/worker.rs",
+      "destination": "crates/lookout-native/src/native_postgres/participant/worker.rs",
+      "source_sha256": "5e1bc94961d01d36d0f69e9b89bbc03b47d826f7c216eef977cd6f675a982183"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_postgres/participant.rs",
+      "destination": "crates/lookout-native/src/native_postgres/participant.rs",
+      "source_sha256": "ecddca1dccb9dcd911b3a8c4533110c4fd645291187eafdddf6d65c8b4b5e142"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_postgres/query_target.rs",
+      "destination": "crates/lookout-native/src/native_postgres/query_target.rs",
+      "source_sha256": "d43e9789e023789aec232b8d99ea82d9a5b798b1617bad151b5118af2ce9adf9"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_postgres/retained.rs",
+      "destination": "crates/lookout-native/src/native_postgres/retained.rs",
+      "source_sha256": "4b9e01eff8d638f63be8fc3bbba3a3d371b2f420240ff03cc17e8dc34f30330d"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/control_plan.rs",
+      "destination": "crates/lookout-native/src/control_plan.rs",
+      "source_sha256": "50cdafd77687fff7963c14739da81d4a3ead097989fcda9c475cec33db527615"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/control_plan/qualification.rs",
+      "destination": "crates/lookout-native/src/control_plan/qualification.rs",
+      "source_sha256": "8fb73abf65aa8970302ceeb72b9db62009d0fd35fa97c95e6bcaa88320835711"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse.rs",
+      "source_sha256": "c8c271cba4028c550cf9a12b3bb1107587314477704903b18ff6299d1d366b0e"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/adoption.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/adoption.rs",
+      "source_sha256": "12a2ac0a5b72300948cf5936153ddd32d965a1e5dc81d9effe71ca817ef4009c"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/table.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/table.rs",
+      "source_sha256": "df384c00cca08b24976f733871e527fb7bb94ac2e1f6d43691f4e05708d1af5e"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_policy_schema.rs",
+      "destination": "crates/lookout-native/src/native_policy_schema.rs",
+      "source_sha256": "62ed7ccf0f0469dd1be3103205d70b30ea147f6235bb7ef19953acfccde3494d"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/search_target.rs",
+      "destination": "crates/lookout-native/src/route.rs",
+      "source_sha256": "00e51230fb404c93b9067156cac55807690e6c5ad7981c115da29ad7ae99cfa7",
+      "extracted": "ROUTE_SQL and Route only; fixture configuration/target parser excluded"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/adoption/tests.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/adoption/tests.rs",
+      "source_sha256": "6720937b31b0c856bc59ce08770c26de4c450bfb1631216fc17f514a97ee89b5"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/process.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/process.rs",
+      "source_sha256": "961826aeb9c9eca131c0983af122f17da52b256f323ad8d7758564498e9c6ef5"
+    },
+    {
+      "source": "audit/controlops/2026-11-13/remote-qualification/native/tools/native_process.py",
+      "destination": "crates/lookout-native/src/native_clickhouse/process.rs",
+      "source_sha256": "b2000a419861fe01997b1daf37e377ff4570fdd5ac19b1e49a0f6829a4fb9971"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/guard_metrics.rs",
+      "destination": "crates/lookout-native/src/guard_metrics.rs",
+      "source_sha256": "a0dc7cbe897a1acf6bce9759bf94a4a1035eaff758606b059e40ad12ef26b99f"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/iceberg_catalog.rs",
+      "destination": "crates/lookout-native/src/iceberg_catalog.rs",
+      "source_sha256": "be715319d2da87d29160bce7cc770cb3174620a980b232e863d7ad995cc8ff4e"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/iceberg_catalog/tests.rs",
+      "destination": "crates/lookout-native/src/iceberg_catalog/tests.rs",
+      "source_sha256": "8a7c7e148fadba526caadff34e5714a7ad8647e42d715cf883d05d1d096f80f1"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/iceberg_catalog/unique_json.rs",
+      "destination": "crates/lookout-native/src/iceberg_catalog/unique_json.rs",
+      "source_sha256": "95fd04cd9de9f794f715cb3701050a782e7bfd901c84d3190c06a4304826fb66"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/iceberg_catalog/delete_policy.rs",
+      "destination": "crates/lookout-native/src/iceberg_catalog/delete_policy.rs",
+      "source_sha256": "66fc6cde40001db5d26369688f92f4490ef4252ba2d597621f22ec0856f8bc08"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/iceberg_catalog/snapshot_observer.rs",
+      "destination": "crates/lookout-native/src/iceberg_catalog/snapshot_observer.rs",
+      "source_sha256": "64d9418bd7dad0c776b58771eda793443fdea0dcd182ec1fdba5a243a280a488"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/iceberg_catalog/tests/runtime.rs",
+      "destination": "crates/lookout-native/src/iceberg_catalog/tests/runtime.rs",
+      "source_sha256": "9f57f7afdf2b3b05814395f35c0e6f64e1ad0d6cf0c09e42d975e0ff22437f3b"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/bundle.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/bundle.rs",
+      "source_sha256": "496efa17beabd916256e247f91f70e0f6695bb147de565b8ecbf5d89b9fa46d5"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/diagnostics.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/diagnostics.rs",
+      "source_sha256": "851104ed75ed04b84453032df42af5d97cbad639b154348ba238cbe02c271010"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/iceberg_graph.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/iceberg_graph.rs",
+      "source_sha256": "e80cc97368069c5289f79148f91dadf48be3cd2b0881a9ae9708f7905f63336e"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/evidence.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/evidence.rs",
+      "source_sha256": "ed869edaf7eb670fd5487e4efcce4812e97c35f6b4e189fdb54e663c20d89fa8"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/source.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/source.rs",
+      "source_sha256": "dbec6838099b313fb3de97a6ef850372a9e1ebfed60a16a31f890f03f6fc9f8e"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/participant.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/participant.rs",
+      "source_sha256": "ba6166a40db1588abe6c6afd14f7b56e25e00496338ff0a27c0458bbde961508"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/query_target.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/query_target.rs",
+      "source_sha256": "b8c7d472dee26a56e455682374397654b76f11116d2123f843101dab5f2b0870"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/bundle/tests.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/bundle/tests.rs",
+      "source_sha256": "323cdc7bbc32bda4dc293f16010d53e298718b2f91c4bb4cdaa97b9c36361dd0"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/iceberg_graph/tests.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/iceberg_graph/tests.rs",
+      "source_sha256": "6de2c9122c267b2a9207f493b6edf78c84f3c49bdcb98ea94a490fdfbbc0dac7"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/iceberg_graph/fixtures/antalya.json",
+      "destination": "crates/lookout-native/src/native_clickhouse/iceberg_graph/fixtures/antalya.json",
+      "source_sha256": "d87926bb4ded1b3531d26fe93d39670046b77bbaf5ba2bf91e71c8f1fdb44db4"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/iceberg_graph/fixtures/clickhouse.json",
+      "destination": "crates/lookout-native/src/native_clickhouse/iceberg_graph/fixtures/clickhouse.json",
+      "source_sha256": "5c5e1bae80960dd624137859615b39cb31c3645627eacc7d6eb4f9233d14e8da"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/participant/worker.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/participant/worker.rs",
+      "source_sha256": "e7e04670a8e7c31dc3e8fab51d58ce9742199a45a89f92e4c86c4436029cb14c"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/participant/worker/tests.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/participant/worker/tests.rs",
+      "source_sha256": "1cdf79429836aee344e9afbdf2e61e4f808ffd8a592af1ad4c9dac5db33ba0af"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/process/services.rs",
+      "destination": "crates/lookout-native/src/native_clickhouse/process/services.rs",
+      "source_sha256": "7e55e7fb6a6920a578f7e24f8479dc4a30c68dd85c3fe4d76ca8adeefda04541"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/tests/fixtures/iceberg-catalog-before.json",
+      "destination": "crates/lookout-native/tests/fixtures/iceberg-catalog-before.json",
+      "source_sha256": "52f599e9095517b55ffd94fb055116cf163854a3d0dc69fc31f3900daa609803"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/tests/fixtures/iceberg-catalog-after.json",
+      "destination": "crates/lookout-native/tests/fixtures/iceberg-catalog-after.json",
+      "source_sha256": "64d4e60abace7bfc6ba6411bd8ef26d00e304e65d85140b295bced5f668c0038"
+    },
+    {
+      "source": "audit/controlops/2026-11-13/remote-qualification/native/tools/native_process_bridge.py",
+      "destination": "crates/lookout-native/src/native_clickhouse/process/configuration.rs",
+      "source_sha256": "e296a739c49ee96d27c0a14386dc6af68a938c4860b5ce2d541d2cf3eb576823"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/authorized_gateway_tests/native/remote_participant.rs",
+      "destination": "crates/lookout-access/tests/support/enrollment/native_participant.rs",
+      "source_sha256": "f7f60f78bfee2990d11b80ee9c050d137439a412a39882b97b1e43c4bbac1331"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/search_setup.rs",
+      "destination": "crates/lookout-executor/src/lib.rs",
+      "source_sha256": "5eec9c17d535c72ae34f590339a9faa8e4fbe698a168008d7851ab635a12b67d"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/search/metadata.rs",
+      "destination": "crates/lookout-executor/src/lib.rs",
+      "source_sha256": "c460649e8cf69d686e8112d2fefbe05977bca9eba0ce70210290bcabff4d6da3"
+    },
+    {
+      "source": "lo-sqlcoord/apps/api/src/native_clickhouse/query_proof.rs",
+      "destination": "crates/lookout-executor/src/lib.rs",
+      "source_sha256": "2653c827bee01ac2a76f9bbaea8284c442ed94991581db6d84e55f703b170cb6"
+    }
+  ],
+  "adaptations": [
+    "Package/import names use lookout-*; native SOC binding strings remain unchanged.",
+    "Sibling wildcard wrapper crates are replaced by the same reexports from pinned libwildcard 0.2.3.",
+    "Crate README commands target the maintained workspace and owned build directory.",
+    "ManagedSqlPolicy can share the immutable PreparedCompilation owner with request publication.",
+    "FieldDefinition adds a separately domain-tagged v2 digest for a protected policy/catalogue without a fixture principal; evaluation uses the original managed selection identity.",
+    "lookout-native extracts PostgreSQL observation/adoption/participant, ClickHouse observation/adoption/table and native schema checks. route.rs preserves only the fixed route query/type, excluding the demo fixture target parser. Public metadata accessors support cross-crate composition; the private ClickHouse bundled constructor is retained for bundled observations. The local Linux/Docker process observer is implemented in Rust from the original native_process.py semantics. ClickHouse cohort/query-target contracts are extracted below; authenticated executor integration remains outstanding.",
+    "Native ClickHouse participant, query target, bundled observations, Iceberg graph/catalog/snapshot and metrics contracts are extracted. Cross-crate query/schema/snapshot metadata interfaces are public; live owners remain private construction. Unused metric convenience helpers are omitted. The Rust service observer uses an explicit canonical owned configuration root, credential values supplied by the host within the closed catalog layout, bounded hash-only configuration evidence, and permanent group closure on cancellation. The original bridge script is provenance only and is not executed by the backend. QueryProof orchestration remains to be adapted to the Lookout executor.",
+    "The native participant integration campaign uses the maintained Rust LocalDocker observer, shares the signed test-key/control lab, and provisions the original single-policy native profile only in the disposable fixture. Actual journal settlement and reversible fault assertions are retained; no passing qualification artifact or approved release is synthesized.",
+    "lookout-executor adapts closed transaction setup, schema/scope preparation and QueryProof final metadata to tokio-postgres and EnrolledLease. Private connection phases advance from preparation to guarded analyst work to terminal fixed metadata; no callback, raw client or transition back to analyst work is exposed. Hot-source execution is under integration test; cold execution explicitly refuses until its snapshot observer joins publication authority."
+  ],
+  "source_snapshot": "Inspected ignored snapshots below the LO repository .local directory. All file source paths are relative to that snapshot root; they are provenance identifiers, not build or runtime dependencies."
+}

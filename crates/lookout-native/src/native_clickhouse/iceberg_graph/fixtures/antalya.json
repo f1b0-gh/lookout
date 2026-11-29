@@ -1,0 +1,23 @@
+{
+  "scope": "Decoder fixture adapted to the 26.6.8.20004 target from retained 26.6.8.20001 native representations; not a claimed single live graph observation. Reader tuple is an explicit expected input.",
+  "endpoint": "172.27.0.6:5000",
+  "version": "26.6.8.20004.altinityantalya",
+  "rows": [
+    [
+      0,
+      "[\"8ef6c1a2-5787-4b5a-804b-282869297c48\", \"View\", \"CREATE VIEW logs.events_ice_v (`event_id` String, `host_group` Nullable(String), `tier` Nullable(String), `owner` Nullable(String), `src_ip` Nullable(String), `message` String, `ts` DateTime64(6, 'UTC')) SQL SECURITY INVOKER AS SELECT toString(event_id) AS event_id, CAST(host_group, 'Nullable(String)') AS host_group, CAST('cold', 'Nullable(String)') AS tier, CAST(owner, 'Nullable(String)') AS owner, CAST(src_ip, 'Nullable(String)') AS src_ip, toString(message) AS message, toDateTime64(ts, 6, 'UTC') AS ts FROM ice.`logs.events_cold`\"]"
+    ],
+    [
+      1,
+      "[\"00000000-0000-0000-0000-000000000000\", \"IcebergS3\", \"CREATE TABLE ice.`logs.events_cold` (`event_id` Int32, `host_group` Nullable(String), `tier` Nullable(String), `owner` Nullable(String), `src_ip` Nullable(String), `message` String, `ts` DateTime64(6, 'UTC')) ENGINE = Iceberg('http://storage-proxy:8080/warehouse/logs/events_cold/') PARTITION BY toRelativeDayNum(ts)\"]"
+    ],
+    [
+      2,
+      "[\"DataLakeCatalog\", \"DataLakeCatalog('http://172.27.0.6:5000') SETTINGS catalog_type = 'rest', auth_header = '[HIDDEN]', storage_endpoint = 'http://storage-proxy:8080', warehouse = 's3://warehouse', aws_access_key_id = '[HIDDEN]', aws_secret_access_key = '[HIDDEN]'\"]"
+    ],
+    [
+      3,
+      "[1, 0, 1, 0]"
+    ]
+  ]
+}

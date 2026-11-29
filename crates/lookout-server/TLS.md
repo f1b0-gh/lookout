@@ -1,0 +1,114 @@
+# Local TLS certificates
+
+`scripts/tls.py` provisions a local TLS root and server certificates for the
+Lookout demo. It requires Linux, Python 3.9 or newer and OpenSSL 3 on `PATH`.
+The application server remains Rust. This is an offline operator tool; it does
+not provide LO identity issuance, a CA service, a revocation service or a state
+database. OIDC/GNAP authority is configured independently.
+
+Use absolute paths in an owned private directory. For a temporary demo, use an
+existing owned, non-symlink run under `/tmp/lookout/`. For example, after setting
+`LOOKOUT_RUN` to that run:
+
+```sh
+python3 scripts/tls.py init-ca "$LOOKOUT_RUN/tls-ca"
+python3 scripts/tls.py issue "$LOOKOUT_RUN/tls-ca" "$LOOKOUT_RUN/tls-server"
+python3 scripts/tls.py export-ca "$LOOKOUT_RUN/tls-ca" "$LOOKOUT_RUN/lookout-root.pem"
+```
+
+Each destination must be new. The root directory contains `ca-key.pem` and
+`ca.pem`. The server directory contains a separate `server-key.pem` and
+`server.pem`. Directories have mode `0700`; their files have mode `0600`, as
+required by the server's private file reader. The exported root has mode `0644`
+and contains only a public certificate. A private parent directory still limits
+access to that export until the operator explicitly copies it elsewhere.
+
+Set the Nickel deployment's `certificate` to the absolute `server.pem` path and
+`private_key` to the absolute `server-key.pem` path, then export a new deployment
+JSON using `scripts/config.py` and restart the demo with that deployment. Neither
+issuing a certificate nor exporting a root changes a running server.
+
+The default server SANs are `localhost`, `127.0.0.1` and `::1`. To use another
+name, pass repeatable `--dns` and `--ip` options; any explicit SAN replaces all
+defaults. DNS names must be ASCII hostnames without wildcards or a trailing dot.
+IP SANs are plain IPv4/IPv6 addresses without a scope or CIDR suffix. At most
+32 SANs are accepted.
+
+```sh
+python3 scripts/tls.py issue "$LOOKOUT_RUN/tls-ca" "$LOOKOUT_RUN/tls-server-next" \
+  --dns localhost --dns demo.example --ip 127.0.0.1 --ip ::1 --days 30
+```
+
+`init-ca --days` accepts 1–3650 days (default 3650). `issue --days` accepts
+1–397 days (default 30) and requires the root to remain valid for that duration
+plus one minute. Issuing another server certificate generates a new leaf key and
+random serial without changing the existing root or needing a serial file.
+Keep the root key private and separate from anything distributed to browsers.
+An EC P-256 root with critical `CA:TRUE,pathlen:0` and certificate-signing usage
+signs EC P-256 server certificates with `CA:FALSE`, `serverAuth` and explicit
+SANs. Subject and authority key identifiers connect the chain.
+
+The tool refuses existing destinations, symlink path components, public private
+inputs, oversized files, certificate bundles, invalid or expired roots, roots
+without the expected CA constraints or P-256 public key, and mismatched signing
+keys. Validation, signing and export use the same canonical single-certificate
+snapshot, whose self-signature must verify without other trust material.
+File access uses retained directory
+descriptors and no-follow opens. Every OpenSSL operation has a ten-second wall
+limit, resource limits and a 256 KiB output limit. OpenSSL diagnostics are
+suppressed to avoid disclosing private input; a failed operation prints a generic
+refusal. An ordinary failed generation cleans up its new directory. An abrupt
+process or machine failure may leave a partial private destination; inspect it
+and choose a new path before retrying. Protect the operator account and its
+OpenSSL installation: this tool does not isolate malicious code running as that
+same account.
+
+No browser or system trust store is modified. Inspect and compare the exported
+root's fingerprint before explicitly importing it into the intended browser or
+test profile's certificate-authority trust settings. Import only the exported
+public certificate; never import or distribute either private key. Browser
+settings and system trust integration vary by platform. Remove the imported root
+when the demo is retired.
+
+```sh
+openssl x509 -in "$LOOKOUT_RUN/lookout-root.pem" -noout -subject -dates -fingerprint -sha256
+openssl verify -x509_strict -purpose sslserver \
+  -CAfile "$LOOKOUT_RUN/lookout-root.pem" -verify_hostname localhost \
+  "$LOOKOUT_RUN/tls-server/server.pem"
+curl --cacert "$LOOKOUT_RUN/lookout-root.pem" https://localhost:4349/
+```
+
+The OpenSSL verification checks the files. The `curl` command checks the server
+actually listening on the configured endpoint; adjust its port to match the
+deployment. Neither alone proves that a browser trusts the root or that an
+authenticated application read succeeds.
+
+`web/tests/local-tls.mjs` performs a headless Firefox check with separate temporary
+NSS profiles. It first requires rejection without the CA, imports only the public
+root into a fresh test profile with NSS `certutil`, then requires successful HTTPS
+without `ignoreHTTPSErrors`. Its JSON report includes the reusable trusted profile
+path. Install Playwright's Firefox in the owned run and provide an absolute
+`certutil` executable path:
+
+```sh
+# Run in the staged web directory with dependencies installed.
+PLAYWRIGHT_BROWSERS_PATH="$LOOKOUT_RUN/playwright" node node_modules/playwright/cli.js install firefox
+PLAYWRIGHT_BROWSERS_PATH="$LOOKOUT_RUN/playwright" node tests/local-tls.mjs \
+  "$LOOKOUT_RUN/lookout-root.pem" "$LOOKOUT_RUN/tls-server/server.pem" \
+  "$LOOKOUT_RUN/tls-server/server-key.pem" "$LOOKOUT_RUN" \
+  /absolute/path/to/certutil "$LOOKOUT_RUN/browser-tls.json"
+```
+
+`web/tests/local-demo.mjs` reuses that isolated profile against
+`https://localhost:4349/`, with real local Keycloak credentials. It checks Alice,
+Bob and the denied outsider, opens existing investigations and loads examples
+without creating cases. An optional native-query contract enables explicit
+execution checks. Without it, the report explicitly excludes native execution.
+Neither script changes the user's browser profile or system trust store.
+
+Run the provisioning tests with an owned temporary run:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 LOOKOUT_RUN="$LOOKOUT_RUN" \
+  python3 -m unittest discover -s scripts/tests -p test_tls.py -v
+```

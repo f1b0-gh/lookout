@@ -1,0 +1,75 @@
+# Lookout demo
+
+Lookout is an analyst workspace for governed queries and shared investigations.
+Pipelinr owns ingestion and publication into Antalya. Lookout uses Rust services,
+PostgreSQL investigation storage, LO/GNAP authorization, and Astrok with SolidJS 2.
+Response/remediation and detection-rule lifecycle management are separate work.
+
+**This repository is a local demonstration, not a production deployment package.**
+The setup tools create a real local CA, Keycloak accounts, PostgreSQL 19 storage,
+and native GNAP application state. Alice and Bob can collaborate; an unassigned
+account demonstrates access refusal. Seeded alerts are explicitly synthetic.
+
+## Start the demo
+
+Follow **[the demo guide](docs/DEMO.md)** to build, configure and launch it.
+The main operator commands are:
+
+```sh
+python3 scripts/demo.py init --help
+python3 scripts/demo.py serve --run "$LOOKOUT_RUN"
+python3 scripts/demo.py status --run "$LOOKOUT_RUN"
+python3 scripts/demo.py credentials --run "$LOOKOUT_RUN"
+python3 scripts/demo.py stop --run "$LOOKOUT_RUN"
+```
+
+Ports and accounts come from [Nickel settings](config/demo.example.ncl). Credentials,
+CA keys, database volumes, state and build output stay in an owned private
+`/tmp/lookout/<run>/` directory. Nothing generated for a deployment belongs in Git.
+The tools refuse to adopt unrelated services or overwrite an initialized instance.
+
+The default setup supports authenticated investigations and saved searches.
+**Native SQL, `wc_match`, text-to-SQL and hunts require their explicit source/provider
+configuration.** Missing integrations remain unavailable; demo setup never invents
+approvals or silently substitutes query results. The source contract, policy checks
+and original authority journals remain in force when those services are connected.
+
+## Configuration tools
+
+| Task | Tool / documentation |
+| --- | --- |
+| Create accounts, storage, CA and application state | [Demo lifecycle](docs/DEMO.md) |
+| Generate a CA, issue a server certificate, export public trust | [TLS tools](crates/lookout-server/TLS.md) |
+| Configure the Rust server with private Nickel inputs | [Application host](crates/lookout-server/README.md) |
+| Enroll FIDO2 keys and explicitly reset demo authentication | [Keycloak tooling](crates/lookout-server/KEYCLOAK.md) |
+| Connect PostgreSQL extensions and original approved source policies | [Native sources](crates/lookout-server/SOURCES.md) |
+| Select an isolated text-to-SQL provider | [Generation service](crates/lookout-generation/README.md) |
+| Configure GNAP security-event invalidation | [Security events](config/security-events.md) |
+| Configure case indicator hunts | [Hunts](crates/lookout-server/HUNTS.md) |
+
+The initial demo uses password login to permit supervised key enrollment. Switching
+to key-only authentication is an explicit operation after real key verification.
+Restarting keeps investigations and authority state; it never renews expired trust
+or approvals. A disposable reset creates a new instance rather than rolling back
+retained authority journals.
+
+## Development and access
+
+Use Jujutsu (`jj`) for repository history and publication, with its Git backend
+for GitHub. An existing Git checkout can be adopted with `jj git init --colocate`.
+
+Linux, Docker, Python, Node 24, Nickel and the pinned Rust/native cryptography
+build environment are required. Cargo dependencies include private `f1b0-gh/gnap`,
+`lo`, `lo-commons` and `promise` repositories: cloning Lookout alone does not grant
+access to those dependencies. See [prerequisites and validation](docs/DEMO.md).
+
+[Implementation notes](docs/IMPLEMENTATION.md) describe investigation objects,
+query enforcement and earlier qualification campaigns. [AGENTS.md](AGENTS.md)
+contains contributor constraints. The [initial Antislop review](docs/ANTISLOP.md)
+records contextual scanner findings. Experiments belong in separate repositories
+under ignored `local/` and are not required to build the maintained application.
+
+Vendored executor sources include their upstream licenses, revision, hashes and
+recorded patch in [vendor/lo-executor/LOOKOUT.md](vendor/lo-executor/LOOKOUT.md).
+Its checked-in WASM files are upstream test fixtures, not generated demo artifacts.
+Extracted SQL/generation source provenance is retained alongside those crates.

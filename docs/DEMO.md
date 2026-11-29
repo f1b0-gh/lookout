@@ -1,0 +1,213 @@
+# Configure and run the local demo
+
+This profile targets Linux x86-64 and loopback access. It starts real Keycloak,
+PostgreSQL 19 and the Rust application with native GNAP state. It seeds labelled
+synthetic alerts, not fabricated query results. Source queries and model generation
+require their own explicit deployment descriptors.
+
+## Prerequisites
+
+- Authorized Git access to this repository and its private pinned dependencies:
+  `f1b0-gh/gnap`, `f1b0-gh/lo`, `f1b0-gh/lo-commons`, and `f1b0-gh/promise`.
+- Docker available to the operator, Python 3.11+, OpenSSL 3 CLI, Nickel 1.18+,
+  Node 24/npm, Rustup, and Nix with `nix-prefetch-url`.
+- Rust 1.99.1 is selected by `rust-toolchain.toml`. The native wrapper uses the
+  pinned GNAP dependency's OpenSSL 4.1 environment; the system OpenSSL 3 executable
+  used for CA provisioning is a separate tool.
+- For headless browser qualification: Playwright Firefox and NSS `certutil`
+  (`libnss3-tools` on Debian/Ubuntu). No browser trust bypass is needed.
+
+GitHub CLI users can run `gh auth setup-git` for their already-authorized account.
+Never put Git credentials, model keys or private deployment descriptors in this
+repository. The pinned container images are fetched by Docker as needed.
+
+## Build
+
+Run commands from the repository root. The tools reject symlinked or foreign-owned
+run directories. `/tmp/lookout` must belong to your operator account.
+
+```sh
+umask 077
+mkdir -p /tmp/lookout
+export LOOKOUT_RUN="$(mktemp -d /tmp/lookout/lookout-demo.XXXXXXXX)"
+chmod 700 "$LOOKOUT_RUN"
+export CARGO_TARGET_DIR="$LOOKOUT_RUN/target"
+export CARGO_BUILD_JOBS=2
+export CARGO_INCREMENTAL=0
+export CARGO_NET_GIT_FETCH_WITH_CLI=true
+export PYTHONDONTWRITEBYTECODE=1
+
+cargo fetch --locked
+python3 scripts/native.py setup
+python3 scripts/native.py cargo build --locked --release -p lookout-server
+python3 scripts/web.py ci
+python3 scripts/web.py run check
+python3 scripts/web.py run build
+```
+
+`native.py setup` resolves the pinned GNAP checkout through Cargo metadata and
+runs its native setup tool. It provisions the reviewed binary inputs; ordinary
+builds retain the strict native-package guard. A missing trusted binary-cache
+input is an error, not permission to substitute another cryptography provider.
+Build outputs stay in the selected run. A fresh build can take substantial time
+and disk space; the repository does not ship a prebuilt server.
+
+## Choose ports and accounts, then initialize
+
+```sh
+cp config/demo.example.ncl "$LOOKOUT_RUN/demo.ncl"
+chmod 600 "$LOOKOUT_RUN/demo.ncl"
+# Edit the private copy before initialization.
+python3 scripts/demo.py init \
+  --run "$LOOKOUT_RUN" --settings "$LOOKOUT_RUN/demo.ncl" \
+  --server "$CARGO_TARGET_DIR/release/lookout-server" \
+  --site "$LOOKOUT_RUN/web/dist"
+```
+
+Use `--nickel /absolute/path/to/nickel` when Nickel is not on `PATH`. The default
+ports are Lookout `4449`, Keycloak `4450` and PostgreSQL `4451`, all bound on
+loopback. A fresh issuer is `http://localhost:4450/realms/lookout`, suitable for
+later localhost FIDO2 enrollment. Accounts are configured as:
+
+```nickel
+accounts = [
+  {name = "alice", display_name = "Alice", member = true},
+  {name = "bob", display_name = "Bob", member = true},
+  {name = "outsider", display_name = "Unassigned analyst", member = false},
+],
+```
+
+`member = true` grants the configured demo identity the investigation rights and
+membership of the demo team. The unassigned account demonstrates denial. Passwords
+are randomly generated, not supplied in the template or shared across instances.
+Change the account list before `init`; initialization never overwrites an existing
+deployment or treats a changed settings file as a live identity migration.
+
+Initialization creates:
+
+- A private CA and separate server certificate/key; `root.pem` exports only public trust.
+- Labelled, isolated Docker containers with data under this run, including PostgreSQL 19.
+- A real Keycloak realm, PKCE public client and accounts whose imported native IDs
+  are verified before investigation actors and permissions are provisioned.
+- Separate migration and restricted application database credentials, migrated
+  schema, explicit team membership and synthetic alert context.
+- A subject-scoped GNAP resource policy, encrypted application authority state,
+  private Nickel/JSON runtime configuration, and `browser.json` for qualification.
+
+Files are private and outside Git. `demo.json` identifies the owned resources,
+including partial initialization. Inspect failed initialization before choosing a
+fresh run; do not delete a marker to force adoption of existing services.
+
+## Trust the CA and sign in
+
+Inspect the exported public root and import it into the intended browser's
+certificate-authority trust store. Only import `root.pem`; never distribute the
+CA or server private keys. Trust installation remains an explicit operator action.
+
+```sh
+openssl x509 -in "$LOOKOUT_RUN/root.pem" -noout -subject -dates -fingerprint -sha256
+python3 scripts/demo.py credentials --run "$LOOKOUT_RUN"
+python3 scripts/demo.py serve --run "$LOOKOUT_RUN"
+```
+
+Open `https://localhost:4449/`, or the configured application port. The credentials
+command deliberately displays the generated analyst and bootstrap-administrator
+passwords; keep its output private. Initialization and status do not print them.
+
+The foreground server reopens existing state. It does not regenerate a CA, add
+identities, rerun initialization, renew policy expiry or replace native approvals.
+The initial local GNAP trust/policy window is seven days; this is not an automatic
+rotation service. TLS verification from another terminal:
+
+```sh
+curl --noproxy '*' --cacert "$LOOKOUT_RUN/root.pem" https://localhost:4449/
+python3 scripts/demo.py status --run "$LOOKOUT_RUN"
+```
+
+Initial sign-in uses the generated passwords. For key-only login, follow the
+[WebAuthn preparation, real key enrollment and cutover](../crates/lookout-server/KEYCLOAK.md).
+The fresh localhost profile can use direct WebAuthn; the two-realm compatibility
+broker is only needed when retaining the older numeric-loopback issuer. OATH codes
+are not part of the configured FIDO2 flow. Physical enrollment cannot be performed
+by the headless virtual-authenticator tests.
+
+## Stop, restart and reset
+
+```sh
+python3 scripts/demo.py stop --run "$LOOKOUT_RUN"
+python3 scripts/demo.py serve --run "$LOOKOUT_RUN"
+```
+
+Stop verifies ownership before stopping its process and containers. Restart retains
+PostgreSQL investigations, identities, private credentials and original authority
+state. The generated demo resource policy expires seven days after initialization;
+restart does not extend it. Retire an expired disposable demo and initialize a new run. A process restart invalidates the application's process-local browser sessions.
+
+A disposable reset is explicit retirement followed by initialization of a **new** run:
+
+```sh
+python3 scripts/demo.py destroy --run "$LOOKOUT_RUN" --confirm-run "$LOOKOUT_RUN"
+# Keep the old run for inspection; choose a new private run and repeat setup.
+```
+
+Destroy removes only the recorded owned containers. It keeps run files, database
+contents, keys and journals for inspection; it never restores old authority into a
+new deployment. Resetting creates new identities, secrets and trust material and
+requires new browser trust/key enrollment. To reset only authentication settings
+while retaining the same investigation identities, use the separate
+[Keycloak reset procedure](../crates/lookout-server/KEYCLOAK.md#explicit-local-demo-reset).
+No tool resets the physical YubiKey.
+
+## Connect SQL, text-to-SQL, SET and hunts
+
+The private Nickel settings accept `source_file`, `generation_file`,
+`security_events_file` and `hunts_file`. These are references to existing private
+operator descriptors, validated again by the Rust host. They are not generated
+approvals or secret values embedded in the UI.
+
+- [Source configuration](../crates/lookout-server/SOURCES.md) covers Antalya,
+  PostgreSQL extensions, native read-only access, Cedar/Dogwood policy bindings and
+  original source approvals. `pg_wildcard` must be built for the selected PostgreSQL
+  major version; a server binary alone does not install that extension.
+- [Text-to-SQL configuration](../crates/lookout-generation/README.md) selects the
+  provider/model and isolated worker/component. It also requires an admitted source
+  catalogue. Fetch locked Cargo dependencies before the component builder's offline
+  build; install its specified `nightly-2026-10-29` and `wasm32-wasip3` target.
+- [GNAP SET trust](../config/security-events.md) and [hunts](../crates/lookout-server/HUNTS.md)
+  have separate explicit descriptors and authority requirements.
+
+Without those descriptors, unavailable SQL/generation/hunt behavior is intentional.
+The starter demo still exercises real authentication, authorization, team work and
+persistence. The existing locally running advanced demo is not adopted by these tools.
+
+## Verify an isolated deployment
+
+Run the tests against a disposable demo, never retained investigations. The default
+Alice/Bob/outsider accounts are required by this browser campaign.
+
+```sh
+LOOKOUT_RUN="$LOOKOUT_RUN" NICKEL="$(command -v nickel)" \
+  python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+python3 scripts/web.py run test
+python3 scripts/web.py run check
+# Install Firefox into the owned run, after staging npm dependencies.
+PLAYWRIGHT_BROWSERS_PATH="$LOOKOUT_RUN/playwright" \
+  node "$LOOKOUT_RUN/web/node_modules/playwright/cli.js" install firefox
+PLAYWRIGHT_BROWSERS_PATH="$LOOKOUT_RUN/playwright" \
+  node "$LOOKOUT_RUN/web/tests/local-backend.mjs" \
+  "$LOOKOUT_RUN/browser.json" "$LOOKOUT_RUN/credentials.json" \
+  "$LOOKOUT_RUN/browser-result.json" create
+```
+
+If `certutil` is not `/usr/bin/certutil`, set its absolute executable path in the
+private `browser.json`. The harness creates isolated Firefox trust profiles, imports
+only the generated root, and pins the exact OIDC page/form origin before entering
+credentials. HTTPS API calls also validate that CA. It exercises both analysts,
+unassigned-user refusal, CSRF rejection, shared questions/searches and explicit
+unavailability of unconfigured native queries.
+
+For restart qualification, run phase `prepare` with the same arguments immediately
+before `stop`, then restart with `serve` and run phase `reopen`. The saved old session
+must still be within its original lifetime; expiry cannot count as restart proof.
+The transient session value is retained only in the private result until the
+reopen check removes it. Never publish credential files or browser result artifacts.

@@ -1,0 +1,159 @@
+# Case indicator hunts
+
+Hunts use the signed-in investigation and the current GNAP actions `hunt.create`,
+`hunt.read` and `hunt.release`. Add those actions and corresponding rights
+to the operator's policy for the intended analysts. The server accepts the
+optional `hunts_file` deployment reference alongside `source_file`.
+
+The private JSON file binds an investigation team to one source. This example uses the DMZ source.
+
+```json
+{
+  "worker_socket": "/srv/lookout/huntr/worker.sock",
+  "authority_socket": "/srv/lookout/huntr/authority.sock",
+  "teams": {
+    "00000000-0000-4000-8000-000000000003": {
+      "tenant": "tenant",
+      "producer": "producer",
+      "host_group": "dmz",
+      "payload_fields": ["host_group", "src_ip", "owner", "message"],
+      "definitions": {"name": {"component:name": "message"}}
+    }
+  }
+}
+```
+
+The example's DNS indicator is extracted from the original message. Bind
+every searchable component and context member to its actual classified source
+column. Set the worker's source profile, field projection, and callback socket
+to the same deployment. Give each same-UID service its canonical private
+socket directory, mode 0700. Both listeners use mode 0600. An existing
+authority socket requires reconciliation with its previous listener before
+restart.
+
+The current profile requires the enrolled physical MergeTree
+`logs.events_ice_v` through the existing `pg_clickhouse` route, and a native
+row policy limited to the team's one hot host group. Search admission requires
+current PostgreSQL `ReadLogs` for that host group's hot and cold scopes,
+and current native and business access to ID, event timestamp, tier, host
+group, payload and indicator columns. Every mandatory Cedar layer must allow
+the complete source scope after specialization to the authenticated analyst.
+A remaining row-dependent rule refuses that hunt. The worker's physical
+publisher must verify the same destination and original source bindings.
+Lookout resolves each available hot ID through native governed queries,
+checks unique identity, UTC timestamp, host group, tier and returned values,
+then exposes the allowed fields. The browser receives decimal hot IDs to
+preserve full signed 64-bit precision.
+
+The three case endpoints accept JSON POSTs at
+`/api/cases/{case_uuid}/hunts`, `/hunts/view`, and `/hunts/release` under
+that case. The worker receives the corresponding private `/v1/hunts`
+requests with a server-bound actor and source. Create accepts
+`request_id`, `hunt_reason`, `start_us`, `end_us`, and typed ECSpect
+`lookups`. An optional `hunt_id` attaches a new request to an existing hunt with the
+same immutable reason, time window and indicator query. Each actor holds and
+releases their own request. Separate hunts may use different reasons. Release accepts the requesting analyst's `request_id`. View
+accepts opaque row, history and provenance cursors. The browser can continue older
+history or one row's provenance independently of the log page. A changed case
+revision invalidates the cursor and the first page is fetched again.
+
+Before continuing a protected effect the worker calls
+`POST /v1/authority/check` on the authority socket with the original
+`authority_id`, actor, case, tenant, producer, host group and request ID
+when present. The service checks the original enrolled lease, business
+selection, current case membership and native scope and field grants.
+An operator may set `request_proof_seconds` in the private configuration from
+1 to 120 seconds. It defaults to 30 seconds. The signer caps each original
+hunt resource proof at the current session, key, token, policy and source
+ceilings. The original business store keeps the deadline of the SlateDB
+transaction that captured its policy. Set `business.store.observation_seconds`
+in the private native source document to provision this duration (1–120
+seconds, default 30). The server signs a hunt for at most the lower of the
+requested proof and the configured observation duration. The issued token,
+actual policy expiry, native controller and investigation may shorten it.
+An attended resubmission obtains a fresh observation. Final HTTP writes use
+the remaining original grant. The loopback HTTPS proxy allows the HTTP
+connection budget plus its five-second handshake budget. Every callback and response write retains the original finite
+grant. Case membership row locks are held through callback and HTTP delivery.
+An expired lease pauses worker authorization. Resubmitting the original
+intent under the same request ID can admit new work. Opening an existing
+case or polling the results only obtains read authority. The service verifies the
+worker's native server and table UUIDs against the enrolled target on every
+page. Each socket write also checks the earliest active disclosure deadline.
+Hunt operations share the server's enrolled native destination. The server
+serializes its native checks and output for all configured analysts and teams.
+The enrolled participant can hold one native publication fence at a time.
+Overlapping callbacks and case reads wait for that fence, including the last
+write to the analyst's connection. Each operation keeps its original grant
+deadline while queued. The server releases the fence while Huntr performs the
+lookup. This qualification covers one configured native destination.
+With `LOOKOUT_TRANSPORT_TIMINGS` enabled, hunt operation outcomes include allowed,
+denied, rejected or unavailable after HTTP delivery, without logging case contents.
+
+## Reproduce the joined native case test
+
+Use the independent Lookout native fixture tools, a local Docker engine, the
+Huntr source checkout, and the built `huntr-search` and `pipelinr` executables.
+The probe creates a new private PostgreSQL and Antalya environment. The test-only native launchers and their recorded source hashes live in
+`scripts/tests/fixtures/`.
+The native test and participant qualification must use the same executable.
+The fixture installs a 12-second metadata read budget at startup for its
+PostgreSQL, Antalya and Docker process checks. The fixture reads container
+identity and process topology from the local Docker Engine Unix socket. It
+checks the same fields before and after each observation, together with the
+kernel process identity. To select this transport on the server, set
+`clickhouse.process.metadata_transport` to `"engine_api"` in the private
+native source configuration. The default is `"cli"`. Both production modes
+use the standard 2- and 3-second budgets. Every signed request retains its original deadline.
+
+Run these commands from the Lookout checkout with the native build environment active.
+
+```sh
+export LOOKOUT_RUN=$(mktemp -d /tmp/lookout/huntr-case.XXXXXXXX)
+export CARGO_TARGET_DIR="$LOOKOUT_RUN/target"
+export CARGO_PROFILE_DEV_DEBUG=0 CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2
+HUNTR_JOIN_RUN=$(mktemp -d /tmp/huntr/joined.XXXXXXXX)
+python3 scripts/native.py cargo test --locked -p lookout-access --test grants --no-run
+GRANTS=$(find "$CARGO_TARGET_DIR/debug/deps" -maxdepth 1 -name 'grants-*' -type f -executable -print)
+python3 scripts/tests/joined_hunts.py \
+    --huntr "$HUNTR_CHECKOUT" --grants "$GRANTS" \
+    --search "$HUNTR_SEARCH" --pipelinr "$PIPELINR" --worker-run "$HUNTR_JOIN_RUN"
+```
+
+The driver discovers the exact disposable PostgreSQL container from its
+loopback port and native test network. It provisions the case database
+and hot/cold read scope, then starts the Huntr worker after independent native
+qualification. On success the Lookout run contains `hunt-http-receipt.json`,
+the reporter's independently pinned native qualification, and the worker log.
+The driver's final physical readback writes `hunt-purge-receipt.json` after
+the released cold row is removed and all three native originals are checked.
+The fixture stops its own PostgreSQL, Antalya and worker processes. Keep failure
+journals until their outcomes have been reconciled.
+
+Pass `--scenario retention` to the joined driver for distinct signed hunts.
+It admits 16 original logs into an independent Iceberg snapshot. Alice searches
+for one exact DNS name and Charlie searches for a relay subdomain pattern.
+One log matches both requests. The normal ingestion command admits that log
+and an unheld control under the same finite native deadline. The worker sweeps
+both while the two investigation holds are active. A third original has
+permanent native retention. Its row and intake ownership are checked at every
+physical observation, including after the broad hunt's release. A governed case read checks
+the visible payload, timestamp and each active request's reason and actor.
+The common finite deadline defaults to 240 seconds from enrollment. On a slow
+fixture host, set `LOOKOUT_HUNT_NATIVE_LEAD_SECONDS` to a value from 30 through
+600 before launching the driver. Both distinct holds must reach ready status
+before that deadline, including when a longer lead is selected.
+The driver releases Alice, waits for her exclusive row's physical removal,
+restarts the worker against the same state and releases Charlie. A snapshot-only
+read verifies the archived originals after final-owner removal. A third
+single-indicator hunt exercises a broad wildcard. The HTTP receipt records each
+request's elapsed time to the first returned, verified available row and to all
+of its expected results.
+
+The default retention run reads candidates from the prepared hot and Iceberg
+sources. Repeat the command with `--scenario retention --indexed` in fresh
+private directories to install the typed member indexes and n-gram Bloom filters
+over the same sixteen original logs. Each run records the successful hot and
+lake candidate queries from Antalya's query log in `signed_candidate_reads` at
+the shared native expiry and after the broad hunt. Post-purge verification
+opens the original Iceberg snapshot directly in both runs.

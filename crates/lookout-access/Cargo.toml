@@ -1,0 +1,53 @@
+[package]
+name = "lookout-access"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+lo-gnap-jwt.workspace = true
+lo-control.workspace = true
+lo-pdp.workspace = true
+lo-pdp-sdk.workspace = true
+lookout-auth = { path = "../lookout-auth" }
+lo-gnap-core.workspace = true
+lo-gnap-as.workspace = true
+lo-gnap-client.workspace = true
+lo-gnap-db.workspace = true
+lo-gnap-http.workspace = true
+lo-gnap-policy.workspace = true
+lo-gnap-binding-host.workspace = true
+lo-appkey.workspace = true
+lo-sig-appkey.workspace = true
+lo-sig.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "net", "io-util"] }
+serde_json.workspace = true
+sha2.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["process"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
+lookout-api = { path = "../lookout-api" }
+lookout-store = { path = "../lookout-store" }
+lookout-executor = { path = "../lookout-executor" }
+lookout-policy-fields = { path = "../lookout-policy-fields" }
+lookout-query = { path = "../lookout-query" }
+lookout-policy-sql = { path = "../lookout-policy-sql" }
+tokio-postgres.workspace = true
+lookout-native = { path = "../lookout-native" }
+lo-policy-journal.workspace = true
+lo-storage-slatedb.workspace = true
+lo-gnap-host.workspace = true
+lo-kernel.workspace = true
+lo-sim = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+slh-dsa = { version = "=0.1.0", default-features = false }
+base64 = "=0.22.1"
+bytes = "=1.12.1"
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.12.0", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+ring = "=0.17.14"
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }

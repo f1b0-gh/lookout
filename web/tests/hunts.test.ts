@@ -1,0 +1,23 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { diagnosticText, encodeLookup, huntTime, searchProblemText, statusText, sourceKey } from '../src/hunts.ts';
+
+test('large integer indicators retain the exact JSON number token', () => {
+  assert.match(encodeLookup('big pid', 'pid', [{name:'pid',scope:'component',op:'equal',value:'9007199254740993'}]), /"value":9007199254740993/);
+  assert.throws(() => encodeLookup('pid', 'pid', [{name:'pid',scope:'component',op:'equal',value:'1},"tenant":"other"'}]));
+});
+test('source refusals identify the policy, source and exact UTC period', () => {
+  const message=diagnosticText({stage:'qualification',tier:'lake',start_us:1,end_us:19,
+    reason:'server_refusal',code:164});
+  assert.match(message,/Lake storage.*Source verification.*read-only policy.*164/);
+  assert.match(message,/\.000001Z to .*\.000019Z \(end exclusive\)/);
+  assert.match(huntTime(-1),/23:59:59\.999999Z/);
+  assert.equal(searchProblemText('private upstream text'),'The search could not be verified.');
+});
+test('incomplete zero cannot become no matches and preparation has a known total', () => {
+  assert.match(statusText({status:'incomplete',found:0,available:0}), /Incomplete.*0 logs/);
+  assert.match(statusText({status:'publishing',found:4,available:3}), /3 of 4 logs available.*1 in preparation/);
+});
+test('source identity cannot collide across tenant, producer or occurrence', () => {
+  assert.notEqual(sourceKey({tenant:'a,b',producer:'c',occurrence_id:'x'}),sourceKey({tenant:'a',producer:'b,c',occurrence_id:'x'}));
+});

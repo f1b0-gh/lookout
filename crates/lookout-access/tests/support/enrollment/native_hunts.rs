@@ -1,0 +1,245 @@
+//! Joined acceptance through the running Huntr worker and its enrolled physical target.
+use crate::{Clock, Result};
+use lookout_auth::{BrowserAuth, Session};
+use reqwest::Client;
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::net::TcpListener;
+
+#[path = "native_hunt_retention.rs"]
+mod retention;
+
+const TEAM: &str = "00000000-0000-4000-8000-000000000003";
+
+struct Cases {
+    client: Client,
+    url: String,
+}
+impl Cases {
+    async fn post(
+        &self,
+        session: Option<&Session>,
+        csrf: bool,
+        path: &str,
+        body: &Value,
+    ) -> Result<(u16, Value)> {
+        let mut request = self
+            .client
+            .post(format!("{}{path}", self.url))
+            .header("host", "client.example")
+            .header("origin", "https://client.example")
+            .header("content-type", "application/json")
+            .body(body.to_string());
+        if let Some(s) = session {
+            request = request.header(
+                "cookie",
+                format!("__Host-lookout_session={}", s.token().expose()),
+            );
+            if csrf {
+                request = request.header("x-csrf-token", s.csrf().expose());
+            }
+        }
+        let response = request.send().await?;
+        Ok((
+            response.status().as_u16(),
+            serde_json::from_slice(&response.bytes().await?)?,
+        ))
+    }
+    async fn authorized(&self, actor: &Session, path: &str, body: &Value) -> Result<(u16, Value)> {
+        let until = tokio::time::Instant::now() + Duration::from_secs(195);
+        loop {
+            let (status, view) = self.post(Some(actor), true, path, body).await?;
+            if !(status == 503 || status == 409 && view["error"] == "result_changed")
+                || tokio::time::Instant::now() >= until
+            {
+                return Ok((status, view));
+            }
+            eprintln!("signed hunt fixture retry after HTTP {status}");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
+    }
+}
+pub(super) async fn check(
+    service: lookout_api::Service,
+    db: &tokio_postgres::Client,
+    auth: &Arc<BrowserAuth>,
+    alice: &Session,
+    clock: &Arc<Clock>,
+) -> Result<()> {
+    let run = PathBuf::from(std::env::var("LOOKOUT_RUN")?);
+    assert!(
+        run.parent() == Some(std::path::Path::new("/tmp/lookout")) && run.canonicalize()? == run
+    );
+    let source = json!({
+        "tenant":"tenant", "producer":"producer", "host_group":"dmz",
+        "payload_fields":["message","host_group","src_ip","owner"],
+        "definitions":{"name":{"component:name":"message"}}
+    });
+    let config = json!({
+        "request_proof_seconds":120, "worker_socket":run.join("worker.sock"), "authority_socket":run.join("authority.sock"),
+        "teams":{(TEAM):source}
+    });
+    let service = Arc::new(service.with_hunts(serde_json::from_value(config)?)?);
+    // Every full run gets a new investigation and request in the external worker's ledger.
+    let ids = db.query_one("UPDATE lookout.investigation SET id=gen_random_uuid() WHERE id='00000000-0000-4000-8000-000000000001' RETURNING id::text,gen_random_uuid()::text",&[]).await?;
+    let case_id: String = ids.get(0);
+    let request_id: String = ids.get(1);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let cases = Cases {
+        client: Client::builder()
+            .timeout(Duration::from_secs(145))
+            .build()?,
+        url: format!(
+            "http://{}/api/cases/{case_id}/hunts",
+            listener.local_addr()?
+        ),
+    };
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(service.serve(listener, async {
+        let _ = stopped.await;
+    }));
+    let result = exercise(cases, db, auth, alice, clock, &request_id).await;
+    let _ = stop.send(());
+    server.await??;
+    let receipt = result?;
+    std::fs::write(
+        run.join("hunt-http-receipt.json"),
+        serde_json::to_vec_pretty(&receipt)?,
+    )?;
+    Ok(())
+}
+async fn exercise(
+    cases: Cases,
+    db: &tokio_postgres::Client,
+    auth: &Arc<BrowserAuth>,
+    alice: &Session,
+    clock: &Arc<Clock>,
+    request_id: &str,
+) -> Result<Value> {
+    let bob = crate::signin(auth, clock, "bob").await?;
+    add_member(db, &bob, "Bob").await?;
+    let charlie = crate::signin(auth, clock, "charlie").await?;
+    add_member(db, &charlie, "Charlie").await?;
+    if std::env::var("LOOKOUT_HUNT_RETENTION").as_deref() == Ok("1") {
+        return retention::exercise(&cases, db, alice, &charlie, request_id).await;
+    }
+    let submit = json!({"request_id":request_id,"hunt_reason":"Investigate relay resolution","start_us":1700000000000000_i64,"end_us":1700000000000100_i64,
+        "lookups":[{"ioc":"relay","definition":"name","predicates":[{"scope":"component","name":"name","op":"equal","value":"relay.example"}]}]});
+    let read = json!({});
+    assert_eq!(cases.post(None, false, "/view", &read).await?.0, 401);
+    assert_eq!(cases.post(Some(alice), false, "", &submit).await?.0, 403);
+    let (denied, hidden) = cases.authorized(&bob, "/view", &read).await?;
+    assert_eq!(denied, 403, "narrow field and row grant returned {hidden}");
+    assert!(hidden.get("requests").is_none() && hidden.get("rows").is_none());
+    let result = submit_ready(&cases, alice, &submit).await?;
+    let rows = assert_rows(&result, &[request_id]);
+    let shared_id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await?
+        .get(0);
+    let mut shared = submit.clone();
+    shared["hunt_id"] = result["requests"][0]["hunt_id"].clone();
+    shared["request_id"] = json!(&shared_id);
+    let shared_view = submit_ready(&cases, &charlie, &shared).await?;
+    assert_eq!(assert_rows(&shared_view, &[request_id, &shared_id]), rows);
+    let (status, hidden) = cases.authorized(&bob, "/view", &read).await?;
+    assert_eq!(status, 403);
+    assert!(hidden.get("rows").is_none() && hidden.get("requests").is_none());
+    let (status, alice_released) = cases
+        .authorized(alice, "/release", &json!({"request_id":request_id}))
+        .await?;
+    assert_eq!(status, 200, "release Alice {alice_released}");
+    assert_eq!(assert_rows(&alice_released, &[&shared_id]), rows);
+    let (status, history) = cases
+        .authorized(&charlie, "/release", &json!({"request_id":shared_id}))
+        .await?;
+    assert_eq!(status, 200, "release Charlie {history}");
+    assert_eq!(history["rows"], json!([]));
+    for (id, actor) in [(request_id, "alice"), (shared_id.as_str(), "charlie")] {
+        let record = history["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["request_id"] == id)
+            .unwrap();
+        assert_eq!(record["status"], "released");
+        assert_eq!(record["hunt_reason"], "Investigate relay resolution");
+        assert_eq!(record["actor"]["subject"], actor);
+        assert_eq!(record["end_actor"], record["actor"]);
+        assert!(record["ended_us"].is_i64());
+    }
+    db.execute("UPDATE lookout.membership SET active=false WHERE actor_id='00000000-0000-4000-8000-000000000002'",&[]).await?;
+    assert_eq!(cases.post(Some(alice), true, "/view", &read).await?.0, 403);
+    Ok(
+        json!({"create_status":200,"ready_count":4,"native_hot_read":true,"rows":rows,"two_signed_actors":true,"first_release_retained_rows":true,"last_release_removed_rows":true,"narrow_grant_status":denied,"unauthenticated_status":401,"missing_csrf_status":403,"released":true,"reason_retained":true,"revoked_member_status":403}),
+    )
+}
+
+async fn add_member(db: &tokio_postgres::Client, session: &Session, name: &str) -> Result<()> {
+    let member = session.identity().principal();
+    db.execute("WITH actor AS (INSERT INTO lookout.actor(id,issuer,subject,display_name) VALUES(gen_random_uuid(),$1,$2,$3) RETURNING id) INSERT INTO lookout.membership(team_id,actor_id) SELECT $4::text::uuid, id FROM actor", &[&member.issuer, &member.subject, &name, &TEAM]).await?;
+    Ok(())
+}
+
+async fn submit_ready(cases: &Cases, actor: &Session, submit: &Value) -> Result<Value> {
+    let (status, mut view) = cases.authorized(actor, "", submit).await?;
+    assert_eq!(status, 200, "submit {view}");
+    let end = tokio::time::Instant::now() + Duration::from_secs(360);
+    loop {
+        let state = view["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["request_id"] == submit["request_id"])
+            .unwrap()["status"]
+            .as_str();
+        match state {
+            Some("ready") => return Ok(view),
+            Some("searching" | "publishing" | "authorization_wait")
+                if tokio::time::Instant::now() < end =>
+            {
+                ()
+            }
+            _ => return Err(format!("submitted request did not become ready: {view}").into()),
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let (status, page) = if state == Some("authorization_wait") {
+            cases.authorized(actor, "", submit).await?
+        } else {
+            cases.authorized(actor, "/view", &json!({})).await?
+        };
+        assert_eq!(status, 200, "view {page}");
+        view = page;
+    }
+}
+
+fn assert_rows(result: &Value, requests: &[&str]) -> Vec<Value> {
+    use std::collections::BTreeSet;
+    let mut rows = Vec::new();
+    let mut ids = BTreeSet::new();
+    let source = result["rows"].as_array().unwrap();
+    assert_eq!(source.len(), 4);
+    for i in 0..4 {
+        let row = source
+            .iter()
+            .find(|r| r["occurrence_id"] == format!("relay-{i}"))
+            .unwrap();
+        let expected = json!({"message":format!("relay.example event {i}"),"host_group":"dmz","owner":"lab","src_ip":"192.0.2.1"});
+        assert_eq!(row["payload"], expected);
+        assert_eq!(row["status"], "available");
+        assert_eq!(row["event_time_us"], 1700000000000000_i64 + i);
+        assert!(ids.insert(row["hot_id"].as_str().unwrap().parse::<i64>().unwrap()));
+        let provenance: BTreeSet<_> = row["provenance"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                assert_eq!(p["iocs"], json!(["relay"]));
+                p["request_id"].as_str().unwrap()
+            })
+            .collect();
+        assert_eq!(provenance, requests.iter().copied().collect());
+        rows.push(json!({"occurrence_id":row["occurrence_id"], "event_time_us":row["event_time_us"], "hot_id":row["hot_id"]}));
+    }
+    rows
+}

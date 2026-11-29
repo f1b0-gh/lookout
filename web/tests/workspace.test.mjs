@@ -1,0 +1,562 @@
+// UI contract tests against explicit HTTP fixtures. These do not qualify OIDC,
+// GNAP, policy or native execution; their network tests live in the Rust crates.
+import { before, after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { chromium } from 'playwright';
+
+let server, browser, origin;
+before(async () => {
+  const root = path.resolve('dist');
+  server = createServer(async (req, res) => {
+    try {
+      const file = path.resolve(root, '.' + new URL(req.url, 'http://localhost').pathname, req.url === '/' ? 'index.html' : '');
+      if (!file.startsWith(root + path.sep)) throw new Error('outside site');
+      const bytes = await readFile(file);
+      res.writeHead(200, { 'content-type': ({ '.html': 'text/html', '.js': 'application/javascript', '.css': 'text/css' })[path.extname(file)] ?? 'application/octet-stream' });
+      res.end(bytes);
+    } catch { res.writeHead(404); res.end(); }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  origin = `http://127.0.0.1:${server.address().port}`;
+  browser = await chromium.launch({ headless: true, ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+});
+after(async () => {
+  await browser?.close();
+  await new Promise(resolve => server ? server.close(resolve) : resolve());
+});
+
+const alertId = '00000000-0000-4000-8000-000000000001';
+const caseId = '00000000-0000-4000-8000-000000000002';
+const queryId = '00000000-0000-4000-8000-000000000003';
+const evidenceId = '00000000-0000-4000-8000-000000000004';
+const recorded = '2026-11-27T10:30:00Z';
+const note = '<img src=x onerror="window.injected=true"> Verify the owning team before drawing a conclusion.';
+const publishedContext = '<img src=x onerror="window.contextInjected=true"> LSASS process access was observed. Approval information was not supplied.';
+const query = { sql: 'SELECT id, owner FROM events', from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' };
+const rows = [{ id: 1, owner: 'alice' }, { id: 5, owner: 'alice' }];
+
+test('an existing investigation displays late uncalibrated class scores as percentages', async () => {
+  const page = await browser.newPage();
+  let advice = [];
+  const finding = () => ({
+    tenant: 'acme', rule_id: 'rule.process', publication_id: 'f'.repeat(64), candidate_id: 'c'.repeat(64),
+    receipt_sha256: 'a'.repeat(64), source_event_id: 'endpoint-23', observed_at: recorded,
+    advice, advice_has_more: false,
+  });
+  const alert = () => ({ id: alertId, title: 'Process finding', source: 'detectr:acme', external_id: 'c'.repeat(64),
+    revision: 'a'.repeat(64), context: null, observed_at: recorded, detectr: finding(), cases: [] });
+  try {
+    await page.route('**/auth/session', route => route.fulfill({json:{issuer:'local',subject:'alice',csrf:'a',expires_at:4102444800}}));
+    await page.route('**/api/alerts', route => route.fulfill({json:[alert()]}));
+    await page.route(`**/api/cases/${caseId}`, route => route.fulfill({json:{
+      id: caseId, title: 'Endpoint investigation', team_id: 'team', revision: 2, status: 'open',
+      conclusion: 'unassessed', alert: alert(), recent_evidence: [], recent_activity: [],
+      evidence_has_more: false, activity_has_more: false,
+    }}));
+    await page.goto(origin + '#case/' + caseId);
+    await page.getByRole('heading', {name:'Endpoint investigation'}).waitFor();
+    const panel = page.getByRole('region', {name:'Kumo advice'});
+    await panel.getByText('No scores published.').waitFor();
+    advice = [{publication_id:'1'.repeat(64),profile_sha256:'d'.repeat(64),result_sha256:'b'.repeat(64),
+      model_revision:'model-8',classes:{ordinary:0.2,review:0.8,other:0}}];
+    await page.getByRole('button', {name:'Refresh',exact:true}).click();
+    await panel.getByRole('table', {name:'Uncalibrated class scores'}).waitFor();
+    await panel.getByRole('row', {name:'review 80%'}).waitFor();
+    await panel.getByRole('row', {name:'ordinary 20%'}).waitFor();
+    await panel.getByRole('row', {name:'other 0%'}).waitFor();
+    await panel.getByText('Score provenance').click();
+    assert.equal(await panel.getByText('d'.repeat(64)).isVisible(),true);
+    await page.getByText('Alert details',{exact:true}).click();
+    assert.equal(await page.getByText('Recorded conclusion: unassessed').isVisible(),true);
+  } finally { await page.close(); }
+});
+
+test('analyst workspace: sign in, create, query, retry save and read as another analyst', { timeout: 90_000 }, async () => {
+  let saved = false, created = false, executions = 0, detailStatus = 200, creationDenied = false;
+  const saves = [], creations = [];
+  const errors = [];
+  const pages = [];
+  async function analyst(subject, signedIn, fragment = '', alertContext = publishedContext) {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    pages.push(page);
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (/Content Security Policy|Refused to|violates/.test(message.text())) errors.push(message.text()); });
+    const handle = async route => {
+      const request = route.request(), pathname = new URL(request.url()).pathname;
+      const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+      if (pathname === '/auth/login') { signedIn = true; return route.fulfill({ status: 302, headers: { location: '/' } }); }
+      if (pathname === '/auth/session') return signedIn
+        ? json({ issuer: 'https://id.example', subject, csrf: `csrf-${subject}`, expires_at: Math.floor(Date.now() / 1000) + 3600 })
+        : json({ error: 'invalid_session' }, 401);
+      if (pathname === '/auth/logout') { signedIn = false; return route.fulfill({ status: 204 }); }
+      if (!signedIn) return json({ error: 'invalid_session' }, 401);
+      if (request.method() === 'POST') assert.equal(request.headers()['x-csrf-token'], `csrf-${subject}`);
+      if (pathname === '/api/alerts') return json([{ id: alertId, title: 'Unexpected privileged activity', source: 'pipelinr', external_id: 'alert-17', revision: 'pub-1',
+        context: alertContext, observed_at: recorded, cases: created ? [{ id: caseId, title: 'Unexpected privileged activity', status: 'open', revision: saved ? 2 : 1 }] : [] }]);
+      if (pathname === '/api/cases' && request.method() === 'POST') {
+        if (creationDenied) return json({error:'authority_changed'},409);
+        assert.equal(request.postDataJSON().alert_id, alertId);
+        assert.equal(request.postDataJSON().title, 'Unexpected privileged activity');
+        assert.equal(Object.hasOwn(request.postDataJSON(), 'context'), false, 'case creation impersonated the alert publisher');
+        assert.ok(request.postDataJSON().request_key);
+        creations.push(request.postDataJSON());
+        created = true;
+        if (creations.length === 1) return json({ error: 'outcome_unknown' }, 503);
+        assert.deepEqual(creations[1], creations[0]);
+        return json({ id: caseId }, 201);
+      }
+      if (pathname === `/api/cases/${caseId}`) return json({ id: caseId, title: 'Unexpected privileged activity', team_id: 'team', revision: saved ? 2 : 1,
+        status: 'open', conclusion: null, alert: { id: alertId, title: 'Unexpected privileged activity', source: 'pipelinr', external_id: 'alert-17', revision: 'pub-1', context: alertContext },
+        recent_evidence: saved ? [{ id: evidenceId, actor_id: 'actor-a', actor_name: 'Alice', recorded_at: recorded }] : [],
+        recent_activity: [{ id: 'activity', actor_id: 'actor-a', actor_name: 'Alice', kind: 'case_created', recorded_at: recorded }],
+        evidence_has_more: false, activity_has_more: false });
+      if (pathname === `/api/cases/${caseId}/queries`) {
+        executions++; const {operation_id,...submitted}=request.postDataJSON(); assert.match(operation_id,/^[0-9a-f-]{36}$/); assert.deepEqual(submitted, query);
+        return json({ id: queryId, rows, query, completion: 'complete', guard: {version:1,policy_language:'cedar',row_policy_layers:2,field_policy_language:'dogwood',field_restrictions:'checked',read_only:true,diagnostics:'protected'} });
+      }
+      if (pathname === `/api/cases/${caseId}/evidence` && request.method() === 'POST') {
+        saves.push(request.postDataJSON()); saved = true;
+        if (saves.length === 1) return json({ error: 'outcome_unknown' }, 503);
+        assert.deepEqual(saves[1], saves[0]);
+        assert.equal(saves[0].query_id, queryId);
+        assert.deepEqual(saves[0].row_indices, [1]);
+        assert.equal(saves[0].note, note);
+        return json({ evidence_id: evidenceId, note_id: 'note', revision: 2 }, 201);
+      }
+      if (pathname === `/api/cases/${caseId}/evidence/${evidenceId}`) {
+        if (detailStatus !== 200) return json({ error: detailStatus === 403 ? 'denied' : 'unavailable' }, detailStatus);
+        return json({ id: evidenceId, label: 'Selected owner observation', rows: [rows[1]], actor: { id: 'actor-a', name: 'Alice' }, recorded_at: recorded,
+          query: { id: queryId, sql: query.sql, window_availability: 'restricted' },
+          notes: [{ id: 'note', body: note, recorded_at: recorded, actor: { id: 'actor-a', name: 'Alice' } }],
+          notes_has_more: true, availability: 'available' });
+      }
+      throw new Error(`Unexpected fixture request: ${request.method()} ${pathname}`);
+    };
+    await page.route('**/auth/**', handle);
+    await page.route('**/api/**', handle);
+    await page.goto(origin + fragment);
+    return page;
+  }
+  try {
+    const alice = await analyst('alice', false);
+    await alice.getByRole('link', { name: 'Sign in', exact: true }).click({ timeout: 5000 });
+    await alice.getByRole('button', { name: /^Unexpected privileged activity/ }).first().click();
+    assert.equal(creations.length,0,'selecting an alert created an investigation');
+    assert.equal(await alice.getByLabel('SQL',{exact:true}).isVisible(),true);
+    assert.equal(await alice.getByLabel('From (UTC)').inputValue(),'2026-11-27T10:25');
+    assert.equal(await alice.getByTestId('alert-context').innerText(), publishedContext);
+    assert.equal(await alice.locator('img').count(), 0);
+    assert.equal(await alice.evaluate(() => window.contextInjected), undefined);
+    await alice.getByLabel('SQL').fill(query.sql);
+    await alice.getByLabel('From (UTC)').fill('2026-11-01T00:00');
+    await alice.getByLabel('To (UTC)').fill('2026-11-02T00:00');
+    await alice.getByRole('button', { name: 'Run query', exact: true }).click();
+    await alice.getByRole('button', { name: 'Retry original save' }).click();
+    await alice.getByRole('link',{name:'Share investigation'}).waitFor();
+    await alice.getByRole('heading', { name: 'Unexpected privileged activity' }).waitFor();
+    assert.equal(await alice.getByTestId('alert-context').innerText(), publishedContext);
+    assert.equal(await alice.getByLabel('Case title').count(), 0, 'confirmed retry left the case creation form open');
+    assert.equal(new URL(alice.url()).hash, `#case/${caseId}`);
+    assert.equal(executions, 0);
+    assert.equal(await alice.getByRole('navigation', {name:'Case sections'}).count(),0);
+    assert.equal(await alice.getByLabel('SQL').inputValue(),query.sql,'saving an investigation lost the draft');
+    assert.equal(await alice.getByLabel('Question / objective').isVisible(), false);
+    await alice.getByLabel('SQL').fill(query.sql);
+    await alice.getByLabel('From (UTC)').fill('2026-11-01T00:00');
+    await alice.getByLabel('To (UTC)').fill('2026-11-02T00:00');
+    await alice.getByRole('button', { name: 'Run query', exact: true }).click();
+    await alice.getByRole('checkbox', { name: 'Select result row 2' }).check();
+    await alice.getByText('SQL guard and query', {exact:true}).click();
+    const guard = alice.getByRole('region', {name:'Applied policies',exact:true});
+    await guard.getByText('Cedar · 2 row policy layers', {exact:true}).waitFor();
+    await guard.getByText('Dogwood · field access', {exact:true}).waitFor();
+    assert.equal(await guard.getByText('Read-only execution.', {exact:true}).isVisible(), true);
+    assert.equal(executions, 1, 'opening policy explanation executed SQL');
+    await alice.getByLabel('Evidence label').fill('Selected owner observation');
+    await alice.getByLabel('Investigation note').fill(note);
+    await alice.getByRole('button', { name: 'Save evidence and note' }).click();
+    await alice.getByRole('button', { name: 'Retry original save' }).click();
+    await alice.getByText('Evidence and note saved', { exact: true }).waitFor();
+    assert.equal(saves.length, 2);
+    assert.equal(await alice.getByLabel('Evidence label').count(),0,'saved form remained in the way');
+    await alice.getByRole('button',{name:'Explore owner: alice',exact:true}).first().click();
+    assert.match(await alice.getByLabel('SQL').inputValue(),/alice/);
+    assert.equal(executions,1,'pivot after saving executed SQL');
+    const bob = await analyst('bob', false, `/#case/${caseId}`);
+    await bob.getByRole('link', { name: 'Sign in', exact: true }).click();
+    await bob.getByRole('heading', { name: 'Unexpected privileged activity' }).waitFor();
+    assert.equal(await bob.getByTestId('alert-context').innerText(), publishedContext);
+    assert.equal(await bob.evaluate(() => window.contextInjected), undefined);
+    await bob.locator('.investigation-record > summary').click();
+    await bob.locator('.evidence-section > summary').click();
+    await bob.getByRole('button', { name: 'Open evidence by Alice' }).click();
+    await bob.getByRole('heading', { name: 'Selected owner observation' }).waitFor();
+    assert.equal(await bob.getByTestId('evidence-note').innerText(), note);
+    assert.equal(await bob.locator('img').count(), 0);
+    assert.equal(await bob.evaluate(() => window.injected), undefined);
+    await bob.getByText('Original query and event window',{exact:true}).click();
+    await bob.getByText('Event window restricted by your current permissions.').waitFor();
+    await bob.getByText('Only the 20 most recent notes are available here.').waitFor();
+    assert.equal(executions, 1);
+    await bob.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await bob.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'mobile document overflows horizontally');
+    await bob.screenshot({ path: path.resolve('workspace-mobile.png'), fullPage: true });
+    await alice.screenshot({ path: path.resolve('workspace-desktop.png'), fullPage: true });
+    detailStatus = 403;
+    await bob.getByRole('button', { name: 'Open evidence by Alice' }).click();
+    await bob.getByText('Access refused under your current permissions.').waitFor();
+    assert.equal(await bob.getByTestId('evidence-note').count(), 0);
+    detailStatus = 503;
+    await bob.getByRole('button', { name: 'Open evidence by Alice' }).click();
+    await bob.getByText('This information is unavailable. Try reading it again later.').waitFor();
+    await bob.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await bob.getByRole('link', { name: 'Sign in', exact: true }).waitFor();
+    assert.equal(await bob.getByRole('heading', { name: 'Unexpected privileged activity' }).count(), 0);
+    const legacy = await analyst('legacy-reader', true, '', null);
+    await legacy.locator('.alert-card').click();
+    assert.equal(await legacy.getByTestId('alert-context').innerText(), 'No alert context was supplied. Missing information remains unknown.');
+    await legacy.locator('.alert-investigations > summary').click();
+    await legacy.locator('.case-link').click();
+    await legacy.getByRole('heading', { name: 'Unexpected privileged activity' }).waitFor();
+    assert.equal(await legacy.getByTestId('alert-context').innerText(), 'No alert context was supplied. Missing information remains unknown.');
+    assert.equal(executions, 1, 'reading alert context executed telemetry');
+    creationDenied = true;
+    await legacy.locator('.alert-card').click();
+    await legacy.getByLabel('Search alerts').fill('sensitive host copied from evidence');
+    await legacy.getByRole('button', { name: 'Save investigation', exact:true }).click();
+    await legacy.getByRole('button', { name: 'Reload access', exact:true }).waitFor();
+    assert.equal(await legacy.getByLabel('Search alerts').inputValue(),'','authority change retained a search derived from protected data');
+    assert.equal(await legacy.getByLabel('Case title').count(),0,'authority change retained a selected alert form');
+    assert.equal(await legacy.getByTestId('alert-context').count(),0,'authority change retained selected alert context');
+    assert.deepEqual(errors, []);
+  } catch (error) {
+    for (const [index, page] of pages.entries()) {
+      await page.screenshot({ path: path.resolve(`workspace-failure-${index}.png`), fullPage: true });
+      console.error({ index, errors, text: await page.locator('body').innerText() });
+    }
+    throw error;
+  } finally { for (const page of pages) await page.context().close(); }
+});
+
+test('questions, reviewed pivots and recovery remain in the current case', {timeout:60_000}, async()=>{
+  const context=await browser.newContext();const page=await context.newPage();page.setDefaultTimeout(10_000);
+  const actor='00000000-0000-4000-8000-000000000010';
+  let questions=[],runs=0,operation=null,questionSaves=0,recoveries=0;
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url());const reply=(body,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+    if(url.pathname==='/auth/session')return reply({issuer:'id',subject:'alice',csrf:'csrf',expires_at:4102444800});
+    if(url.pathname==='/api/alerts')return reply([]);
+    if(url.pathname===`/api/cases/${caseId}`)return reply({id:caseId,title:'Investigation loop',team_id:'team',revision:1,status:'open',conclusion:null,alert:{id:alertId,title:'Alert',source:'pipelinr',external_id:'alert',revision:'1',context:'Investigate host lab-a'},recent_evidence:[{id:evidenceId,actor_id:actor,actor_name:'Bob',recorded_at:recorded}],recent_activity:[],questions,members:[{id:actor,name:'Bob'}],recent_queries:[],evidence_has_more:false,activity_has_more:false});
+    if(url.pathname.endsWith(`/evidence/${evidenceId}`))return reply({id:evidenceId,label:'Observed host',rows:[{host:'lab-a'}],actor:{id:actor,name:'Bob'},recorded_at:recorded,query:{...query,id:queryId,sql:'SELECT host FROM events'},notes:[],notes_has_more:false,availability:'available'});
+    if(url.pathname.endsWith('/questions')) {const q=req.postDataJSON();questionSaves++;questions=[{...q,revision:1,assignee_name:'Bob',updated_by:actor,updated_at:recorded}];if(questionSaves===1)return reply({error:'outcome_unknown'},503);return reply({id:q.id,revision:1});}
+    if(url.pathname.endsWith('/queries')) {runs++;operation=req.postDataJSON().operation_id;return reply({error:'outcome_unknown'},503);}
+    if(url.pathname.endsWith(`/queries/${operation}`) && ++recoveries>1)return reply({error:recoveries===2?'denied':'authority_changed'},recoveries===2?403:409);
+    if(url.pathname.endsWith(`/queries/${operation}`))return reply({id:operation,started_at:recorded,work:'completed',result:'available',delivery:'unknown',execution:{id:queryId,rows:[{host:'lab-a',owner:'alice'}],query:{...query,sql:'SELECT host, owner FROM events',from:'2026-11-01T00:00:00.125Z',to:'2026-11-02T00:00:00.875Z'},completion:'complete'}});
+    return route.continue();
+  });
+  await page.goto(`${origin}/#case/${caseId}`);
+  await page.getByLabel('SQL',{exact:true}).waitFor();
+  assert.equal(await page.getByLabel('From (UTC)').inputValue(),'','missing alert timestamp invented an event window');
+  await page.locator('.investigation-record').evaluate(el=>el.open=true);
+  await page.getByRole('button',{name:'Add a question',exact:true}).click();
+  await page.getByLabel('Question / objective').fill('Was the access approved?');
+  await page.locator('.investigation-record > summary').click();
+  await page.locator('.investigation-record > summary').click();
+  assert.equal(await page.getByLabel('Question / objective').inputValue(),'Was the access approved?');
+  await page.getByLabel('Responsible analyst').selectOption(actor);
+  await page.locator('.questions input[type=checkbox]').check();
+  await page.getByRole('button',{name:'Save question',exact:true}).click();
+  await page.getByRole('button',{name:'Retry original save',exact:true}).click();
+  await page.getByText('Was the access approved?',{exact:true}).waitFor();
+  assert.equal(await page.getByLabel('Question / objective').count(),0,'confirmed retry left a duplicate create form');
+  await page.locator('.investigation-record').evaluate(el=>el.open=true);
+  await page.getByRole('button',{name:'Add a question',exact:true}).click();
+  await page.getByLabel('Question / objective').fill('Another question in progress');
+  const revalidated=page.waitForResponse(r=>r.url().endsWith('/api/alerts'));
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await revalidated;
+  await page.waitForTimeout(50);
+  assert.equal(await page.getByLabel('Question / objective').inputValue(),'Another question in progress','background refresh discarded a new question draft');
+  await page.getByRole('button',{name:'Cancel editing',exact:true}).click();
+  await page.screenshot({path:'case-overview.png',fullPage:true});
+  await page.getByRole('button',{name:/Open linked evidence/}).click();
+  await page.getByRole('heading',{name:'Observed host',exact:true}).waitFor();
+  assert.equal(await page.locator('.evidence-section').getAttribute('open'),'');
+  await page.getByRole('button',{name:'Explore host: lab-a',exact:true}).click();
+  await page.getByLabel('SQL',{exact:true}).isVisible();
+  assert.equal(runs,0,'evidence pivot executed a query');
+  await page.getByLabel('SQL',{exact:true}).fill(query.sql);
+  await page.getByLabel('From (UTC)').fill('2026-11-01T00:00:00');
+  await page.getByLabel('To (UTC)').fill('2026-11-02T00:00:00');
+  await page.getByRole('button',{name:'Run query',exact:true}).click();
+  await page.getByRole('button',{name:'Check result',exact:true}).click();
+  await page.getByRole('heading',{name:'Query results',exact:true}).waitFor();
+  assert.equal(await page.getByRole('region',{name:'Applied policies',exact:true}).count(),0,'historical response without a guard acquired a current policy claim');
+  await page.locator('.results').getByText('Prepare a contextual pivot',{exact:true}).click();
+  await page.locator('.results').getByLabel('Pivot field',{exact:true}).selectOption('host');
+  await page.getByRole('button',{name:'Prepare SQL draft',exact:true}).click();
+  assert.match(await page.getByLabel('SQL',{exact:true}).inputValue(),/"host" = 'lab-a'/);
+  assert.equal(await page.getByLabel('From (UTC)').inputValue(),'2026-11-01T00:00:00.125');
+  assert.equal(await page.getByLabel('To (UTC)').inputValue(),'2026-11-02T00:00:00.875');
+  assert.equal(runs,1,'preparing a pivot executed SQL');
+  assert.match(await page.locator('.pivot-notice').innerText(),/replaces/);
+  assert.equal(questions[0].assignee_id,actor);
+  assert.deepEqual(errors,[]);
+  await page.screenshot({path:'investigation-loop.png',fullPage:true});
+  await page.locator('.investigation-record > summary').click();
+  assert.equal(await page.getByLabel('SQL',{exact:true}).isVisible(),true);
+  await page.locator('.investigation-record > summary').click();
+  assert.match(await page.getByLabel('SQL',{exact:true}).inputValue(),/lab-a/,'switching sections lost the draft');
+  await page.getByText('Find an earlier operation',{exact:true}).click();
+  await page.getByLabel('Operation identifier').fill(operation);
+  await page.getByRole('button',{name:'Recover by identifier',exact:true}).click();
+  await page.getByText('Access refused under your current permissions.',{exact:true}).waitFor();
+  assert.equal(await page.getByLabel('SQL',{exact:true}).inputValue(),'','denied current read retained derived protected data');
+  await page.getByRole('button',{name:'Recover by identifier',exact:true}).click();
+  await page.getByRole('button',{name:'Reload access',exact:true}).waitFor();
+  assert.equal(await page.locator('.evidence').count(),0,'authority change retained evidence in another view');
+  assert.equal(await page.locator('.results').count(),0,'authority change retained query results');
+  assert.equal(await page.getByRole('navigation',{name:'Case sections'}).count(),0);
+  await context.close();
+});
+
+test('saved searches load SQL without execution, preserve UTC window and save with a revision', {timeout:60_000}, async()=>{
+  const context=await browser.newContext(), page=await context.newPage();
+  const team='00000000-0000-4000-8000-000000000020';
+  const searchId='00000000-0000-4000-8000-000000000100';
+  let recipe={id:searchId,team_id:team,owner_id:alertId,visibility:'team',title:'Process search',sql:'SELECT process FROM events',revision:1,updated_by:alertId,updated_at:recorded};
+  const writes=[],unexpected=[],errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/auth/**',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({issuer:'https://id.example',subject:'alice',csrf:'csrf-alice',expires_at:4102444800})}));
+  await page.route('**/api/**',async route=>{
+    const request=route.request(),pathname=new URL(request.url()).pathname;
+    const json=body=>route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
+    if(pathname==='/api/alerts')return json([{id:alertId,team_id:team,title:'Process alert',source:'pipelinr',external_id:'a',revision:'1',observed_at:recorded,context:null,cases:[]}]);
+    if(pathname===`/api/teams/${team}/searches` && request.method()==='GET')return json({items:[recipe],next_after:null});
+    if(pathname===`/api/teams/${team}/searches/${searchId}`)return json(recipe);
+    if(pathname===`/api/teams/${team}/searches` && request.method()==='POST'){
+      const body=request.postDataJSON();writes.push(body);
+      assert.equal(request.headers()['x-csrf-token'],'csrf-alice');
+      recipe={...recipe,title:body.title,sql:body.sql,visibility:body.visibility,revision:recipe.revision+1};
+      return json({id:searchId,revision:recipe.revision});
+    }
+    unexpected.push(pathname);return route.fulfill({status:500,contentType:'application/json',body:'{"error":"unexpected"}'});
+  });
+  try {
+    await page.goto(origin);
+    await page.getByRole('heading',{name:'Process alert',exact:true}).waitFor();
+    const from=await page.getByLabel('From (UTC)').inputValue(),to=await page.getByLabel('To (UTC)').inputValue();
+    await page.getByText('Saved searches',{exact:true}).click();
+    await page.getByRole('button',{name:'Process search',exact:true}).click();
+    await page.getByText('Saved SQL loaded into the draft.',{exact:false}).waitFor();
+    assert.equal(await page.getByLabel('SQL',{exact:true}).inputValue(),'SELECT process FROM events');
+    assert.equal(await page.getByLabel('From (UTC)').inputValue(),from);
+    assert.equal(await page.getByLabel('To (UTC)').inputValue(),to);
+    assert.deepEqual(writes,[]);assert.deepEqual(unexpected,[]);
+    await page.getByLabel('SQL',{exact:true}).fill('SELECT process, user FROM events');
+    await page.getByRole('button',{name:'Update saved search',exact:true}).click();
+    await page.getByText('Search saved at revision 2.',{exact:true}).waitFor();
+    assert.equal(writes.length,1);assert.equal(writes[0].expected_revision,1);
+    assert.equal(writes[0].sql,'SELECT process, user FROM events');
+    assert.equal(writes[0].visibility,'team');
+    assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+    await page.setViewportSize({width:390,height:844});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  } finally { await context.close(); }
+});
+
+test('SQL suggestions preview before apply and never run automatically', {timeout:60_000}, async()=>{
+  const context=await browser.newContext(),page=await context.newPage();
+  const team='00000000-0000-4000-8000-000000000020',proposalId='00000000-0000-4000-8000-000000000101';
+  const calls=[],unexpected=[],errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/auth/**',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({issuer:'https://id.example',subject:'alice',csrf:'csrf-alice',expires_at:4102444800})}));
+  await page.route('**/api/**',route=>{
+    const request=route.request(),pathname=new URL(request.url()).pathname;
+    const json=body=>route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
+    if(pathname==='/api/alerts')return json([{id:alertId,team_id:team,title:'Process alert',source:'pipelinr',external_id:'a',revision:'1',observed_at:recorded,context:null,cases:[]}]);
+    if(pathname===`/api/teams/${team}/catalogue`)return json({relation:'logs',columns:[{name:'process',data_type:'text'}],digest:'catalogue-1',generation:{available:true,provider:'openai-compatible'}});
+    if(pathname===`/api/teams/${team}/sql-proposals`){
+      calls.push(request.postDataJSON());return json({id:proposalId,proposal:{kind:'candidate',sql:'SELECT COUNT(*) FROM logs',assumptions:['Counts the admitted process records.']},reference_time:recorded,expires_in_seconds:900,catalogue_digest:'catalogue-1'});
+    }
+    unexpected.push(pathname);return route.fulfill({status:500,contentType:'application/json',body:'{"error":"unexpected"}'});
+  });
+  try {
+    await page.goto(origin);await page.getByRole('heading',{name:'Process alert',exact:true}).waitFor();
+    await page.getByLabel('SQL',{exact:true}).fill('SELECT process FROM logs');
+    await page.getByText("Tell us what you're looking for",{exact:true}).click();
+    const beforeWindow = [await page.getByLabel('From (UTC)').inputValue(), await page.getByLabel('To (UTC)').inputValue()];
+    await page.getByLabel('Refine the current SQL draft').check();
+    await page.getByRole('button',{name:'Use Latest events question',exact:true}).click();
+    assert.equal(await page.getByLabel('What do you want to find?').inputValue(),'Show the 20 latest events with their timestamp, identifier and owner.');
+    assert.equal(await page.getByLabel('Refine the current SQL draft').isChecked(),false);
+    assert.equal(calls.length,0);
+    assert.equal(await page.getByLabel('SQL',{exact:true}).inputValue(),'SELECT process FROM logs');
+    assert.deepEqual([await page.getByLabel('From (UTC)').inputValue(),await page.getByLabel('To (UTC)').inputValue()],beforeWindow);
+    await page.getByLabel('What do you want to find?').fill('Count process records');
+    await page.getByRole('button',{name:'Suggest SQL',exact:true}).click();
+    await page.getByRole('heading',{name:'Suggested SQL',exact:true}).waitFor();
+    assert.equal(await page.getByLabel('SQL',{exact:true}).inputValue(),'SELECT process FROM logs');
+    assert.equal(calls.length,1);assert.equal(calls[0].question,'Count process records');assert.equal(calls[0].previous_sql,undefined);
+    assert.deepEqual(unexpected,[]);
+    await page.getByRole('button',{name:'Apply to SQL draft',exact:true}).click();
+    await page.getByText('Suggested SQL applied to the draft.',{exact:false}).waitFor();
+    assert.equal(await page.getByLabel('SQL',{exact:true}).inputValue(),'SELECT COUNT(*) FROM logs');
+    assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+  } finally {await context.close();}
+});
+
+test('returned pages preserve evidence indices and byte/timeline exploration is local', {timeout:60_000},async()=>{
+  const context=await browser.newContext(),page=await context.newPage();
+  page.setDefaultTimeout(8000);
+  const malicious='<script>window.byteInjected=true</script>';
+  const resultRows=Array.from({length:30},(_,index)=>({id:index+1,observed_at:`2026-11-01T00:${String(index).padStart(2,'0')}:00Z`,payload:Buffer.from(malicious).toString('hex')}));
+  let executions=0;const saves=[],unexpected=[],errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await page.route('**/auth/**',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({issuer:'https://id.example',subject:'alice',csrf:'csrf-alice',expires_at:4102444800})}));
+  await page.route('**/api/**',route=>{
+    const request=route.request(),pathname=new URL(request.url()).pathname;
+    const json=body=>route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
+    if(pathname==='/api/alerts')return json([{id:alertId,title:'Returned events',source:'pipelinr',external_id:'a',revision:'1',observed_at:recorded,context:null,cases:[{id:caseId,title:'Returned events',status:'open',revision:1}]}]);
+    if(pathname===`/api/cases/${caseId}`)return json({id:caseId,team_id:'team',title:'Returned events',revision:1,status:'open',conclusion:null,alert:{id:alertId,title:'Returned events',source:'pipelinr',external_id:'a',revision:'1',context:null},recent_evidence:[],recent_activity:[],evidence_has_more:false,activity_has_more:false});
+    if(pathname===`/api/cases/${caseId}/queries`){executions++;return json({id:queryId,rows:resultRows,query,completion:'complete',origin:{kind:'generation',edited:true}});}
+    if(pathname===`/api/cases/${caseId}/evidence`){saves.push(request.postDataJSON());return json({evidence_id:evidenceId,note_id:'note',revision:2});}
+    unexpected.push(pathname);return route.fulfill({status:500,contentType:'application/json',body:'{"error":"unexpected"}'});
+  });
+  try {
+    await page.goto(`${origin}/#case/${caseId}`);
+    await page.getByRole('heading',{name:'Returned events',exact:true}).waitFor();
+    await page.getByLabel('SQL',{exact:true}).fill(query.sql);
+    await page.getByLabel('From (UTC)').fill('2026-11-01T00:00');await page.getByLabel('To (UTC)').fill('2026-11-02T00:00');
+    await page.getByRole('button',{name:'Run query',exact:true}).click();
+    await page.getByRole('button',{name:'Next rows',exact:true}).waitFor();
+    assert.equal(await page.getByRole('checkbox',{name:'Select result row 26',exact:true}).count(),0);
+    await page.getByRole('button',{name:'Next rows',exact:true}).click();
+    await page.getByRole('checkbox',{name:'Select result row 26',exact:true}).check();
+    await page.getByRole('button',{name:'Inspect result row 26',exact:true}).click();
+    const detail=page.getByRole('region',{name:'Event detail',exact:true});
+    await detail.getByText('Decode a byte field',{exact:true}).click();
+    await detail.getByRole('combobox',{name:'Field',exact:true}).selectOption('payload');
+    await detail.getByRole('button',{name:'Decode as UTF-8',exact:true}).click();
+    await detail.getByText(malicious,{exact:true}).waitFor();
+    assert.equal(await page.evaluate(()=>window.byteInjected),undefined);
+    await page.getByText('Explore time in returned rows',{exact:true}).click();
+    await page.getByRole('combobox',{name:'Timestamp field',exact:true}).selectOption('observed_at');
+    await page.getByRole('button',{name:/^Prepare window /}).first().click();
+    assert.equal(executions,1,'paging, byte details or time zoom executed SQL');
+    await page.getByText('SQL guard and query',{exact:true}).click();
+    await page.getByText('Suggested SQL, edited before execution.',{exact:true}).waitFor();
+    await page.getByLabel('Evidence label').fill('Row 26');
+    await page.getByLabel('Investigation note').fill('The original row remains selected after paging.');
+    await page.getByRole('button',{name:'Save evidence and note',exact:true}).click();
+    await page.getByText('Evidence and note saved',{exact:false}).waitFor();
+    assert.equal(saves.length,1);assert.deepEqual(saves[0].row_indices,[25]);
+    assert.equal(executions,1);assert.deepEqual(unexpected,[]);assert.deepEqual(errors,[]);
+  } finally {await context.close();}
+});
+
+test('a case hunt keeps the inspected log open as the remaining match arrives', {timeout:90000}, async()=>{
+  const context=await browser.newContext(),page=await context.newPage();
+  page.setDefaultTimeout(20000);
+  const actor={issuer:'https://id.example',subject:'alice'};
+  let submitted, reads=0, released=false, submits=0;
+  await page.route('**/auth/**',r=>r.fulfill({json:{...actor,csrf:'csrf-alice',expires_at:4102444800}}));
+  await page.route('**/api/**',route=>{
+    const req=route.request(),path=new URL(req.url()).pathname;
+    const reply=json=>route.fulfill({json});
+    if(path==='/api/alerts')return reply([{id:alertId,title:'Indicator investigation',source:'sensor',external_id:'a',revision:'1',observed_at:recorded,cases:[]}]);
+    if(path==='/api/cases/'+caseId)return reply({id:caseId,team_id:'team',title:'Indicator investigation',revision:1,status:'open',conclusion:null,alert:{id:alertId,title:'Indicator investigation',source:'sensor',external_id:'a',revision:'1',context:null},recent_evidence:[],recent_activity:[],evidence_has_more:false,activity_has_more:false});
+    const empty={requests:[],rows:[],has_more:false,next_cursor:null};
+    if(!path.startsWith('/api/cases/'+caseId+'/hunts'))return route.abort();
+    assert.equal(req.headers()['x-csrf-token'],'csrf-alice');
+    if(path.endsWith('/view')){if(!submitted)return reply(empty);reads++;}
+    else if(path.endsWith('/release')){assert.equal(req.postDataJSON().request_id,submitted.request_id);released=true;}
+    else {submits++;submitted=req.postDataJSON();assert.equal(submitted.lookups[0].predicates[0].value,'x.org');}
+    const state={...empty,requests:[{...submitted,hunt_id:'hunt',actor,status:released?'released':reads?'ready':'publishing',matched_count:2,available_count:released?0:reads?2:1,expires_us:null,gaps:[]}]};
+    const event=id=>({tenant:'t',producer:'p',occurrence_id:id,event_time_us:1700000000000000,status:'available',payload:{message:id+' content'},provenance:[{request_id:submitted.request_id,iocs:['domain']}]});
+    if(!released)state.rows=reads?[event('a'),event('b')]:[event('b')];
+    return reply(state);
+  });
+  try{
+    await page.goto(origin+'/#case/'+caseId);
+    await page.getByText('Indicator hunts',{exact:true}).click();
+    await page.getByLabel('Hunt start (UTC)').fill('2026-11-01T00:00');
+    await page.getByLabel('Hunt end (UTC)').fill('2026-11-03T00:00');
+    await page.getByLabel('Hunt reason').fill('Investigate DNS observation');
+    await page.getByLabel('Indicator label').fill('domain');
+    await page.getByLabel('Indicator definition').fill('dns');
+    await page.getByLabel('Member',{exact:true}).fill('domain');
+    await page.getByLabel('Value',{exact:true}).fill('x.org');
+    await page.getByRole('button',{name:'Run hunt',exact:true}).click();
+    await page.getByText('1 of 2 logs available · 1 in preparation',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Inspect result row 1'}).click();
+    const detail=page.getByRole('region',{name:'Event detail'});
+    await detail.getByText('b content',{exact:true}).waitFor();
+    await page.getByText('2 of 2 logs available',{exact:true}).waitFor();
+    assert.equal(await detail.getByText('b content',{exact:true}).isVisible(),true);
+    assert.equal(await detail.getByText('a content',{exact:true}).count(),0);
+    assert.equal(submits,1);
+    await page.getByRole('button',{name:'Release request',exact:true}).click();
+    await page.getByText('Released',{exact:true}).waitFor();
+    assert.equal(await detail.count(),0);
+  }finally{await context.close();}
+});
+
+test('hunt history and per-log attribution page independently', {timeout:60000}, async()=>{
+  const context=await browser.newContext(),page=await context.newPage();
+  const actor={issuer:'https://id.example',subject:'alice'};
+  const history=(id,reason,who=actor)=>({request_id:id,hunt_id:id,hunt_reason:reason,actor:who,status:'ready',
+    start_us:1,end_us:2,expires_us:null,ended_us:null,matched_count:1,available_count:1,gaps:[]});
+  const recent={...history('recent','Current investigation'),status:'searching',problem:'search_timed_out',retry_scheduled:true};
+  const old={...history('old','Historical investigation'),status:'incomplete',problem:'coverage_incomplete',
+    gaps:[{start_us:1,end_us:2}],diagnostics:[{tier:'lake',stage:'qualification',reason:'server_refusal',code:164,start_us:1,end_us:2}],
+    retry_scheduled:false};
+  const bob=history('bob','Shared investigation',{...actor,subject:'bob'});
+  await page.route('**/auth/**',r=>r.fulfill({json:{...actor,csrf:'alice-csrf',expires_at:4102444800}}));
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    const reply=json=>route.fulfill({json});
+    if(path==='/api/alerts')return reply([]);
+    if(path==='/api/cases/'+caseId)return reply({id:caseId,team_id:'team',title:'History',revision:1,status:'open',
+      conclusion:null,alert:{id:alertId,title:'History',source:'sensor',external_id:'history',context:null},
+      recent_evidence:[],recent_activity:[],evidence_has_more:false,activity_has_more:false});
+    if(path!=='/api/cases/'+caseId+'/hunts/view')return route.abort();
+    const request=route.request().postDataJSON();
+    const older=request.history_cursor==='older',more=request.provenance_cursor==='more';
+    const owner=more?bob:recent;
+    return reply({requests:[older?old:recent],linked_requests:older||more?[owner]:[],
+      next_history_cursor:older?null:'older',has_more:false,next_cursor:null,
+      rows:[{tenant:'t',producer:'p',occurrence_id:'log-a',event_time_us:1700000000000000,status:'available',
+        payload:{message:'A log'},provenance:[{request_id:owner.request_id,iocs:['dns']}],
+        next_provenance_cursor:more?null:'more'}]});
+  });
+  try{
+    await page.goto(origin+'/#case/'+caseId);
+    await page.getByText('Indicator hunts',{exact:true}).click();
+    await page.getByText('Automatic retry scheduled.',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Older requests',exact:true}).click();
+    await page.locator('strong').filter({hasText:'Historical investigation'}).waitFor();
+    await page.getByText(/Unverified period.*\.000001Z to .*\.000002Z/).waitFor();
+    await page.getByText('A read-only storage policy blocked the search.',{exact:true}).waitFor();
+    await page.getByText('No automatic retry scheduled.',{exact:true}).waitFor();
+    const cause=page.getByText(/Lake storage.*read-only policy rejected the request.*Antalya 164/);
+    assert.equal(await cause.isVisible(),false);
+    await page.getByText('Technical details',{exact:true}).click();
+    await cause.waitFor();
+    await page.getByRole('button',{name:'Inspect result row 1'}).click();
+    const detail=page.getByRole('region',{name:'Event detail'});
+    await detail.getByText(/Current investigation · alice · dns/).waitFor();
+    await detail.getByRole('button',{name:'More matching requests'}).click();
+    await detail.getByText(/Shared investigation · bob · dns/).waitFor();
+    await page.getByRole('button',{name:'Back to hunt logs'}).click();
+    await detail.getByText(/Current investigation · alice · dns/).waitFor();
+    await page.getByRole('button',{name:'Newer requests',exact:true}).click();
+    await page.locator('strong').filter({hasText:'Current investigation'}).waitFor();
+  }finally{await context.close();}
+});

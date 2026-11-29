@@ -1,0 +1,6 @@
+{
+  "issuer": "https://localhost:4349",
+  "audience": "lookout:local",
+  "kid": "gnap-security-events",
+  "public_jwk": { "kty": "AKP", "alg": "ML-DSA-44", "pub": "REPLACE_WITH_GNAP_SET_PUBLIC_KEY" }
+}

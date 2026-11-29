@@ -1,0 +1,625 @@
+use super::{Actor, Binding, Profile, Reply, error, named, unavailable};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, value::RawValue};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Create {
+    request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hunt_id: Option<String>,
+    hunt_reason: String,
+    start_us: i64,
+    end_us: i64,
+    lookups: Vec<Lookup>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Lookup {
+    ioc: String,
+    definition: String,
+    predicates: Vec<Predicate>,
+}
+// Deserialize directly from the JSON stream. An internally tagged enum
+// would buffer its operands through serde's generic number representation.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Predicate {
+    op: String,
+    scope: Scope,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<Box<RawValue>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pattern: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lower: Option<Bound>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upper: Option<Bound>,
+}
+impl Predicate {
+    fn valid(&self) -> bool {
+        matches!(
+            (
+                self.op.as_str(),
+                self.value.is_some(),
+                self.pattern.is_some(),
+                self.lower.is_some() || self.upper.is_some()
+            ),
+            ("equal", true, false, false)
+                | ("wildcard", false, true, false)
+                | ("range", false, false, true)
+        )
+    }
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Scope {
+    Component,
+    Context,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Bound {
+    value: Box<RawValue>,
+    inclusive: bool,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct View {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provenance_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_size: Option<usize>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Release {
+    request_id: String,
+}
+pub(super) enum Command {
+    Create(Create),
+    View(View),
+    Release(Release),
+}
+fn invalid() -> Reply {
+    error(400, "invalid_request")
+}
+impl Command {
+    pub(super) fn parse(operation: &str, body: &[u8]) -> Result<Self, Reply> {
+        if body.len() > 65536 {
+            return Err(invalid());
+        }
+        match operation {
+            "/v1/hunts" => serde_json::from_slice(body).map(Self::Create),
+            "/v1/hunts/view" => serde_json::from_slice(body).map(Self::View),
+            "/v1/hunts/release" => serde_json::from_slice(body).map(Self::Release),
+            _ => return Err(invalid()),
+        }
+        .map_err(|_| invalid())
+    }
+    pub(super) fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Create(x) => Some(&x.request_id),
+            Self::Release(x) => Some(&x.request_id),
+            Self::View(_) => None,
+        }
+    }
+    pub(super) fn validate(&self, profile: &Profile) -> Result<(), Reply> {
+        if self.request_id().is_some_and(|id| !crate::uuid(id)) {
+            return Err(invalid());
+        }
+        match self {
+            Self::Create(x) => {
+                if x.hunt_id.as_ref().is_some_and(|id| !crate::uuid(id))
+                    || x.start_us >= x.end_us
+                    || x.hunt_reason.trim().is_empty()
+                    || x.hunt_reason.len() > 4096
+                    || !(1..=256).contains(&x.lookups.len())
+                {
+                    return Err(invalid());
+                }
+                let mut labels = BTreeSet::new();
+                for lookup in &x.lookups {
+                    let members = profile
+                        .definitions
+                        .get(&lookup.definition)
+                        .ok_or_else(|| error(403, "denied"))?;
+                    if !named(&lookup.ioc)
+                        || !labels.insert(&lookup.ioc)
+                        || !(1..=32).contains(&lookup.predicates.len())
+                    {
+                        return Err(invalid());
+                    }
+                    for item in &lookup.predicates {
+                        if !item.valid() {
+                            return Err(invalid());
+                        }
+                        let (scope, name) = (&item.scope, &item.name);
+                        let prefix = match scope {
+                            Scope::Component => "component",
+                            Scope::Context => "context",
+                        };
+                        if !members.contains_key(&format!("{prefix}:{name}")) {
+                            return Err(error(403, "denied"));
+                        }
+                    }
+                }
+            }
+            Self::View(v)
+                if v.page_size.is_some_and(|n| !(1..=500).contains(&n))
+                    || (v.cursor.is_some() && v.provenance_cursor.is_some())
+                    || [&v.cursor, &v.history_cursor, &v.provenance_cursor]
+                        .into_iter()
+                        .flatten()
+                        .any(|s| s.is_empty() || s.len() > 8192) =>
+            {
+                return Err(invalid());
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+    pub(super) fn encode(
+        &self,
+        binding: &Binding,
+        native_target: (&str, &str),
+        expiry: u64,
+    ) -> Result<Vec<u8>, Reply> {
+        // Keep RawValue equality/range operands verbatim, including integers
+        // beyond the JavaScript and IEEE double precision range.
+        #[derive(Serialize)]
+        struct Message<'a, T> {
+            #[serde(flatten)]
+            context: &'a Binding,
+            authority_expires_us: u64,
+            native_target: NativeTarget,
+            #[serde(flatten)]
+            command: T,
+        }
+        #[derive(Serialize)]
+        struct Intent<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            hunt_id: Option<&'a str>,
+            hunt_reason: &'a str,
+            start_us: i64,
+            end_us: i64,
+            lookups: &'a [Lookup],
+        }
+        fn encode<T: Serialize>(
+            binding: &Binding,
+            native_target: (&str, &str),
+            expiry: u64,
+            cmd: T,
+        ) -> Result<Vec<u8>, Reply> {
+            serde_json::to_vec(&Message {
+                context: binding,
+                authority_expires_us: expiry,
+                native_target: NativeTarget {
+                    server_uuid: native_target.0.into(),
+                    table_uuid: native_target.1.into(),
+                },
+                command: cmd,
+            })
+            .map_err(|_| unavailable(false))
+        }
+        match self {
+            Self::Create(x) => encode(
+                binding,
+                native_target,
+                expiry,
+                Intent {
+                    hunt_id: x.hunt_id.as_deref(),
+                    hunt_reason: &x.hunt_reason,
+                    start_us: x.start_us,
+                    end_us: x.end_us,
+                    lookups: &x.lookups,
+                },
+            ),
+            Self::View(x) => encode(binding, native_target, expiry, x),
+            Self::Release(_) => encode(
+                binding,
+                native_target,
+                expiry,
+                BTreeMap::<String, String>::new(),
+            ),
+        }
+    }
+}
+#[derive(Deserialize, Serialize)]
+struct NativeTarget {
+    server_uuid: String,
+    table_uuid: String,
+}
+#[derive(Deserialize, Serialize)]
+struct CaseView {
+    #[serde(skip_serializing)]
+    native_target: NativeTarget,
+    // Require the worker to supply this field, including its explicit null
+    // for a page containing only ended requests.
+    #[serde(deserialize_with = "Option::deserialize")]
+    valid_until_us: Option<i64>,
+    requests: Vec<HuntRequest>,
+    #[serde(default)]
+    linked_requests: Vec<LinkedRequest>,
+    next_history_cursor: Option<String>,
+    rows: Vec<Row>,
+    has_more: bool,
+    next_cursor: Option<String>,
+}
+#[derive(Deserialize, Serialize)]
+struct HuntRequest {
+    request_id: String,
+    hunt_id: String,
+    hunt_reason: String,
+    actor: Actor,
+    status: String,
+    start_us: i64,
+    end_us: i64,
+    expires_us: Option<i64>,
+    ended_us: Option<i64>,
+    end_actor: Option<Actor>,
+    matched_count: usize,
+    available_count: usize,
+    problem: Option<SearchProblem>,
+    #[serde(default)]
+    gaps: Vec<Gap>,
+    #[serde(default)]
+    diagnostics: Vec<SourceDiagnostic>,
+    #[serde(default)]
+    retry_scheduled: bool,
+    searched_start_us: Option<i64>,
+    searched_end_us: Option<i64>,
+}
+#[derive(Deserialize, Serialize)]
+struct LinkedRequest {
+    request_id: String,
+    hunt_id: String,
+    hunt_reason: String,
+    actor: Actor,
+    expires_us: Option<i64>,
+}
+#[derive(Deserialize, Serialize)]
+struct Gap {
+    start_us: i64,
+    end_us: i64,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchProblem {
+    OutsideRetention,
+    CoverageIncomplete,
+    SearchInterrupted,
+    SearchTimedOut,
+    SearchPageLimit,
+    SearchBoundaryChanged,
+    SearchCheckpointInvalid,
+    SourceReadFailed,
+    SourceIdentityConflict,
+    SourceScopeMismatch,
+    UnsupportedOriginalPayload,
+    InvalidSearchDiagnostic,
+    #[serde(other)]
+    SearchUnverified,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SourceTier {
+    Hot,
+    Lake,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchStage {
+    Coverage,
+    Qualification,
+    Search,
+    Hydration,
+    Recheck,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SourceReason {
+    OutsideInventory,
+    ServerRefusal,
+    SourceUnavailable,
+    TimedOut,
+    ResourceLimit,
+    VerificationFailed,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SourceDiagnostic {
+    tier: Option<SourceTier>,
+    stage: SearchStage,
+    reason: SourceReason,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<u32>,
+    start_us: i64,
+    end_us: i64,
+}
+impl SourceDiagnostic {
+    fn valid(&self, start: i64, end: i64) -> bool {
+        start <= self.start_us
+            && self.start_us < self.end_us
+            && self.end_us <= end
+            && match (&self.reason, &self.stage, &self.tier, self.code) {
+                (SourceReason::OutsideInventory, SearchStage::Coverage, None, None) => true,
+                (SourceReason::OutsideInventory, ..) | (_, SearchStage::Coverage, ..) => false,
+                (
+                    SourceReason::ServerRefusal,
+                    _,
+                    Some(_),
+                    Some(60 | 81 | 115 | 164 | 497 | 516),
+                ) => true,
+                (SourceReason::ServerRefusal, ..) => false,
+                (_, _, Some(_), None) => true,
+                _ => false,
+            }
+    }
+}
+#[derive(Deserialize, Serialize)]
+struct Row {
+    tenant: String,
+    producer: String,
+    occurrence_id: String,
+    event_time_us: i64,
+    status: String,
+    hot_id: Option<i64>,
+    payload: Option<BTreeMap<String, Value>>,
+    provenance: Vec<Provenance>,
+    next_provenance_cursor: Option<String>,
+}
+#[derive(Deserialize, Serialize)]
+struct Provenance {
+    request_id: String,
+    iocs: Vec<String>,
+}
+pub(super) async fn project(
+    bytes: &[u8],
+    profile: &Profile,
+    source: &crate::QuerySource,
+    catalogue: &lookout_executor::Catalogue,
+    lease: std::sync::Arc<lookout_access::EnrolledLease>,
+) -> Result<(Vec<u8>, Option<std::time::SystemTime>), Reply> {
+    let mut view: CaseView = serde_json::from_slice(bytes).map_err(|_| unavailable(false))?;
+    if !catalogue.matches_hunt_target(
+        &view.native_target.server_uuid,
+        &view.native_target.table_uuid,
+    ) {
+        return Err(unavailable(false));
+    }
+    let deadline = view
+        .valid_until_us
+        .map(|us| {
+            let us = u64::try_from(us).map_err(|_| unavailable(false))?;
+            std::time::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_micros(us))
+                .ok_or_else(|| unavailable(false))
+        })
+        .transpose()?;
+    if deadline.is_none()
+        && (!view.rows.is_empty()
+            || view.requests.iter().any(|r| {
+                matches!(
+                    r.status.as_str(),
+                    "searching" | "authorization_wait" | "publishing" | "ready" | "incomplete"
+                )
+            }))
+    {
+        return Err(unavailable(false));
+    }
+    let ids: BTreeSet<_> = view
+        .requests
+        .iter()
+        .map(|r| r.request_id.as_str())
+        .chain(view.linked_requests.iter().map(|r| r.request_id.as_str()))
+        .collect();
+    if ids.len() != view.requests.len() + view.linked_requests.len()
+        || view
+            .linked_requests
+            .iter()
+            .any(|r| !crate::uuid(&r.request_id) || !crate::uuid(&r.hunt_id))
+        || view.has_more != view.next_cursor.is_some()
+        || view.rows.len() > 500
+        || view.requests.iter().any(|r| {
+            !crate::uuid(&r.request_id)
+                || !matches!(
+                    r.status.as_str(),
+                    "searching"
+                        | "authorization_wait"
+                        | "publishing"
+                        | "ready"
+                        | "incomplete"
+                        | "failed"
+                        | "released"
+                        | "expired"
+                )
+                || r.available_count > r.matched_count
+                || (r.retry_scheduled && r.status != "searching")
+                || r.diagnostics.len() > 5
+                || r.diagnostics.iter().any(|d| !d.valid(r.start_us, r.end_us))
+                || r.gaps.len() > 256
+                || r.gaps.iter().any(|g| {
+                    g.start_us < r.start_us || g.start_us >= g.end_us || g.end_us > r.end_us
+                })
+        })
+    {
+        return Err(unavailable(false));
+    }
+    let mut seen = BTreeSet::new();
+    for row in &mut view.rows {
+        if row.tenant != profile.tenant
+            || row.producer != profile.producer
+            || !seen.insert(row.occurrence_id.clone())
+            || row.provenance.is_empty()
+            || row
+                .provenance
+                .iter()
+                .any(|p| !ids.contains(p.request_id.as_str()))
+            || !matches!(
+                (row.status.as_str(), row.payload.is_some()),
+                ("available", true) | ("preparing" | "awaiting_verification", false)
+            )
+        {
+            return Err(unavailable(false));
+        }
+        if let Some(payload) = &mut row.payload {
+            payload.retain(|name, _| profile.payload_fields.contains(name));
+        }
+    }
+    let mut times = BTreeMap::<i64, i64>::new();
+    for row in &view.rows {
+        match (row.status.as_str(), row.hot_id) {
+            ("available", Some(id)) if times.insert(id, row.event_time_us).is_none() => (),
+            ("preparing" | "awaiting_verification", None) => (),
+            _ => return Err(unavailable(false)),
+        }
+    }
+    // Resolve as fixed native reads. Bound the original time window and the
+    // number of IDs in each batch, including pages spanning years.
+    let mut stamps = times.iter().map(|(&id, &ts)| (ts, id)).collect::<Vec<_>>();
+    stamps.sort_unstable();
+    let mut actual = BTreeMap::new();
+    let mut start = 0;
+    while start < stamps.len() {
+        let lo = stamps[start].0;
+        let hi = lo.saturating_add(30 * 86400 * 1_000_000);
+        let count = stamps[start..]
+            .iter()
+            .take(100)
+            .take_while(|(ts, _)| *ts < hi)
+            .count()
+            .max(1);
+        let batch = &stamps[start..start + count];
+        let ids = batch.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let end = batch[count - 1]
+            .0
+            .checked_add(1)
+            .ok_or_else(|| unavailable(false))?;
+        for native in source
+            .hunt_rows(lease.clone(), &ids, &profile.payload_fields, lo, end)
+            .await?
+        {
+            let id = native["id"].as_i64().ok_or_else(|| unavailable(false))?;
+            let ts = native["ts"]
+                .as_str()
+                .and_then(|s| s.parse::<chrono::DateTime<chrono::Utc>>().ok())
+                .ok_or_else(|| unavailable(false))?;
+            if !ids.contains(&id)
+                || times.get(&id) != Some(&ts.timestamp_micros())
+                || native["host_group"] != profile.host_group
+                || native["tier"] != "hot"
+                || actual.insert(id, native).is_some()
+            {
+                return Err(unavailable(false));
+            }
+        }
+        start += count;
+    }
+    let mut public = serde_json::to_value(&view).map_err(|_| unavailable(false))?;
+    let rows = public["rows"]
+        .as_array_mut()
+        .ok_or_else(|| unavailable(false))?;
+    for (row, json) in view.rows.iter().zip(rows) {
+        if let Some(id) = row.hot_id {
+            let native = actual.remove(&id).ok_or_else(|| unavailable(false))?;
+            let payload = row.payload.as_ref().ok_or_else(|| unavailable(false))?;
+            if payload
+                .iter()
+                .any(|(key, value)| native.get(key) != Some(value))
+            {
+                return Err(unavailable(false));
+            }
+            let mut fields = serde_json::Map::new();
+            for field in &profile.payload_fields {
+                let value = native.get(field).ok_or_else(|| unavailable(false))?;
+                fields.insert(
+                    field.clone(),
+                    if field == "id" {
+                        id.to_string().into()
+                    } else {
+                        value.clone()
+                    },
+                );
+            }
+            json["payload"] = Value::Object(fields);
+            json["hot_id"] = id.to_string().into();
+        }
+    }
+    Ok((
+        serde_json::to_vec(&public).map_err(|_| unavailable(false))?,
+        deadline,
+    ))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn diagnostic_projection_accepts_only_scoped_allowlisted_causes() {
+        let mut value = json!({"tier":"lake","stage":"qualification","reason":"server_refusal","code":164,"start_us":3,"end_us":20});
+        let parsed: SourceDiagnostic = serde_json::from_value(value.clone()).unwrap();
+        assert!(parsed.valid(3, 20));
+        assert!(!parsed.valid(4, 20));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), value);
+        value["code"] = json!(123456);
+        assert!(
+            !serde_json::from_value::<SourceDiagnostic>(value.clone())
+                .unwrap()
+                .valid(1, 25)
+        );
+        value["message"] = json!("private query or bearer");
+        assert!(serde_json::from_value::<SourceDiagnostic>(value).is_err());
+        let problem: SearchProblem = serde_json::from_str(r#""private query or bearer""#).unwrap();
+        assert_eq!(serde_json::to_value(problem).unwrap(), "search_unverified");
+    }
+    fn profile() -> Profile {
+        serde_json::from_value(json!({"tenant":"t","producer":"p","host_group":"dmz","payload_fields":["message"],"definitions":{"pid":{"component:pid":"id"}}})).unwrap()
+    }
+    #[test]
+    fn admission_preserves_exact_numeric_operand_and_refuses_scope_forgery() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let body = format!(
+            r#"{{"request_id":"{id}","hunt_reason":"investigate","start_us":4,"end_us":7,"lookups":[{{"ioc":"pid","definition":"pid","predicates":[{{"scope":"component","name":"pid","op":"equal","value":9007199254740993123444444440}}]}}]}}"#
+        );
+        let command = Command::parse("/v1/hunts", body.as_bytes()).ok().unwrap();
+        command.validate(&profile()).ok().unwrap();
+        let binding = Binding {
+            actor: Actor {
+                issuer: "issuer".into(),
+                subject: "alice".into(),
+            },
+            authority_id: "xxx".into(),
+            case_id: id.into(),
+            request_id: Some(id.into()),
+            tenant: "t".into(),
+            producer: "p".into(),
+            host_group: "dmz".into(),
+        };
+        let encoded = String::from_utf8(
+            command
+                .encode(&binding, ("server", "table"), 2)
+                .ok()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(encoded.contains("9007199254740993123444444440"));
+        assert_eq!(encoded.matches("\"request_id\"").count(), 1);
+        let forbidden = body.replace("component", "context");
+        assert!(
+            Command::parse("/v1/hunts", forbidden.as_bytes())
+                .ok()
+                .unwrap()
+                .validate(&profile())
+                .is_err()
+        );
+        let forged = body.replacen('{', r#"{"tenant":"other","#, 1);
+        assert!(Command::parse("/v1/hunts", forged.as_bytes()).is_err());
+    }
+}

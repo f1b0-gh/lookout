@@ -1,0 +1,261 @@
+use super::{connection, fixture};
+use lookout_store::{Error, Store};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio_postgres::{Client, error::SqlState};
+
+const TEAM: &str = "00000000-0000-0000-0000-000000000020";
+const ANALYST: &str = "00000000-0000-0000-0000-000000000001";
+const OUTSIDER: &str = "00000000-0000-0000-0000-000000000002";
+const FORMAT: &str = "detectr.finding-publication/1";
+const OBSERVED: &str = "2026-11-29T02:15:03.123456789Z";
+
+fn publication_id(kind: &str, pin: &str, candidate: &str) -> String {
+    let bytes = serde_json::to_vec(&(FORMAT, kind, pin, candidate)).unwrap();
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn finding() -> Value {
+    let receipt = "a".repeat(64);
+    let candidate = "c".repeat(64);
+    let id = publication_id("finding", &receipt, &candidate);
+    json!({"format":FORMAT,"tenant":"acme","kind":"finding","publication_id":id,
+        "candidate_id":candidate,"receipt_sha256":receipt,"source_event_id":"endpoint-23",
+        "observed_at":OBSERVED,"event":{"@timestamp":OBSERVED,
+            "ecspect":{"class":"detection","activity":"alert"},
+            "event":{"id":id,"kind":"alert","action":"alert","category":["intrusion_detection"],
+                     "dataset":"detectr.matches"},"rule":{"id":"rule.process"}}})
+}
+
+fn advice(base: &Value, index: u8) -> Value {
+    let result = format!("{index:064x}");
+    let id = publication_id("advice", &result, base["candidate_id"].as_str().unwrap());
+    json!({"format":FORMAT,"tenant":"acme","kind":"advice","publication_id":id,
+        "candidate_id":base["candidate_id"],"receipt_sha256":base["receipt_sha256"],
+        "base_publication_id":base["publication_id"],"result_sha256":result,
+        "profile_sha256":"d".repeat(64),"model_revision":"model-8",
+        "classes":{"review":0.625,"ordinary":0.375}})
+}
+
+async fn project(c: &Client, item: &Value) -> Result<(), tokio_postgres::Error> {
+    c.query_one(
+        "SELECT lookout.project_detectr($1::text,$2::text,$3::text)",
+        &[
+            &item["tenant"].as_str(),
+            &item["publication_id"].as_str(),
+            &item.to_string(),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn enrollment(c: &Client) {
+    c.batch_execute("INSERT INTO lookout.team (id,name) VALUES
+        ('00000000-0000-0000-0000-000000000020','SOC'),
+        ('00000000-0000-0000-0000-000000000021','Other');
+        INSERT INTO lookout.actor (id,issuer,subject,display_name) VALUES
+        ('00000000-0000-0000-0000-000000000001','local','alice','Alice'),
+        ('00000000-0000-0000-0000-000000000002','local','bob','Bob');
+        INSERT INTO lookout.membership (team_id,actor_id) SELECT t.id,a.id FROM lookout.team t
+        JOIN lookout.actor a ON (t.name='SOC' AND a.subject='alice') OR (t.name='Other' AND a.subject='bob');
+        INSERT INTO lookout.registry_tenant(tenant,team_id) SELECT 'acme',id FROM lookout.team WHERE name='SOC';").await.unwrap();
+}
+
+#[tokio::test]
+async fn late_scores_join_the_original_reference_and_case_on_read() {
+    let db = fixture().await;
+    enrollment(&db).await;
+    let peer = connection().await;
+    let base = finding();
+    let first = advice(&base, 0);
+    assert_eq!(
+        project(&db, &first).await.unwrap_err().code(),
+        Some(&SqlState::FOREIGN_KEY_VIOLATION)
+    );
+    let (left, right) = tokio::join!(project(&db, &base), project(&peer, &base));
+    left.unwrap();
+    right.unwrap();
+    let mut reader = Store::new(connection().await);
+    let inbox = reader.alerts(ANALYST).await.unwrap();
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    let alert = &inbox[0];
+    assert_eq!(alert["team_id"], TEAM);
+    assert_eq!(alert["external_id"], base["candidate_id"]);
+    assert_eq!(alert["detectr"]["advice"], json!([]));
+    let case = reader
+        .create_case(
+            ANALYST,
+            alert["id"].as_str().unwrap(),
+            "Evaluate endpoint activity",
+        )
+        .await
+        .unwrap();
+    let before = reader.case_overview(ANALYST, &case).await.unwrap();
+    for index in 0..6 {
+        let child = advice(&base, index);
+        let (left, right) = tokio::join!(project(&db, &child), project(&peer, &child));
+        left.unwrap();
+        right.unwrap();
+    }
+    // Replaying an older result must not promote it or count it twice.
+    project(&db, &first).await.unwrap();
+    let after = reader.case_overview(ANALYST, &case).await.unwrap();
+    for field in ["id", "status", "revision", "conclusion", "recent_activity"] {
+        assert_eq!(after[field], before[field]);
+    }
+    assert_eq!(after["alert"]["id"], alert["id"]);
+    let projection = &after["alert"]["detectr"];
+    assert_eq!(projection["advice_has_more"], true);
+    assert_eq!(projection["observed_at"], OBSERVED);
+    assert_eq!(projection["source_event_id"], "endpoint-23");
+    assert_eq!(projection["rule_id"], "rule.process");
+    assert_eq!(projection["advice"].as_array().unwrap().len(), 4);
+    let recent = &projection["advice"][0];
+    for field in [
+        "publication_id",
+        "result_sha256",
+        "profile_sha256",
+        "model_revision",
+        "classes",
+    ] {
+        assert_eq!(recent[field], advice(&base, 5)[field]);
+    }
+    assert_eq!(
+        *projection,
+        reader.alerts(ANALYST).await.unwrap()[0]["detectr"]
+    );
+    assert_eq!(reader.alerts(OUTSIDER).await.unwrap(), json!([]));
+    assert!(matches!(
+        reader.case_overview(OUTSIDER, &case).await,
+        Err(Error::Denied)
+    ));
+}
+
+#[tokio::test]
+async fn projection_refuses_unrouted_forged_and_conflicting_deliveries() {
+    let db = fixture().await;
+    let base = finding();
+    assert_eq!(
+        project(&db, &base).await.unwrap_err().code(),
+        Some(&SqlState::FOREIGN_KEY_VIOLATION)
+    );
+    enrollment(&db).await;
+    for (path, bad) in [
+        ("/event/event/id", json!("e".repeat(64))),
+        ("/event/event/kind", json!("event")),
+        ("/event/event/category", json!(["process"])),
+        ("/event/event/action", json!("observed")),
+        ("/event/ecspect/class", json!("process")),
+        ("/event/rule/id", json!(12)),
+        ("/event/@timestamp", json!("2000-01-01")),
+        ("/source_event_id", json!(null)),
+    ] {
+        let mut changed = base.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        assert_eq!(
+            project(&db, &changed).await.unwrap_err().code(),
+            Some(&SqlState::INVALID_PARAMETER_VALUE),
+            "{path}"
+        );
+    }
+    project(&db, &base).await.unwrap();
+    let child = advice(&base, 0);
+    for (path, bad) in [
+        ("/classes", json!({"ordinary": 0, "review":1.01})),
+        ("/classes", json!({"ordinary": true, "review":1})),
+        ("/classes", json!({"ordinary": 1})),
+        ("/classes", json!({"ordinary":0.1,"review":0.2})),
+        ("/profile_sha256", json!(null)),
+        ("/model_revision", json!(" ")),
+        ("/publication_id", json!("f".repeat(64))),
+        ("/result_sha256", json!("a".repeat(64))),
+        ("/base_publication_id", json!("a".repeat(64))),
+        ("/receipt_sha256", json!("e".repeat(64))),
+        ("/candidate_id", json!("e".repeat(64))),
+    ] {
+        let mut changed = child.clone();
+        *changed.pointer_mut(path).unwrap() = bad;
+        assert!(project(&db, &changed).await.is_err(), "{path}");
+    }
+    let mut foreign = child.clone();
+    db.batch_execute("INSERT INTO lookout.registry_tenant(tenant,team_id) SELECT 'other',id FROM lookout.team WHERE name='Other'").await.unwrap();
+    foreign["tenant"] = json!("other");
+    assert_eq!(
+        project(&db, &foreign).await.unwrap_err().code(),
+        Some(&SqlState::FOREIGN_KEY_VIOLATION)
+    );
+    let mut extra = child.clone();
+    extra["team_id"] = json!(TEAM);
+    assert!(project(&db, &extra).await.is_err());
+    project(&db, &child).await.unwrap();
+    let mut changed = child.clone();
+    changed["classes"]["ordinary"] = json!(0.25);
+    assert_eq!(
+        project(&db, &changed).await.unwrap_err().code(),
+        Some(&SqlState::UNIQUE_VIOLATION)
+    );
+    let mut changed = base.clone();
+    changed["source_event_id"] = json!("another");
+    assert_eq!(
+        project(&db, &changed).await.unwrap_err().code(),
+        Some(&SqlState::UNIQUE_VIOLATION)
+    );
+    let exact = base.to_string();
+    let id = base["publication_id"].as_str().unwrap();
+    for (tenant, delivery_id, body, code) in [
+        ("acme", id, format!("{exact} "), SqlState::UNIQUE_VIOLATION),
+        (
+            "other",
+            id,
+            exact.clone(),
+            SqlState::INVALID_PARAMETER_VALUE,
+        ),
+        (
+            "acme",
+            "unbound",
+            exact.clone(),
+            SqlState::INVALID_PARAMETER_VALUE,
+        ),
+        (
+            "acme",
+            id,
+            exact.replacen('{', "{\"kind\":\"finding\",", 1),
+            SqlState::INVALID_PARAMETER_VALUE,
+        ),
+        (
+            "acme",
+            id,
+            " ".repeat(8193),
+            SqlState::INVALID_PARAMETER_VALUE,
+        ),
+    ] {
+        let error = db
+            .query_one(
+                "SELECT lookout.project_detectr($1,$2,$3)",
+                &[&tenant, &delivery_id, &body],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code(), Some(&code));
+    }
+    db.batch_execute("UPDATE lookout.registry_tenant SET active=false WHERE tenant='acme'")
+        .await
+        .unwrap();
+    assert_eq!(
+        project(&db, &base).await.unwrap_err().code(),
+        Some(&SqlState::FOREIGN_KEY_VIOLATION)
+    );
+    let public_can_execute: bool = db
+        .query_one(
+            "SELECT EXISTS (
+        SELECT 1 FROM pg_proc p,aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
+        WHERE p.oid='lookout.project_detectr(text,text,text)'::regprocedure AND acl.grantee=0
+        AND acl.privilege_type='EXECUTE')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!public_can_execute);
+}

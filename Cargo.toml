@@ -1,0 +1,62 @@
+[workspace]
+members = ["crates/lookout-store", "crates/lookout-auth", "crates/lookout-access", "crates/lookout-api", "crates/lookout-sql", "crates/lookout-policy-sql", "crates/lookout-policy-fields", "crates/lookout-query", "crates/lookout-native", "crates/lookout-executor", "crates/lookout-decoy", "crates/lookout-server", "crates/lookout-generation", "crates/lookout-generation-component"]
+resolver = "3"
+exclude = ["vendor/lo-executor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+lo-control = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
+lo-pdp = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4", features = ["compiler"] }
+lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", features = ["compiler"] }
+lo-policy-journal = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+lo-storage-slatedb = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c", features = ["policy", "record-protection"] }
+tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread"] }
+tokio-postgres = { version = "=0.7.18", features = ["with-serde_json-1"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
+lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
+lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
+lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
+lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", default-features = false, features = ["lo-identity"] }
+lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", default-features = false }
+lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", default-features = false, features = ["lo-identity"] }
+lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
+lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", default-features = false }
+lo-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
+lo-kernel = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
+lo-sig-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
+lo-sig = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+url = "=2.5.9"
+
+# Match the pinned GNAP host's reviewed dependency graph.
+[patch.crates-io]
+object_store = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+rustls = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+pingora-proxy = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
+slh-dsa = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
+
+[patch."https://github.com/asonnino/mysticeti"]
+dag = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
+
+# Exact pinned sources plus the bounded worker inspection timeout extension.
+# See vendor/lo-executor/LOOKOUT.md for provenance and removal criteria.
+[patch."https://github.com/f1b0-gh/promise.git"]
+lo-executor = { path = "vendor/lo-executor" }
+
+[profile.dev]
+debug = 0
+
+# Native controller signing exercises the real hash-based signature path in
+# tests. Optimize its permutation rather than replacing crypto with a mock.
+[profile.dev.package."keccak@0.2.2"]
+opt-level = 3
+
+# Controller algorithms are generic and instantiated in lo-kernel.
+[profile.dev.package.lo-kernel]
+opt-level = 3

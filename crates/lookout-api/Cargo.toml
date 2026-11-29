@@ -1,0 +1,54 @@
+[package]
+name = "lookout-api"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+lookout-generation = { path = "../lookout-generation" }
+lo-gnap-binding-host.workspace = true
+chrono = { version = "=0.4.45", default-features = false, features = ["std", "serde"] }
+httparse = "=1.10.1"
+lookout-auth = { path = "../lookout-auth" }
+lookout-access = { path = "../lookout-access" }
+lookout-store = { path = "../lookout-store" }
+lookout-executor = { path = "../lookout-executor" }
+lookout-query = { path = "../lookout-query" }
+lookout-sql = { path = "../lookout-sql" }
+lookout-policy-sql = { path = "../lookout-policy-sql" }
+lookout-policy-fields = { path = "../lookout-policy-fields" }
+lo-control.workspace = true
+lo-pdp-sdk.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time"] }
+tokio-postgres.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sha2.workspace = true
+http = "=1.5.0"
+
+[dev-dependencies]
+url.workspace = true
+lo-gnap-core.workspace = true
+lo-gnap-as.workspace = true
+lo-gnap-client.workspace = true
+lo-gnap-db.workspace = true
+lo-gnap-policy.workspace = true
+lo-gnap-binding-host.workspace = true
+lo-gnap-http.workspace = true
+lo-appkey.workspace = true
+lo-sig-appkey.workspace = true
+lo-sig.workspace = true
+lo-gnap-host.workspace = true
+lo-gnap-jwt.workspace = true
+lo-kernel.workspace = true
+lo-sim = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+slh-dsa = { version = "=0.1.0", default-features = false }
+base64 = "=0.22.1"
+bytes = "=1.12.1"
+http = "=1.5.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.12.0", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+ring = "=0.17.14"
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }

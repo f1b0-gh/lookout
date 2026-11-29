@@ -1,0 +1,32 @@
+# Local experiment repositories and working material.
+/local/
+/target/
+**/node_modules/
+**/.astro/
+**/dist/
+
+# Python execution caches.
+__pycache__/
+*.py[cod]
+
+# Private operator inputs and runtime material belong under /tmp/lookout/<run>.
+/runtime/
+/state/
+/secrets/
+.env
+.env.*
+!.env.example
+*.local.ncl
+*.local.json
+*.key
+*.pem
+*.p12
+*.pfx
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# Public, documented authentication fixtures are maintained test inputs.
+!crates/lookout-auth/tests/support/test-only-cert.pem
+!crates/lookout-auth/tests/support/test-only-rsa.pem

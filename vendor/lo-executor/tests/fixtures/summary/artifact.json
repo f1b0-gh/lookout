@@ -1,0 +1,10 @@
+{
+  "descriptor": {
+    "format": 1,
+    "component": "0dc67c2ca509b1f3308d6e63defca8278ca173461247bd5dff0242d57939b50c",
+    "actions": {
+      "alerts.review": "summarize"
+    }
+  },
+  "pin": "9bdbb02a808b2635513bc1696fd1ad54e093eb770e91fd747d17de9105364b08"
+}
