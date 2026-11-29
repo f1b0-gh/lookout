@@ -145,6 +145,16 @@ def stage(parent, child, application_issuer, users, receipt):
     write_receipt(receipt, record)
 
 
+def check_linked_users(links, parents, children):
+    for link in links:
+        parent = parents.get(link['parent_id'])
+        child = children.get(link['child_id'])
+        if (not parent or not child or parent['username'] != link['username']
+                or child['username'] != link['username'] or type(parent['enabled']) is not bool
+                or child['enabled'] is not parent['enabled']):
+            raise Refused('original linked identity or enabled status drifted')
+
+
 def check(parent, child, application_issuer, record):
     endpoints(parent, child, application_issuer)
     if (record.get('operation') != 'stage-demo-broker' or record.get('parent') != parent.issuer
@@ -182,12 +192,9 @@ def check(parent, child, application_issuer, record):
     if not expected_links or len(expected_links) != len(record['links']):
         raise Refused('operator link inventory is empty or duplicated')
     children = {u['id']: u for u in child.users()}
-    for link in record['links']:
-        if (link['child_id'] not in children
-                or children[link['child_id']]['username'] != link['username']
-                or not children[link['child_id']]['enabled']):
-            raise Refused('original child identity inventory drifted')
-    for u in parent.users():
+    parents = {u['id']: u for u in parent.users()}
+    check_linked_users(record['links'], parents, children)
+    for u in parents.values():
         links = parent.realm_request('GET', f"/users/{u['id']}/federated-identity")
         matches = [x['userId'] for x in links if x['identityProvider'] == ALIAS]
         if matches != ([expected_links[u['id']]] if u['id'] in expected_links else []):

@@ -38,6 +38,63 @@ const publishedContext = '<img src=x onerror="window.contextInjected=true"> LSAS
 const query = { sql: 'SELECT id, owner FROM events', from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' };
 const rows = [{ id: 1, owner: 'alice' }, { id: 5, owner: 'alice' }];
 
+test('signing out clears alerts already displayed in another tab', async () => {
+  const context = await browser.newContext();
+  let signedIn = true;
+  let csrf = 'first-session';
+  try {
+    await context.route('**/auth/session', route => signedIn
+      ? route.fulfill({json:{issuer:'local',subject:'alice',csrf,expires_at:4102444800}})
+      : route.fulfill({status:401,json:{error:'invalid_session'}}));
+    await context.route('**/api/alerts', route => signedIn
+      ? route.fulfill({json:[{id:alertId,title:'Alert in two tabs',source:'pipelinr',external_id:'event',revision:'1',cases:[]}]})
+      : route.fulfill({status:401,json:{error:'invalid_session'}}));
+    await context.route('**/auth/logout', route => {
+      assert.equal(route.request().method(), 'POST');
+      if (route.request().headers()['x-csrf-token'] !== csrf)
+        return route.fulfill({status:403,json:{error:'invalid_csrf'}});
+      signedIn = false;
+      return route.fulfill({status:204});
+    });
+    const first = await context.newPage();
+    const second = await context.newPage();
+    for (const page of [first, second]) {
+      await page.goto(origin);
+      await page.locator('.alert-card').getByText('Alert in two tabs').waitFor();
+    }
+    csrf = 'renewed-session';
+    await second.getByRole('button', {name:'Sign out',exact:true}).click();
+    await first.getByRole('link', {name:'Sign in',exact:true}).waitFor({timeout:5000});
+    assert.equal(await first.locator('.alert-card').count(), 0);
+    const reopened = await context.newPage();
+    await reopened.goto(origin);
+    await reopened.getByRole('link', {name:'Sign in',exact:true}).waitFor();
+    assert.equal(await reopened.evaluate(async () => (await fetch('/api/alerts')).status), 401);
+  } finally { await context.close(); }
+});
+
+test('an unconfirmed sign-out offers a retry before sign-in', async () => {
+  const page = await browser.newPage();
+  let available = false;
+  try {
+    await page.route('**/auth/session', route => route.fulfill({json:{
+      issuer:'local',subject:'alice',csrf:'alice-csrf',expires_at:4102444800
+    }}));
+    await page.route('**/api/alerts', route => route.fulfill({json:[]}));
+    await page.route('**/auth/logout', route => available
+      ? route.fulfill({status:204})
+      : route.fulfill({status:503,json:{error:'unavailable'}}));
+    await page.goto(origin);
+    await page.getByRole('button', {name:'Sign out',exact:true}).click();
+    const retry = page.getByRole('button', {name:'Retry sign out',exact:true});
+    await retry.waitFor({timeout:5000});
+    assert.equal(await page.getByRole('link', {name:'Sign in',exact:true}).count(), 0);
+    available = true;
+    await retry.click();
+    await page.getByRole('link', {name:'Sign in',exact:true}).waitFor();
+  } finally { await page.close(); }
+});
+
 test('an existing investigation displays late uncalibrated class scores as percentages', async () => {
   const page = await browser.newPage();
   let advice = [];

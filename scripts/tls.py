@@ -2,6 +2,7 @@
 """Provision an operator-owned local TLS CA and server certificates using OpenSSL."""
 import argparse
 from contextlib import contextmanager, ExitStack
+import hashlib
 import ipaddress
 import os
 from pathlib import Path
@@ -61,8 +62,8 @@ def openssl(*args, fds=()):
             child.wait()
 
 
-def owned(metadata, directory=False):
-    if (metadata.st_uid != os.getuid() or metadata.st_mode & 0o077
+def owned(metadata, directory=False, public=False):
+    if (metadata.st_uid != os.getuid() or metadata.st_mode & (0o022 if public else 0o077)
             or not (stat.S_ISDIR(metadata.st_mode) if directory else stat.S_ISREG(metadata.st_mode))
             or (not directory and (metadata.st_size > MAX_FILE or metadata.st_nlink != 1))):
         raise Refused()
@@ -91,10 +92,10 @@ def directory(path, private=True):
 
 
 @contextmanager
-def read_file(parent, name):
+def read_file(parent, name, public=False):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
     try:
-        owned(os.fstat(fd))
+        owned(os.fstat(fd), public=public)
         yield fd
     finally:
         os.close(fd)
@@ -273,6 +274,79 @@ def export_ca(ca, destination):
             write_new(output, destination.name, public, public=True)
 
 
+def chrome_nss_db():
+    legacy = Path.home() / '.pki/nssdb'
+    if (legacy / 'cert9.db').is_file():
+        return legacy
+    data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
+    return data / 'pki/nssdb'
+
+
+def cert_subject(der):
+    with memory_file(der) as cert:
+        return openssl('x509', '-inform', 'DER', '-in', fdpath(cert), '-noout',
+                       '-subject', '-nameopt', 'RFC2253', fds=(cert,))
+
+
+def import_ca(certificate, database, certutil):
+    with directory(certificate.parent, private=False) as source, read_file(
+            source, certificate.name, public=True) as fd:
+        pem = os.pread(fd, MAX_FILE + 1, 0)
+    if not re.fullmatch(rb'\s*-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*', pem):
+        raise Refused('expected a single public PEM certificate')
+    with memory_file(pem) as cert:
+        validate_ca(cert)
+        der = openssl('x509', '-in', fdpath(cert), '-outform', 'DER', fds=(cert,))
+    fingerprint = hashlib.sha256(der).hexdigest().upper()
+    nickname = f'Lookout Local TLS CA ({fingerprint[:12]})'
+
+    with directory(database, private=False) as db:
+        # Open an existing per-user NSS database. Chrome creates it on first launch.
+        for name in ('cert9.db', 'key4.db'):
+            entry = os.stat(name, dir_fd=db, follow_symlinks=False)
+            if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.getuid() or entry.st_mode & 0o022:
+                raise Refused('expected an owned NSS database')
+
+        def nss(*args, data=None):
+            return subprocess.run([certutil, '-d', 'sql:' + fdpath(db), *args],
+                                  input=data if data is not None else b'', stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, pass_fds=(db,), timeout=TIMEOUT,
+                                  check=True, env=dict(os.environ, LC_ALL='C')).stdout
+
+        def entries():
+            certs = {}
+            for line in nss('-L').splitlines():
+                fields = line.rsplit(None, 1)
+                if len(fields) == 2 and re.fullmatch(rb'[A-Za-z]*,[A-Za-z]*,[A-Za-z]*', fields[1]):
+                    certs[os.fsdecode(fields[0])] = fields[1].decode().split(',')
+            return certs
+
+        existing = entries()
+        if nickname in existing:
+            if nss('-L', '-n', nickname, '-r') != der:
+                raise Refused('an existing certificate has the same nickname')
+        else:
+            # NSS keeps the original nickname when the same DER was imported by hand.
+            subject = cert_subject(der)
+            for name in existing:
+                stored = nss('-L', '-n', name, '-r')
+                if stored == der:
+                    nickname = name
+                    break
+                # NSS can return a concatenated chain for a shared subject. Resolve
+                # this ambiguity before making any change to the trust database.
+                if cert_subject(stored) == subject:
+                    raise Refused('a different certificate already uses this CA subject in NSS')
+        if nickname not in existing:
+            nss('-A', '-n', nickname, '-t', 'C,,', data=der)
+        elif 'C' not in existing[nickname][0]:
+            _, email, signing = existing[nickname]
+            nss('-M', '-n', nickname, '-t', ','.join(('C', email, signing)))
+        if nss('-L', '-n', nickname, '-r') != der or 'C' not in entries().get(nickname, [''])[0]:
+            raise Refused('NSS certificate or TLS trust readback failed')
+    print(f'{nickname}\nSHA-256 {fingerprint}\nNSS database {database}')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -288,20 +362,31 @@ def main():
     export = commands.add_parser('export-ca', help='Export only the public root certificate; never install trust')
     export.add_argument('ca', type=Path)
     export.add_argument('destination', type=Path)
+    trust = commands.add_parser('import-ca', help="Trust an exported public TLS CA in the current user's Chrome NSS database")
+    trust.add_argument('certificate', type=Path)
+    trust.add_argument('--nss-db', type=Path, help='Existing user NSS database (default: Chrome on Linux)')
+    trust.add_argument('--certutil', type=Path, default=Path('/usr/bin/certutil'), help='Distribution NSS certutil executable')
     args = parser.parse_args()
     try:
         # Absolute paths only; reject traversal before directory creation or file access.
-        for path in (args.destination, getattr(args, 'ca', args.destination)):
-            if not path.is_absolute() or '..' in path.parts or path.name in ('', '.', '..'):
+        for path in vars(args).values():
+            if isinstance(path, Path) and (not path.is_absolute() or '..' in path.parts or not path.name):
                 raise Refused()
         if args.command == 'init-ca':
             init_ca(args.destination, args.days)
         elif args.command == 'issue':
             issue(args.ca, args.destination, args.days, args.dns, args.ip)
-        else:
+        elif args.command == 'export-ca':
             export_ca(args.ca, args.destination)
-    except (Refused, OSError, ValueError, subprocess.SubprocessError):
-        print('TLS provisioning refused; check paths, permissions, issuer, names, validity and OpenSSL 3 availability.',
+        else:
+            if not args.certutil.is_file():
+                parser.exit(1, 'Install the distribution NSS certutil or specify its absolute path with --certutil.\n')
+            import_ca(args.certificate, args.nss_db or chrome_nss_db(), args.certutil)
+    except (Refused, OSError, ValueError, subprocess.SubprocessError) as error:
+        if isinstance(error, Refused) and error.args:
+            print(f'TLS operation refused: {error}', file=sys.stderr)
+            return 1
+        print('TLS operation refused; check input paths, permissions, certificate validity and tool availability.',
               file=sys.stderr)
         return 1
     return 0

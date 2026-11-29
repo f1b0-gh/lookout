@@ -8,6 +8,20 @@ import keycloak_broker as broker
 from keycloak import Admin, Refused
 
 class Broker(unittest.TestCase):
+    def test_suspension_keeps_the_original_pair_and_requires_matching_status(self):
+        link = {'parent_id': 'p', 'child_id': 'c', 'username': 'bob'}
+        parent = {'username': 'bob', 'enabled': False}
+        child = {'username': 'bob', 'enabled': False}
+        broker.check_linked_users([link], {'p': parent}, {'c': child})
+        for parents, children in [
+            ({'p': parent | {'enabled': True}}, {'c': child}),
+            ({'p': parent}, {'c': child | {'enabled': True}}),
+            ({'p': parent | {'username': 'other'}}, {'c': child}),
+            ({}, {'c': child}), ({'p': parent}, {}),
+        ]:
+            with self.subTest(parents=parents, children=children), self.assertRaises(Refused):
+                broker.check_linked_users([link], parents, children)
+
     def test_recreated_child_realm_invalidates_original_binding_record(self):
         parent = Admin('http://localhost:4350/realms/lookout', 'test')
         child = Admin('http://localhost:4350/realms/keys', 'test')

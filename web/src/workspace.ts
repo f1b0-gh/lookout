@@ -31,12 +31,12 @@ export type Catalogue = {relation:string;columns:{name:string;data_type:string}[
 export type AppliedProposal = {id:string;from:string;to:string;sql:string;expiresAt:number};
 export type SearchReceipt = {id:string;revision:number;request_key:string;deleted:boolean};
 type Mutation = { kind: 'case' | 'evidence' | 'question' | 'search' | 'search-delete'; path: string; body: string; team?:string };
-export type State = { ready: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
+export type State = { ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
   execution: Execution | null; evidence: Evidence | null; saved: Saved | null;
   catalogue:Catalogue|null;sqlProposal:SqlProposal|null;appliedProposal:AppliedProposal|null;
   savedSearches:SavedSearch[];searchNextAfter:string|null;loadedSearch:SavedSearch|null;searchReceipt:SearchReceipt|null;
   pendingQueryId:string|null; recoveredAttempt:Attempt|null; questionSaved:{id:string;revision:number;request_key:string}|null; busy: boolean; notice: Notice | null; pending: Mutation | null; createdCaseId: string | null };
-const empty = (): State => ({ ready: false, session: null, alerts: [], selectedAlertId: null, selectionVersion:0, case: null, execution: null,
+const empty = (): State => ({ ready: false, logoutPending: false, session: null, alerts: [], selectedAlertId: null, selectionVersion:0, case: null, execution: null,
   evidence: null, saved: null, savedSearches:[],searchNextAfter:null,loadedSearch:null,searchReceipt:null,catalogue:null,sqlProposal:null,appliedProposal:null, pendingQueryId:null, recoveredAttempt:null, questionSaved:null, busy: false, notice: null, pending: null, createdCaseId: null });
 const canonicalId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 class Failure extends Error {
@@ -60,7 +60,16 @@ export class Workspace {
   #reconnectRequested = false;
   #controller = new AbortController();
   #listeners = new Set<(state: State) => void>();
-  constructor(fetcher: typeof fetch = fetch) { this.#fetch = fetcher.bind(globalThis); }
+  #sessionChanges?: BroadcastChannel;
+  constructor(fetcher: typeof fetch = fetch) {
+    this.#fetch = fetcher.bind(globalThis);
+    if (typeof window !== 'undefined' && typeof window.BroadcastChannel === 'function') {
+      this.#sessionChanges = new window.BroadcastChannel('lookout-session');
+      this.#sessionChanges.onmessage = event => {
+        if (event.data === 'signed-out') this.expire();
+      };
+    }
+  }
   subscribe(listener: (state: State) => void) {
     this.#listeners.add(listener);
     listener(this.state);
@@ -81,13 +90,18 @@ export class Workspace {
     this.#clear();
     this.#update({ notice: { kind: 'session', message: 'Your session ended. Sign in to continue.' } });
   }
-  dispose() { this.#listeners.clear(); this.#clear(); }
+  dispose() {
+    this.#sessionChanges?.close();
+    this.#listeners.clear();
+    this.#clear();
+  }
 
   async #request<T>(path: string, generation: number, body?: string, csrf = this.state.session?.csrf): Promise<T> {
     const method = body !== undefined ? 'POST' : 'GET';
     try {
       const response = await this.#fetch(path, {
         method, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        keepalive: path === '/auth/logout',
         headers: method === 'POST' ? { 'content-type': 'application/json', 'x-csrf-token': csrf ?? '' } : {},
         ...(body !== undefined && body !== '' ? { body } : {}),
         signal: AbortSignal.any([this.#controller.signal, AbortSignal.timeout(50_000)]),
@@ -170,16 +184,33 @@ export class Workspace {
       }
     }, true);
   }
+  async #endBrowserSession(generation: number, csrf?: string) {
+    if (csrf) {
+      try {
+        await this.#request('/auth/logout', generation, '', csrf);
+        return;
+      } catch (error) {
+        // Logout returns 403 when the cached CSRF token no longer matches the cookie.
+        if (!(error instanceof Failure && error.notice.kind === 'denied')) throw error;
+      }
+    }
+    const current = await this.#request<Session>('/auth/session', generation);
+    await this.#request('/auth/logout', generation, '', current.csrf);
+  }
   async logout() {
     const csrf = this.state.session?.csrf;
+    if (!csrf && (!this.state.logoutPending || this.state.busy)) return;
     this.#clear();
-    if (!csrf) return;
+    this.#update({ logoutPending: true });
     await this.#run(async generation => {
-      try { await this.#request('/auth/logout', generation, '', csrf); }
+      try { await this.#endBrowserSession(generation, csrf); }
       catch (error) {
         if (error instanceof Stale) throw error;
-        throw new Failure('unknown', 'Local data cleared, but sign-out could not be confirmed. Close this window before leaving this device.');
+        if (!(error instanceof Failure && error.notice.kind === 'session'))
+          throw new Failure('unknown', 'Lookout could not confirm sign-out. Your browser session may still be active.');
       }
+      this.#update({ logoutPending: false });
+      this.#sessionChanges?.postMessage('signed-out');
     });
   }
   selectAlert(id: string) {

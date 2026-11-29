@@ -82,8 +82,14 @@ export default function Workspace() {
       <Show when={state().ready} fallback={<p class="loading">Checking your session…</p>}>
         <Show when={state().session?.csrf} keyed fallback={<section class="welcome">
           <h1>Investigations</h1>
-          <p>Access your team’s alerts and investigations.</p>
-          <a class="button" href="/auth/login" onClick={rememberCase}>Sign in</a>
+          <Show when={!state().logoutPending} fallback={
+            <Show when={!state().busy} fallback={<p>Signing out…</p>}>
+              <button type="button" onClick={() => void app.logout()}>Retry sign out</button>
+            </Show>
+          }>
+            <p>Access your team’s alerts and investigations.</p>
+            <a class="button" href="/auth/login" onClick={rememberCase}>Sign in</a>
+          </Show>
         </section>}>
           {(_session) => <SignedIn app={app} state={state} />}
         </Show>

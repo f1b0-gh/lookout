@@ -1,7 +1,9 @@
-"""Real OpenSSL provisioning checks; all artifacts stay in LOOKOUT_RUN."""
+"""Real OpenSSL and NSS provisioning checks; all artifacts stay in LOOKOUT_RUN."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
+import ssl
 import subprocess
 import tempfile
 import unittest
@@ -78,6 +80,58 @@ class LocalTls(unittest.TestCase):
         self.cli('init-ca', self.ca, ok=False)
         self.cli('issue', self.ca, self.ca, ok=False)
         self.assertEqual(before, exported.read_bytes())
+
+    @unittest.skipUnless(os.environ.get('NSS_CERTUTIL') or shutil.which('certutil'), 'NSS certutil is required')
+    def test_import_ca_sets_chrome_tls_trust_and_repairs_it_on_repeat(self):
+        certutil = os.environ.get('NSS_CERTUTIL') or shutil.which('certutil')
+        db = self.run / '.pki' / 'nssdb'
+        db.mkdir(mode=0o700, parents=True)
+        nss = [certutil, '-d', 'sql:' + str(db)]
+        subprocess.run([*nss, '-N', '--empty-password'], check=True)
+        self.cli('init-ca', self.ca)
+        root = self.run / 'public.pem'
+        self.cli('export-ca', self.ca, root)
+        der = ssl.PEM_cert_to_DER_cert(root.read_text())
+        nick = 'Lookout Local TLS CA (' + hashlib.sha256(der).hexdigest()[:12].upper() + ')'
+        env = dict(os.environ, HOME=str(self.run))
+        cmd = ('import-ca', root, '--certutil', certutil)
+        self.cli(*cmd, env=env)
+        self.assertEqual(subprocess.check_output([*nss, '-L', '-n', nick, '-r']), der)
+        subprocess.run([*nss, '-M', '-n', nick, '-t', ',,'], check=True)
+        self.cli(*cmd, '--nss-db', db, env=env)
+        self.cli(*cmd, env=env)
+        rows = subprocess.check_output([*nss, '-L'], text=True).splitlines()
+        self.assertEqual([row.split()[-1] for row in rows if row.startswith(nick)], ['C,,'])
+
+        subprocess.run([*nss, '-D', '-n', nick], check=True)
+        manual = 'Previously imported Lookout CA'
+        subprocess.run([*nss, '-A', '-n', manual, '-i', root, '-t', ',C,'], check=True)
+        self.cli(*cmd, env=env)
+        rows = subprocess.check_output([*nss, '-L'], text=True).splitlines()
+        self.assertEqual([row.split()[-1] for row in rows if row.startswith(manual)], ['C,C,'])
+
+        self.cli('init-ca', self.run / 'other')
+        other = self.run / 'other' / 'ca.pem'
+        self.cli('import-ca', other, '--certutil', certutil, env=env, ok=False)
+        self.assertEqual(subprocess.check_output([*nss, '-L', '-n', manual, '-r']), der)
+        subprocess.run([*nss, '-D', '-n', manual], check=True)
+        subprocess.run([*nss, '-A', '-n', nick, '-i', other, '-t', ',,'], check=True)
+        self.cli(*cmd, env=env, ok=False)
+        self.assertEqual(subprocess.check_output([*nss, '-L', '-n', nick, '-r']),
+                         ssl.PEM_cert_to_DER_cert(other.read_text()))
+
+    def test_import_refuses_private_material_before_accessing_the_store(self):
+        self.cli('init-ca', self.ca)
+        root = self.run / 'bundle.pem'
+        root.write_bytes((self.ca / 'ca.pem').read_bytes() + (self.ca / 'ca-key.pem').read_bytes())
+        probe = self.run / 'certutil'
+        probe.write_text('#!/bin/sh\ntouch "$HOME/certutil-called"\n')
+        probe.chmod(0o700)
+        for name in ('cert9.db', 'key4.db'):
+            (self.run / name).touch(mode=0o600)
+        self.cli('import-ca', root, '--certutil', probe, '--nss-db', self.run,
+                 env=dict(os.environ, HOME=str(self.run)), ok=False)
+        self.assertFalse((self.run / 'certutil-called').exists())
 
     def test_explicit_sans_replace_loopback_defaults(self):
         self.cli('init-ca', self.ca)
