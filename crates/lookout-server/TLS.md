@@ -83,6 +83,14 @@ actually listening on the configured endpoint; adjust its port to match the
 deployment. Neither alone proves that a browser trusts the root or that an
 authenticated application read succeeds.
 
+For Chrome on Linux, import the verified public root for TLS server authentication
+in the current user's certificate store. Use the distribution's NSS tools when
+managing trust from the command line. A different NSS version can list the CA as
+trusted even when Chrome's installed library reads its trust flags as empty.
+After import, open `https://localhost:4349/` and check the connection in Chrome's
+site information. If an existing window still shows **Not secure**, save any work,
+relaunch Chrome and check the same URL again.
+
 `web/tests/local-tls.mjs` performs a headless Firefox check with separate temporary
 NSS profiles. It first requires rejection without the CA, imports only the public
 root into a fresh test profile with NSS `certutil`, then requires successful HTTPS

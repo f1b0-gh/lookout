@@ -193,8 +193,14 @@ python3 scripts/keycloak_broker.py stage \
   --record "$LOOKOUT_RUN/broker.json"
 ```
 
-Qualify every child key with the direct profile before recording its enrollment
-attestation. Quiesce both realms and the application/authorization sessions; bind
+To suspend a linked analyst, disable the existing user in both realms. The
+broker checks that both records retain their original IDs, username and matching
+enabled status. The enrollment attestation covers every enabled human in the
+child realm. For a suspended analyst to return, enable both records during
+maintenance and verify their enrolled keys before rebinding.
+
+Qualify every enabled analyst's child keys with the direct profile before recording
+the enrollment attestation. Quiesce both realms and the application/authorization sessions; bind
 the child with `keycloak.py bind`, then bind the parent with `keycloak_broker.py bind`
 using the same broker arguments, `--enrollment-file` and a new `--receipt`.
 Both commands leave the realms disabled. Reopening requires the cutover procedure
