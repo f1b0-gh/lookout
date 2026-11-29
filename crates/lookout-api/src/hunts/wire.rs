@@ -68,6 +68,8 @@ struct Bound {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct View {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    source_request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -102,6 +104,27 @@ impl Command {
             _ => return Err(invalid()),
         }
         .map_err(|_| invalid())
+    }
+    pub(super) fn prefer_source_request(&mut self, headers: &http::HeaderMap) -> Result<(), Reply> {
+        let mut values = headers.get_all("x-lookout-hunt-request").iter();
+        let Some(value) = values.next() else {
+            return Ok(());
+        };
+        let Self::View(view) = self else {
+            return Err(invalid());
+        };
+        let id = value.to_str().map_err(|_| invalid())?;
+        if values.next().is_some() || !crate::uuid(id) {
+            return Err(invalid());
+        }
+        view.source_request_id = Some(id.to_owned());
+        Ok(())
+    }
+    pub(super) fn source_request(&self) -> Option<&str> {
+        match self {
+            Self::View(view) => view.source_request_id.as_deref(),
+            _ => None,
+        }
     }
     pub(super) fn request_id(&self) -> Option<&str> {
         match self {
@@ -238,6 +261,8 @@ struct NativeTarget {
 }
 #[derive(Deserialize, Serialize)]
 struct CaseView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_request_id: Option<String>,
     #[serde(skip_serializing)]
     native_target: NativeTarget,
     // Require the worker to supply this field, including its explicit null
@@ -380,14 +405,34 @@ struct Provenance {
     request_id: String,
     iocs: Vec<String>,
 }
+impl CaseView {
+    fn matches_source_request(&self, requested: Option<&str>) -> bool {
+        // Older workers serve the case view. The public hint never grants access.
+        let Some(applied) = self.source_request_id.as_deref() else {
+            return true;
+        };
+        requested == Some(applied)
+            && matches!(self.requests.as_slice(), [r] if r.request_id == applied)
+            && self.next_history_cursor.is_none()
+            && self.linked_requests.is_empty()
+            && self.rows.iter().all(|row| {
+                matches!(row.provenance.as_slice(), [owner] if owner.request_id == applied)
+                    && row.next_provenance_cursor.is_none()
+            })
+    }
+}
 pub(super) async fn project(
     bytes: &[u8],
+    source_request: Option<&str>,
     profile: &Profile,
     source: &crate::QuerySource,
     catalogue: &lookout_executor::Catalogue,
     lease: std::sync::Arc<lookout_access::EnrolledLease>,
 ) -> Result<(Vec<u8>, Option<std::time::SystemTime>), Reply> {
     let mut view: CaseView = serde_json::from_slice(bytes).map_err(|_| unavailable(false))?;
+    if !view.matches_source_request(source_request) {
+        return Err(unavailable(false));
+    }
     if !catalogue.matches_hunt_target(
         &view.native_target.server_uuid,
         &view.native_target.table_uuid,
@@ -582,6 +627,68 @@ mod tests {
     fn profile() -> Profile {
         serde_json::from_value(json!({"tenant":"t","producer":"p","host_group":"dmz","payload_fields":["message"],"definitions":{"pid":{"component:pid":"id"}}})).unwrap()
     }
+    #[test]
+    fn view_hint_is_canonical_and_separate_from_authority() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let mut cmd = Command::parse("/v1/hunts/view", b"{}").ok().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-lookout-hunt-request", id.parse().unwrap());
+        assert!(cmd.prefer_source_request(&headers).is_ok());
+        assert_eq!(cmd.source_request(), Some(id));
+        assert_eq!(cmd.request_id(), None);
+        let binding = Binding {
+            case_id: id.into(),
+            authority_id: "lease".into(),
+            actor: Actor {
+                issuer: "issuer".into(),
+                subject: "analyst".into(),
+            },
+            tenant: "t".into(),
+            producer: "p".into(),
+            host_group: "dmz".into(),
+            request_id: None,
+        };
+        let value: Value =
+            serde_json::from_slice(&cmd.encode(&binding, ("s", "t"), 1).ok().unwrap()).unwrap();
+        assert_eq!(value["source_request_id"], id);
+        assert!(value.get("request_id").is_none());
+        headers.append("x-lookout-hunt-request", id.parse().unwrap());
+        assert!(cmd.prefer_source_request(&headers).is_err());
+        headers.insert("x-lookout-hunt-request", "invalid".parse().unwrap());
+        assert!(cmd.prefer_source_request(&headers).is_err());
+        assert!(Command::parse("/v1/hunts/view", br#"{"source_request_id":"forged"}"#).is_err());
+    }
+
+    #[test]
+    fn an_applied_request_hint_confines_history_and_provenance() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let other = "00000000-0000-4000-8000-000000000002";
+        let source = json!({"tenant":"t","producer":"p","occurrence_id":"log","event_time_us":4,
+            "status":"preparing","provenance":[{"request_id":id,"iocs":["item"]}]});
+        let mut body = json!({"native_target":{"server_uuid":"s","table_uuid":"t"},"valid_until_us":99,
+            "requests":[{"request_id":id,"hunt_id":id,"hunt_reason":"reason","actor":{"issuer":"i","subject":"a"},
+            "status":"ready","start_us":1,"end_us":5,"matched_count":1,"available_count":1}],
+            "rows":[source],"has_more":false});
+        let accepts = |v: &Value, hint| {
+            serde_json::from_value::<CaseView>(v.clone())
+                .unwrap()
+                .matches_source_request(hint)
+        };
+        assert!(accepts(&body, Some(id))); // Old worker, normal case projection.
+        body["source_request_id"] = json!(id);
+        assert!(accepts(&body, Some(id)));
+        assert!(!accepts(&body, None));
+        assert!(!accepts(&body, Some(other)));
+        body["rows"][0]["provenance"][0]["request_id"] = json!(other);
+        assert!(!accepts(&body, Some(id)));
+        body["rows"] = json!([]);
+        body["next_history_cursor"] = json!("extra history");
+        assert!(!accepts(&body, Some(id)));
+        body["next_history_cursor"] = Value::Null;
+        body["requests"][0]["request_id"] = json!(other);
+        assert!(!accepts(&body, Some(id)));
+    }
+
     #[test]
     fn admission_preserves_exact_numeric_operand_and_refuses_scope_forgery() {
         let id = "00000000-0000-4000-8000-000000000001";

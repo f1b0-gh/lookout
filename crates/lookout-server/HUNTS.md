@@ -90,6 +90,22 @@ lookup. This qualification covers one configured native destination.
 With `LOOKOUT_TRANSPORT_TIMINGS` enabled, hunt operation outcomes include allowed,
 denied, rejected or unavailable after HTTP delivery, without logging case contents.
 
+### Read one request’s originals
+
+On `POST /api/cases/{case}/hunts/view`, a client can send one
+`X-Lookout-Hunt-Request` header containing the canonical lowercase request UUID.
+The JSON body accepts the usual source `cursor` and `page_size`.
+Huntr seeks the selected request in the authorized case, returns its history
+record, and includes only that request’s attribution on each source. Use the
+same header with every source cursor. Other request history and per-source
+attribution continuations belong to the full case view.
+
+A scoped response echoes the UUID in `source_request_id`. An older Lookout or
+Huntr may serve the full case view and omit the marker. Clients supporting both
+forms must check the selected request and each original’s attribution. Case
+membership, native row and field checks, delivery authorization and the
+earliest active case disclosure deadline apply to both forms.
+
 ## Reproduce the joined native case test
 
 Use the independent Lookout native fixture tools, a local Docker engine, the

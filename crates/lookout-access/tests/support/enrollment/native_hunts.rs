@@ -11,7 +11,9 @@ mod retention;
 
 const TEAM: &str = "00000000-0000-4000-8000-000000000003";
 
+#[derive(Clone)]
 struct Cases {
+    source_request: Option<String>,
     client: Client,
     url: String,
 }
@@ -30,6 +32,9 @@ impl Cases {
             .header("origin", "https://client.example")
             .header("content-type", "application/json")
             .body(body.to_string());
+        if let Some(request_id) = &self.source_request {
+            request = request.header("x-lookout-hunt-request", request_id);
+        }
         if let Some(s) = session {
             request = request.header(
                 "cookie",
@@ -86,6 +91,7 @@ pub(super) async fn check(
     let request_id: String = ids.get(1);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let cases = Cases {
+        source_request: None,
         client: Client::builder()
             .timeout(Duration::from_secs(145))
             .build()?,
@@ -142,7 +148,16 @@ async fn exercise(
     shared["request_id"] = json!(&shared_id);
     let shared_view = submit_ready(&cases, &charlie, &shared).await?;
     assert_eq!(assert_rows(&shared_view, &[request_id, &shared_id]), rows);
-    let (status, hidden) = cases.authorized(&bob, "/view", &read).await?;
+    let scoped = Cases {
+        source_request: Some(request_id.to_owned()),
+        ..cases.clone()
+    };
+    let (status, selected) = scoped.authorized(alice, "/view", &read).await?;
+    assert_eq!(status, 200, "selected request {selected}");
+    assert_eq!(selected["source_request_id"], request_id);
+    assert_eq!(selected["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(assert_rows(&selected, &[request_id]), rows);
+    let (status, hidden) = scoped.authorized(&bob, "/view", &read).await?;
     assert_eq!(status, 403);
     assert!(hidden.get("rows").is_none() && hidden.get("requests").is_none());
     let (status, alice_released) = cases
@@ -150,6 +165,9 @@ async fn exercise(
         .await?;
     assert_eq!(status, 200, "release Alice {alice_released}");
     assert_eq!(assert_rows(&alice_released, &[&shared_id]), rows);
+    let (status, released) = scoped.authorized(alice, "/view", &read).await?;
+    assert_eq!(status, 200);
+    assert_eq!(released["rows"], json!([]));
     let (status, history) = cases
         .authorized(&charlie, "/release", &json!({"request_id":shared_id}))
         .await?;
@@ -171,7 +189,7 @@ async fn exercise(
     db.execute("UPDATE lookout.membership SET active=false WHERE actor_id='00000000-0000-4000-8000-000000000002'",&[]).await?;
     assert_eq!(cases.post(Some(alice), true, "/view", &read).await?.0, 403);
     Ok(
-        json!({"create_status":200,"ready_count":4,"native_hot_read":true,"rows":rows,"two_signed_actors":true,"first_release_retained_rows":true,"last_release_removed_rows":true,"narrow_grant_status":denied,"unauthenticated_status":401,"missing_csrf_status":403,"released":true,"reason_retained":true,"revoked_member_status":403}),
+        json!({"create_status":200,"ready_count":4,"native_hot_read":true,"rows":rows,"two_signed_actors":true,"request_scoped_view":true,"first_release_retained_rows":true,"last_release_removed_rows":true,"narrow_grant_status":denied,"unauthenticated_status":401,"missing_csrf_status":403,"released":true,"reason_retained":true,"revoked_member_status":403}),
     )
 }
 

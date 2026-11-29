@@ -234,7 +234,8 @@ impl Service {
         if request.uri().query().is_some() {
             return Err(error(400, "invalid_request"));
         }
-        let command = wire::Command::parse(operation, request.body())?;
+        let mut command = wire::Command::parse(operation, request.body())?;
+        command.prefer_source_request(request.headers())?;
         let watch = self
             .security_events
             .as_ref()
@@ -341,6 +342,7 @@ impl Service {
         .map_err(|_| unavailable(false))?;
         let (body, deadline) = wire::project(
             &result,
+            command.source_request(),
             profile,
             source,
             &authority.catalogue,
