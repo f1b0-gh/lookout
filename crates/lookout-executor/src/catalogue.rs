@@ -135,7 +135,169 @@ fn project(
         .collect()
 }
 
+fn scope_keys(scopes: &[Scope]) -> BTreeSet<(&str, &str)> {
+    scopes
+        .iter()
+        .map(|s| (s.host_group.as_str(), s.tier.as_str()))
+        .collect()
+}
+
 impl Executor {
+    pub async fn hunt_rank_snapshot(
+        &self,
+        lease: Arc<EnrolledLease>,
+        expected: &Catalogue,
+        projection: HuntProjection<'_>,
+    ) -> Result<Option<HuntRankSnapshot>> {
+        self.hunt_rank_observation(lease, expected, projection, true)
+            .await
+    }
+
+    pub async fn hunt_rank_checkpoint(
+        &self,
+        lease: Arc<EnrolledLease>,
+        expected: &Catalogue,
+        projection: HuntProjection<'_>,
+    ) -> Result<Option<String>> {
+        Ok(self
+            .hunt_rank_observation(lease, expected, projection, false)
+            .await?
+            .map(|snapshot| snapshot.checkpoint().to_owned()))
+    }
+
+    async fn hunt_rank_observation(
+        &self,
+        lease: Arc<EnrolledLease>,
+        expected: &Catalogue,
+        projection: HuntProjection<'_>,
+        capture: bool,
+    ) -> Result<Option<HuntRankSnapshot>> {
+        let Some(group) = expected.hot_group else {
+            return Ok(None);
+        };
+        let fields = projection.fields;
+        if projection.destination_ip_filter
+            || lease.request_evidence()["action"] != "hunt.read"
+            || !hunt_request(lease.request_evidence())
+            || lookout_native::native_clickhouse::rank_shape(fields).is_none()
+            || !expected.permits_hunt(group, fields)
+        {
+            return Ok(None);
+        }
+        let mut attempt = Attempt {
+            lease,
+            complete: false,
+        };
+        let lease = &attempt.lease;
+        let result = tokio::time::timeout_at(lease.work_deadline(), async {
+            let policy = self.policy_for(lease.data_selection()?)?;
+            if !policy.permits_whole_hunt_scope() || policy_digest(&policy)? != expected.policy {
+                return Err("Original hunt rank policy changed".into());
+            }
+            let authority = lease.publish(|guard| guard.evidence()).await?;
+            let phase = Arc::new(AtomicU8::new(socket::PREPARATION));
+            let stream = socket::Socket::new(
+                TcpStream::connect(self.address).await?,
+                lease.clone(),
+                phase.clone(),
+            )?;
+            let (client, driver) = self
+                .config
+                .connect_raw(stream, tokio_postgres::NoTls)
+                .await?;
+            let mut conn = Connection {
+                client,
+                _driver: Driver(tokio::spawn(async move {
+                    let _ = driver.await;
+                })),
+            };
+            let prepared = self
+                .prepare(
+                    &mut conn.client,
+                    &authority,
+                    &policy,
+                    lease.work_deadline(),
+                    projection,
+                )
+                .await?;
+            if prepared.target.hunt_table_identity() != expected.hunt_target()
+                || prepared.target.admitted_hot_group() != Some(group)
+                || prepared.catalogue_inventory != expected.inventory
+                || scope_keys(&prepared.scopes) != scope_keys(&expected.scopes)
+            {
+                return Err("Original hunt rank catalogue changed".into());
+            }
+            // clickhouse_query uses the enrolled FDW mapping. Check the actual
+            // PG column grants and compiled field policy for every hashed field,
+            // including the fixed ID/time/scope fields outside the public payload.
+            let forbidden = &policy.requirements().forbidden_columns;
+            let readable = ["id", "ts", "host_group", "tier"]
+                .into_iter()
+                .chain(fields.iter().map(String::as_str))
+                .all(|name| {
+                    prepared.columns.allowed.iter().any(|column| column == name)
+                        && !forbidden.iter().any(|column| column == name)
+                });
+            if !readable {
+                prepared.tx.rollback().await?;
+                return Ok(None);
+            }
+            let scope = Sha256::digest(serde_json::to_vec(&(
+                "lookout-ranked-authority-v1",
+                &prepared.schema,
+                prepared.target.binding(),
+                scope_keys(&prepared.scopes),
+                expected.inventory,
+                expected.policy,
+                fields,
+                group,
+            ))?)
+            .into();
+            let scan_ms = lease
+                .work_deadline()
+                .saturating_duration_since(Instant::now())
+                .as_millis()
+                .clamp(1, 60_000);
+            prepared
+                .tx
+                .batch_execute(&format!(
+                    "SET LOCAL statement_timeout='{scan_ms}ms'; SAVEPOINT rank_scan"
+                ))
+                .await?;
+            lease.publish(|_| Ok(())).await?;
+            phase.store(socket::ANALYST, Ordering::Release);
+            let result = prepared
+                .target
+                .hunt_rank_content(&prepared.tx, fields, capture, &scope)
+                .await;
+            lease.publish(|_| Ok(())).await?;
+            phase.store(socket::FINAL_METADATA, Ordering::Release);
+            // Unsupported settings, a bounded native resource refusal or missing
+            // optional metadata grants can disable ranking on an otherwise valid page.
+            // Roll back the optional statement and verify the original target again.
+            prepared
+                .tx
+                .batch_execute("ROLLBACK TO SAVEPOINT rank_scan")
+                .await?;
+            prepared.target.verify(&prepared.tx, &prepared.pg).await?;
+            prepared.tx.rollback().await?;
+            lease.publish(|_| Ok(())).await?;
+            match result {
+                Ok(content) => Ok(content),
+                Err(e)
+                    if e.downcast_ref::<tokio_postgres::Error>()
+                        .is_some_and(|db| db.as_db_error().is_some()) =>
+                {
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            }
+        })
+        .await??;
+        attempt.complete = true;
+        Ok(result)
+    }
+
     /// Recheck exact local metadata/GRANTs under the original live native and
     /// business owners. The initial full qualification remains mandatory;
     /// private catalogue custody cannot be constructed from received JSON.
@@ -206,12 +368,7 @@ impl Executor {
         let (_, current) = inventory(&tx).await?;
         if hunt {
             let scopes = current_scopes(&tx).await?;
-            let keys = |v: &[Scope]| {
-                v.iter()
-                    .map(|s| (s.host_group.clone(), s.tier.clone()))
-                    .collect::<std::collections::BTreeSet<_>>()
-            };
-            if keys(&scopes) != keys(&expected.scopes) {
+            if scope_keys(&scopes) != scope_keys(&expected.scopes) {
                 return Err("Native hunt scopes changed".into());
             }
         }

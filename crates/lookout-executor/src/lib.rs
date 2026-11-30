@@ -3,6 +3,7 @@
 mod catalogue;
 mod diagnostics;
 pub use catalogue::{Catalogue, CatalogueColumn};
+pub use lookout_native::native_clickhouse::HuntRankSnapshot;
 mod retention;
 mod socket;
 use chrono::{DateTime, Utc};

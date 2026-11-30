@@ -145,6 +145,12 @@ struct Bound {
 pub(super) struct View {
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     source_request_id: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    rank_checkpoint: Option<bool>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    rank_checkpoint_current: Option<bool>,
+    #[serde(skip)]
+    capture: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,20 +186,51 @@ impl Command {
         }
         .map_err(|_| invalid())
     }
-    pub(super) fn prefer_source_request(&mut self, headers: &http::HeaderMap) -> Result<(), Reply> {
-        let mut values = headers.get_all("x-lookout-hunt-request").iter();
-        let Some(value) = values.next() else {
-            return Ok(());
-        };
-        let Self::View(view) = self else {
-            return Err(invalid());
-        };
-        let id = value.to_str().map_err(|_| invalid())?;
-        if values.next().is_some() || !crate::uuid(id) {
-            return Err(invalid());
+    pub(super) fn apply_view_headers<'a>(
+        &mut self,
+        headers: &'a http::HeaderMap,
+    ) -> Result<Option<super::replay::RankReplay<'a>>, Reply> {
+        fn single<'a>(headers: &'a http::HeaderMap, name: &str) -> Result<Option<&'a str>, Reply> {
+            let mut values = headers.get_all(name).iter();
+            let value = values
+                .next()
+                .map(|value| value.to_str().map_err(|_| invalid()))
+                .transpose()?;
+            if values.next().is_some() {
+                return Err(invalid());
+            }
+            Ok(value)
         }
-        view.source_request_id = Some(id.to_owned());
-        Ok(())
+        let request = single(headers, "x-lookout-hunt-request")?;
+        let replay = single(headers, "x-lookout-hunt-replay")?;
+        let checkpoint = single(headers, "x-lookout-hunt-checkpoint")?;
+        match (self, request, replay, checkpoint) {
+            (_, None, None, None) => Ok(None),
+            (Self::View(view), Some(id), replay, mode) if crate::uuid(id) => {
+                match mode {
+                    None => (),
+                    Some("v1") => view.rank_checkpoint = Some(true),
+                    Some("capture-v1") => {
+                        view.rank_checkpoint = Some(true);
+                        view.capture = true;
+                    }
+                    Some("current-v1")
+                        if view.cursor.is_none()
+                            && view.history_cursor.is_none()
+                            && view.provenance_cursor.is_none() =>
+                    {
+                        view.rank_checkpoint = Some(true);
+                        view.rank_checkpoint_current = Some(true);
+                    }
+                    _ => return Err(invalid()),
+                }
+                view.source_request_id = Some(id.to_owned());
+                replay
+                    .map(|value| super::replay::RankReplay::parse(id, value))
+                    .transpose()
+            }
+            _ => Err(invalid()),
+        }
     }
     pub(super) fn event_filters(&self) -> &[EventFilter] {
         match self {
@@ -208,6 +245,27 @@ impl Command {
             Self::Create(_) => "/v1/hunts",
             Self::View(_) => "/v1/hunts/view",
             Self::Release(_) => "/v1/hunts/release",
+        }
+    }
+
+    pub(super) fn clear_checkpoint(&mut self) {
+        if let Self::View(v) = self {
+            v.rank_checkpoint = None;
+            v.rank_checkpoint_current = None;
+            v.capture = false;
+        }
+    }
+
+    pub(super) fn checkpoint_mode(&self) -> Option<super::checkpoint::Mode> {
+        match self {
+            Self::View(v) if v.rank_checkpoint_current == Some(true) => {
+                Some(super::checkpoint::Mode::Current)
+            }
+            Self::View(v) if v.capture => Some(super::checkpoint::Mode::Capture),
+            Self::View(v) if v.rank_checkpoint == Some(true) => {
+                Some(super::checkpoint::Mode::Member)
+            }
+            _ => None,
         }
     }
 
@@ -362,6 +420,10 @@ struct NativeTarget {
 struct CaseView {
     #[serde(skip_serializing_if = "Option::is_none")]
     source_request_id: Option<String>,
+    #[serde(default, skip_serializing)]
+    rank_checkpoint: Option<String>,
+    #[serde(default, skip_serializing)]
+    rank_checkpoint_current: bool,
     #[serde(skip_serializing)]
     native_target: NativeTarget,
     // Require the worker to supply this field, including its explicit null
@@ -576,6 +638,13 @@ fn native_payload(
     Ok(Value::Object(fields))
 }
 
+pub(super) struct Projected {
+    pub(super) public: Value,
+    pub(super) deadline: Option<std::time::SystemTime>,
+    pub(super) worker_checkpoint: Option<String>,
+    pub(super) worker_current: bool,
+}
+
 pub(super) async fn project(
     bytes: &[u8],
     source_request: Option<&str>,
@@ -583,7 +652,7 @@ pub(super) async fn project(
     source: &crate::QuerySource,
     catalogue: &lookout_executor::Catalogue,
     lease: std::sync::Arc<lookout_access::EnrolledLease>,
-) -> Result<(Vec<u8>, Option<std::time::SystemTime>), Reply> {
+) -> Result<Projected, Reply> {
     let mut view: CaseView = serde_json::from_slice(bytes).map_err(|_| unavailable(false))?;
     if !view.matches_source_request(source_request) {
         return Err(unavailable(false));
@@ -734,10 +803,16 @@ pub(super) async fn project(
             json["hot_id"] = id.to_string().into();
         }
     }
-    Ok((
-        serde_json::to_vec(&public).map_err(|_| unavailable(false))?,
+    let ready = matches!(view.requests.as_slice(), [r] if
+        view.source_request_id.as_deref() == Some(r.request_id.as_str())
+        && r.status == "ready" && r.ended_us.is_none() && r.expires_us.is_some()
+        && r.matched_count == r.available_count && r.matched_count <= 1_000_000);
+    Ok(Projected {
+        public,
         deadline,
-    ))
+        worker_checkpoint: view.rank_checkpoint.filter(|_| ready && deadline.is_some()),
+        worker_current: view.rank_checkpoint_current,
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -1106,7 +1181,7 @@ mod tests {
         let mut cmd = Command::parse("/v1/hunts/view", b"{}").ok().unwrap();
         let mut headers = http::HeaderMap::new();
         headers.insert("x-lookout-hunt-request", id.parse().unwrap());
-        assert!(cmd.prefer_source_request(&headers).is_ok());
+        assert!(cmd.apply_view_headers(&headers).is_ok());
         assert_eq!(cmd.source_request(), Some(id));
         assert_eq!(cmd.request_id(), None);
         let binding = Binding {
@@ -1128,10 +1203,121 @@ mod tests {
         assert_eq!(value["source_request_id"], id);
         assert!(value.get("request_id").is_none());
         headers.append("x-lookout-hunt-request", id.parse().unwrap());
-        assert!(cmd.prefer_source_request(&headers).is_err());
+        assert!(cmd.apply_view_headers(&headers).is_err());
         headers.insert("x-lookout-hunt-request", "invalid".parse().unwrap());
-        assert!(cmd.prefer_source_request(&headers).is_err());
+        assert!(cmd.apply_view_headers(&headers).is_err());
         assert!(Command::parse("/v1/hunts/view", br#"{"source_request_id":"forged"}"#).is_err());
+    }
+
+    #[test]
+    fn checkpoint_negotiation_is_private_and_requires_one_scoped_view() {
+        let id = "fade0000-0000-4000-8000-000000000001";
+        let view = "/v1/hunts/view";
+        for (request, values, permitted) in [
+            (None, vec!["v1"], false),
+            (Some(id), vec!["future"], false),
+            (Some(id), vec!["v1", "v1"], false),
+            (Some(id), vec!["v1"], true),
+        ] {
+            let mut headers = http::HeaderMap::new();
+            if let Some(request) = request {
+                headers.insert("x-lookout-hunt-request", request.parse().unwrap());
+            }
+            for value in values {
+                headers.append("x-lookout-hunt-checkpoint", value.parse().unwrap());
+            }
+            let mut cmd = Command::parse(view, b"{}").unwrap_or_else(|_| panic!("view"));
+            assert_eq!(cmd.apply_view_headers(&headers).is_ok(), permitted);
+            if permitted {
+                let Command::View(view) = cmd else {
+                    panic!("view")
+                };
+                assert_eq!(serde_json::to_value(view).unwrap()["rank_checkpoint"], true);
+            }
+        }
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-lookout-hunt-request", id.parse().unwrap());
+        headers.insert("x-lookout-hunt-checkpoint", "current-v1".parse().unwrap());
+        let mut cmd = Command::parse(view, b"{}").unwrap_or_else(|_| panic!("view"));
+        assert!(cmd.apply_view_headers(&headers).is_ok());
+        assert!(matches!(
+            cmd.checkpoint_mode(),
+            Some(super::super::checkpoint::Mode::Current)
+        ));
+        let Command::View(guard) = cmd else {
+            panic!("view")
+        };
+        assert_eq!(
+            serde_json::to_value(guard).unwrap()["rank_checkpoint_current"],
+            true
+        );
+        let mut seek =
+            Command::parse(view, br#"{"cursor":"x"}"#).unwrap_or_else(|_| panic!("view"));
+        assert!(seek.apply_view_headers(&headers).is_err());
+        assert!(Command::parse(view, br#"{"rank_checkpoint_current":true}"#).is_err());
+        assert!(Command::parse(view, br#"{"rank_checkpoint":true}"#).is_err());
+    }
+
+    #[test]
+    fn replay_headers_require_one_scoped_view_and_bounded_ordered_positions() {
+        let id = "fade0000-0000-4000-8000-000000000001";
+        let digest = "ab".repeat(32);
+        let scoped = |requests: &[&str], replays: &[&str], operation: &str, body: &[u8]| {
+            let mut headers = http::HeaderMap::new();
+            for id in requests {
+                headers.append("x-lookout-hunt-request", id.parse().unwrap());
+            }
+            for replay in replays {
+                headers.append("x-lookout-hunt-replay", replay.parse().unwrap());
+            }
+            Command::parse(operation, body)
+                .and_then(|mut cmd| cmd.apply_view_headers(&headers).map(|_| ()))
+        };
+        let view = "/v1/hunts/view";
+        assert!(scoped(&[], &[&digest], view, b"{}").is_err());
+        assert!(scoped(&[id], &[&digest, &digest], view, b"{}").is_err());
+        assert!(scoped(&[id, id], &[&digest], view, b"{}").is_err());
+        assert!(scoped(&[&id.to_ascii_uppercase()], &[&digest], view, b"{}").is_err());
+        let release = json!({"request_id": id}).to_string();
+        assert!(scoped(&[id], &[&digest], "/v1/hunts/release", release.as_bytes()).is_err());
+        let create =
+            json!({"request_id":id, "hunt_reason":"find", "start_us":1,"end_us":2,"lookups":[]})
+                .to_string();
+        assert!(scoped(&[id], &[&digest], "/v1/hunts", create.as_bytes()).is_err());
+        for malformed in [
+            digest.to_uppercase(),
+            "ab".repeat(31),
+            "ab".repeat(33),
+            "z".repeat(64),
+        ] {
+            assert!(scoped(&[id], &[&malformed], view, b"{}").is_err());
+        }
+        let positions = (0..100)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        for suffix in [
+            ";",
+            ";+1",
+            ";-1",
+            ";01",
+            "; 1",
+            ";1,1",
+            ";2,1",
+            ";500",
+            ";1,",
+            ";1;2",
+            &format!(";{positions},100"),
+        ] {
+            assert!(
+                scoped(&[id], &[&format!("{digest}{suffix}")], view, b"{}").is_err(),
+                "{suffix}"
+            );
+        }
+        for suffix in ["", ";0,499", &format!(";{positions}")] {
+            assert!(scoped(&[id], &[&format!("{digest}{suffix}")], view, b"{}").is_ok());
+        }
+        assert!(Command::parse(view, br#"{"rank_replay":"v1"}"#).is_err());
     }
 
     #[test]

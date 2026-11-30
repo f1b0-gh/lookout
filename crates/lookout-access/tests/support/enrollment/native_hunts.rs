@@ -3,9 +3,12 @@ use crate::{Clock, Result};
 use lookout_auth::{BrowserAuth, Session};
 use reqwest::Client;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 
+#[path = "native_hunt_checkpoint.rs"]
+mod rank_checkpoint;
 #[path = "native_hunt_retention.rs"]
 mod retention;
 
@@ -14,17 +17,19 @@ const TEAM: &str = "00000000-0000-4000-8000-000000000003";
 #[derive(Clone)]
 struct Cases {
     source_request: Option<String>,
+    replay: Option<String>,
+    checkpoint: Option<&'static str>,
     client: Client,
     url: String,
 }
 impl Cases {
-    async fn post(
+    async fn response(
         &self,
         session: Option<&Session>,
         csrf: bool,
         path: &str,
         body: &Value,
-    ) -> Result<(u16, Value)> {
+    ) -> Result<reqwest::Response> {
         let mut request = self
             .client
             .post(format!("{}{path}", self.url))
@@ -35,6 +40,12 @@ impl Cases {
         if let Some(request_id) = &self.source_request {
             request = request.header("x-lookout-hunt-request", request_id);
         }
+        if let Some(replay) = &self.replay {
+            request = request.header("x-lookout-hunt-replay", replay);
+        }
+        if let Some(mode) = self.checkpoint {
+            request = request.header("x-lookout-hunt-checkpoint", mode);
+        }
         if let Some(s) = session {
             request = request.header(
                 "cookie",
@@ -44,20 +55,59 @@ impl Cases {
                 request = request.header("x-csrf-token", s.csrf().expose());
             }
         }
-        let response = request.send().await?;
-        Ok((
-            response.status().as_u16(),
-            serde_json::from_slice(&response.bytes().await?)?,
-        ))
+        Ok(request.send().await?)
+    }
+
+    async fn post_bytes(
+        &self,
+        session: Option<&Session>,
+        csrf: bool,
+        path: &str,
+        body: &Value,
+    ) -> Result<(u16, bytes::Bytes)> {
+        let response = self.response(session, csrf, path, body).await?;
+        if self.checkpoint.is_some() {
+            // This signed fixture has fewer than 501 originals. Neither the
+            // small governed view nor its denial may issue a corpus proof.
+            for name in [
+                "x-lookout-hunt-checkpoint",
+                "x-lookout-hunt-checkpoint-prepared",
+                "x-lookout-hunt-current-checkpoint",
+            ] {
+                assert!(response.headers().get(name).is_none());
+            }
+        }
+        Ok((response.status().as_u16(), response.bytes().await?))
+    }
+    async fn post(
+        &self,
+        session: Option<&Session>,
+        csrf: bool,
+        path: &str,
+        body: &Value,
+    ) -> Result<(u16, Value)> {
+        let (status, bytes) = self.post_bytes(session, csrf, path, body).await?;
+        Ok((status, serde_json::from_slice(&bytes)?))
     }
     async fn authorized(&self, actor: &Session, path: &str, body: &Value) -> Result<(u16, Value)> {
+        let (status, bytes) = self.authorized_bytes(actor, path, body).await?;
+        Ok((status, serde_json::from_slice(&bytes)?))
+    }
+    async fn authorized_bytes(
+        &self,
+        actor: &Session,
+        path: &str,
+        body: &Value,
+    ) -> Result<(u16, bytes::Bytes)> {
         let until = tokio::time::Instant::now() + Duration::from_secs(195);
         loop {
-            let (status, view) = self.post(Some(actor), true, path, body).await?;
-            if !(status == 503 || status == 409 && view["error"] == "result_changed")
+            let (status, bytes) = self.post_bytes(Some(actor), true, path, body).await?;
+            if !(status == 503
+                || status == 409
+                    && serde_json::from_slice::<Value>(&bytes)?["error"] == "result_changed")
                 || tokio::time::Instant::now() >= until
             {
-                return Ok((status, view));
+                return Ok((status, bytes));
             }
             eprintln!("signed hunt fixture retry after HTTP {status}");
             tokio::time::sleep(Duration::from_secs(3)).await;
@@ -104,6 +154,8 @@ pub(super) async fn check(
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let cases = Cases {
         source_request: None,
+        replay: None,
+        checkpoint: None,
         client: Client::builder()
             .timeout(Duration::from_secs(145))
             .build()?,
@@ -161,6 +213,9 @@ async fn exercise(
     assert_eq!(status, 403, "narrow grant on filtered create: {refused}");
     assert!(refused.get("requests").is_none() && refused.get("rows").is_none());
     let result = submit_ready(&cases, alice, &submit).await?;
+    if std::env::var("LOOKOUT_HUNT_RANK_CHECKPOINT").as_deref() == Ok("1") {
+        return rank_checkpoint::exercise(&cases, alice, &bob, request_id, &result).await;
+    }
     let expected_ids: &[i64] = if host { &[0, 3] } else { &[0, 1, 2, 3] };
     let rows = assert_rows(&result, &[request_id], expected_ids, host);
     let shared_id: String = db
@@ -179,7 +234,8 @@ async fn exercise(
         source_request: Some(request_id.to_owned()),
         ..cases.clone()
     };
-    let (status, selected) = scoped.authorized(alice, "/view", &read).await?;
+    let (status, bytes) = scoped.authorized_bytes(alice, "/view", &read).await?;
+    let selected: Value = serde_json::from_slice(&bytes)?;
     assert_eq!(status, 200, "selected request {selected}");
     assert_eq!(selected["source_request_id"], request_id);
     assert_eq!(selected["requests"].as_array().unwrap().len(), 1);
@@ -187,6 +243,29 @@ async fn exercise(
         assert_rows(&selected, &[request_id], expected_ids, host),
         rows
     );
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let replay = Cases {
+        replay: Some(format!("{digest};0")),
+        checkpoint: Some("v1"),
+        ..scoped.clone()
+    };
+    let (status, compact) = replay.authorized(alice, "/view", &read).await?;
+    assert_eq!(status, 200, "rank replay {compact}");
+    assert_eq!(compact["sha256"], digest);
+    assert_eq!(compact["rank_replay"], "v1");
+    assert_eq!(compact["positions"], json!([0]));
+    assert_eq!(compact["rows"], json!([selected["rows"][0]]));
+    assert_eq!(compact["row_count"], expected_ids.len());
+    let closing = Cases {
+        checkpoint: Some("current-v1"),
+        ..replay.clone()
+    };
+    let (status, guard) = closing.authorized(alice, "/view", &read).await?;
+    assert_eq!(status, 200);
+    assert_eq!(guard, compact);
+    let (status, hidden) = replay.authorized(&bob, "/view", &read).await?;
+    assert_eq!(status, 403);
+    assert!(hidden.get("sha256").is_none() && hidden.get("rows").is_none());
     let (status, hidden) = scoped.authorized(&bob, "/view", &read).await?;
     assert_eq!(status, 403);
     assert!(hidden.get("rows").is_none() && hidden.get("requests").is_none());

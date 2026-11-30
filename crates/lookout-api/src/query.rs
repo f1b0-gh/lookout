@@ -87,6 +87,28 @@ impl QuerySource {
             .await
             .map_err(|e| failed(e, false))
     }
+    pub(crate) async fn hunt_rank_snapshot(
+        &self,
+        lease: Arc<lookout_access::EnrolledLease>,
+        expected: &lookout_executor::Catalogue,
+        projection: lookout_executor::HuntProjection<'_>,
+    ) -> Result<Option<lookout_executor::HuntRankSnapshot>, Reply> {
+        self.executor
+            .hunt_rank_snapshot(lease, expected, projection)
+            .await
+            .map_err(|e| failed(e, false))
+    }
+    pub(crate) async fn hunt_rank_checkpoint(
+        &self,
+        lease: Arc<lookout_access::EnrolledLease>,
+        expected: &lookout_executor::Catalogue,
+        projection: lookout_executor::HuntProjection<'_>,
+    ) -> Result<Option<String>, Reply> {
+        self.executor
+            .hunt_rank_checkpoint(lease, expected, projection)
+            .await
+            .map_err(|e| failed(e, false))
+    }
     pub(crate) async fn revalidate_catalogue(
         &self,
         expected: &lookout_executor::Catalogue,

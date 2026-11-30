@@ -12,7 +12,9 @@ use tokio_postgres::{Transaction, types::Type};
 
 mod adoption;
 pub use adoption::{AdoptionObservation, ExpectedAdoption, PolicyTarget, observe_adoption};
+mod rank;
 mod table;
+pub use rank::{HuntRankSnapshot, rank_shape};
 pub use table::{TableObservation, observe_table};
 mod process;
 pub use process::{
