@@ -222,6 +222,24 @@ impl PreparedQueryTarget {
         pg: &native_postgres::Observation,
         columns: &std::collections::BTreeMap<String, bool>,
     ) -> Result<Value, Error> {
+        self.qualify_schema_with_nullable(tx, pg, columns, &[])
+            .await
+    }
+
+    pub async fn qualify_schema_with_nullable(
+        &mut self,
+        tx: &Transaction<'_>,
+        pg: &native_postgres::Observation,
+        columns: &std::collections::BTreeMap<String, bool>,
+        nullable_only: &[&str],
+    ) -> Result<Value, Error> {
+        if nullable_only
+            .iter()
+            .any(|name| columns.get(*name) != Some(&false))
+            || (!nullable_only.is_empty() && self.hunt_table_identity().is_none())
+        {
+            return Err("Nullable hunt fields require the enrolled pg_clickhouse table".into());
+        }
         if self.source.schema.is_some() {
             return Err("Original query schema is already qualified".into());
         }
@@ -241,11 +259,13 @@ impl PreparedQueryTarget {
                 }),
             }
         } else {
-            crate::native_policy_schema::qualify_compiled_profile(
+            crate::native_policy_schema::qualify_contract(
                 tx,
                 pg.request_role(),
                 columns,
                 true,
+                false,
+                nullable_only,
             )
             .await?
         };

@@ -66,6 +66,11 @@ def install_case_scope(run):
              RETURNS boolean LANGUAGE sql IMMUTABLE AS
              $$SELECT reader='team_dmz' AND action='ReadLogs' AND host_group='dmz' AND tier IN ('hot','cold')$$;
              CREATE DATABASE lookout_slice_test;"""
+    if os.environ.get('LOOKOUT_HUNT_HOST') == '1':
+        subprocess.run(['docker', 'exec', '-i', ch, 'clickhouse-client'], check=True, text=True,
+                       input='ALTER TABLE logs.events_ice_v ADD COLUMN host_id Nullable(String), '
+                             'ADD COLUMN host_name Nullable(String)')
+        sql += 'ALTER FOREIGN TABLE logs.events_ice_v ADD COLUMN host_id text COLLATE "C", ADD COLUMN host_name text COLLATE "C";'
     subprocess.run(['docker', 'exec', '-i', pg, 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
                     '-U', 'postgres', '-d', 'lookout_native_test'], input=sql, text=True, check=True)
     os.environ['LOOKOUT_TEST_DATABASE_URL'] = url._replace(path='/lookout_slice_test').geturl()
@@ -246,12 +251,13 @@ def main():
     parser.add_argument('--fixtures', type=Path, default=HERE.parent/'fixtures')
     for key in ('huntr', 'grants', 'search', 'pipelinr', 'worker-run'):
         parser.add_argument('--'+key, type=Path, required=True)
-    parser.add_argument('--scenario', choices=('shared', 'retention'), default='shared')
+    parser.add_argument('--scenario', choices=('shared', 'retention', 'host'), default='shared')
     parser.add_argument('--indexed', action='store_true',
                         help='use the verified source index for the retention scenario')
     args = parser.parse_args()
     if args.indexed and args.scenario != 'retention':
         parser.error('--indexed requires --scenario retention')
+    os.environ['LOOKOUT_HUNT_HOST'] = '1' if args.scenario == 'host' else '0'
     os.environ['LOOKOUT_HUNT_INDEXED'] = '1' if args.indexed else '0'
     os.environ['LOOKOUT_HUNT_RETENTION'] = '1' if args.scenario == 'retention' else '0'
     os.environ['HUNT_TEST_PYTHON'] = sys.executable

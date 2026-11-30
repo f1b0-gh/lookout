@@ -266,7 +266,7 @@ impl Executor {
         {
             return Err("Query bytes differ from the original admitted request".into());
         }
-        self.run_input(lease, Input::parse(body)?, trace).await
+        self.run_input(lease, Input::parse(body)?, trace, &[]).await
     }
 
     /// Read a bounded set of publisher-confirmed hot IDs through the same
@@ -294,7 +294,14 @@ impl Executor {
         for f in fields {
             if !matches!(
                 f.as_str(),
-                "id" | "ts" | "host_group" | "tier" | "owner" | "src_ip" | "message"
+                "id" | "ts"
+                    | "host_group"
+                    | "tier"
+                    | "owner"
+                    | "src_ip"
+                    | "message"
+                    | "host_id"
+                    | "host_name"
             ) {
                 return Err("Unsupported native hunt column".into());
             }
@@ -325,7 +332,7 @@ impl Executor {
         let mut trace = diagnostics::Trace::new();
         let result = tokio::time::timeout_at(
             attempt.lease.work_deadline(),
-            self.run_input(attempt.lease.clone(), input, &mut trace),
+            self.run_input(attempt.lease.clone(), input, &mut trace, fields),
         )
         .await??;
         attempt.complete = true;
@@ -336,6 +343,7 @@ impl Executor {
         lease: Arc<EnrolledLease>,
         input: Input,
         trace: &mut diagnostics::Trace,
+        hunt_fields: &[String],
     ) -> Result<Completed> {
         let policy = self.policy_for(lease.data_selection()?)?;
         trace.phase("initial-authority");
@@ -367,6 +375,7 @@ impl Executor {
                     &authority,
                     &policy,
                     lease.work_deadline(),
+                    hunt_fields,
                 )
                 .await?;
             trace.phase("prepared-authority");
@@ -538,6 +547,7 @@ impl Executor {
         authority: &lo_control::journal::AuthorityEvidence,
         policy: &ManagedQueryPolicy,
         deadline: Instant,
+        hunt_fields: &[String],
     ) -> Result<Prepared<'a>> {
         let tx = client.transaction().await?;
         let role = self.role.replace('"', "\"\"");
@@ -604,7 +614,7 @@ impl Executor {
                 );
             }
         }
-        let contract: BTreeMap<String, bool> = policy
+        let mut contract: BTreeMap<String, bool> = policy
             .required_fields()
             .iter()
             .map(|field| {
@@ -615,6 +625,26 @@ impl Executor {
                 (field.column.clone(), required)
             })
             .collect();
+        let mut nullable_hosts = Vec::new();
+        for name in ["host_id", "host_name"] {
+            if hunt_fields.iter().any(|field| field == name)
+                && columns.allowed.iter().any(|field| field == name)
+                && !requirements
+                    .forbidden_columns
+                    .iter()
+                    .any(|field| field == name)
+            {
+                if fields
+                    .iter()
+                    .any(|field| field.get::<_, String>(0) == name && field.get::<_, bool>(4))
+                    || contract.get(name) == Some(&true)
+                {
+                    return Err("Host metadata requires a nullable foreign text column".into());
+                }
+                contract.insert(name.to_owned(), false);
+                nullable_hosts.push(name);
+            }
+        }
         for column in contract.keys() {
             if !fields.iter().any(|f| {
                 f.get::<_, String>(0) == *column && f.get::<_, bool>(1) && f.get::<_, bool>(6)
@@ -630,7 +660,9 @@ impl Executor {
             .filter(|(_, required)| **required || target.wildcard_scan_rows().is_some())
             .map(|(column, _)| column.clone())
             .collect();
-        let schema = target.qualify_schema(&tx, &pg, &contract).await?;
+        let schema = target
+            .qualify_schema_with_nullable(&tx, &pg, &contract, &nullable_hosts)
+            .await?;
         let scopes = catalogue::current_scopes(&tx).await?;
         Ok(Prepared {
             tx,

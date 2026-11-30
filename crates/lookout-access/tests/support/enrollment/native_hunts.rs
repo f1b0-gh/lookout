@@ -75,11 +75,23 @@ pub(super) async fn check(
     assert!(
         run.parent() == Some(std::path::Path::new("/tmp/lookout")) && run.canonicalize()? == run
     );
-    let source = json!({
+    let mut source = json!({
         "tenant":"tenant", "producer":"producer", "host_group":"dmz",
         "payload_fields":["message","host_group","src_ip","owner"],
         "definitions":{"name":{"component:name":"message"}}
     });
+    let host = std::env::var("LOOKOUT_HUNT_HOST").as_deref() == Ok("1");
+    if host {
+        source["event_metadata_projection"] = json!("ecs-host-v1");
+        source["payload_fields"] = json!([
+            "message",
+            "host_group",
+            "src_ip",
+            "owner",
+            "host_id",
+            "host_name"
+        ]);
+    }
     let config = json!({
         "request_proof_seconds":120, "worker_socket":run.join("worker.sock"), "authority_socket":run.join("authority.sock"),
         "teams":{(TEAM):source}
@@ -104,7 +116,7 @@ pub(super) async fn check(
     let server = tokio::spawn(service.serve(listener, async {
         let _ = stopped.await;
     }));
-    let result = exercise(cases, db, auth, alice, clock, &request_id).await;
+    let result = exercise(cases, db, auth, alice, clock, &request_id, host).await;
     let _ = stop.send(());
     server.await??;
     let receipt = result?;
@@ -121,6 +133,7 @@ async fn exercise(
     alice: &Session,
     clock: &Arc<Clock>,
     request_id: &str,
+    host: bool,
 ) -> Result<Value> {
     let bob = crate::signin(auth, clock, "bob").await?;
     add_member(db, &bob, "Bob").await?;
@@ -129,9 +142,15 @@ async fn exercise(
     if std::env::var("LOOKOUT_HUNT_RETENTION").as_deref() == Ok("1") {
         return retention::exercise(&cases, db, alice, &charlie, request_id).await;
     }
-    let submit = json!({"request_id":request_id,"hunt_reason":"Investigate relay resolution","start_us":1700000000000000_i64,"end_us":1700000000000100_i64,
+    let mut submit = json!({"request_id":request_id,"hunt_reason":"Investigate relay resolution","start_us":1700000000000000_i64,"end_us":1700000000000100_i64,
         "event_filters":[{"field":"owner","value":"lab"},{"field":"src_ip","value":"192.0.2.1"}],
         "lookups":[{"ioc":"relay","definition":"name","predicates":[{"scope":"component","name":"name","op":"equal","value":"relay.example"}]}]});
+    if host {
+        submit["event_filters"].as_array_mut().unwrap().extend([
+            json!({"field":"host.id","value":"endpoint-42"}),
+            json!({"field":"host.name","value":"Relay.Example"}),
+        ]);
+    }
     let read = json!({});
     assert_eq!(cases.post(None, false, "/view", &read).await?.0, 401);
     assert_eq!(cases.post(Some(alice), false, "", &submit).await?.0, 403);
@@ -142,7 +161,8 @@ async fn exercise(
     assert_eq!(status, 403, "narrow grant on filtered create: {refused}");
     assert!(refused.get("requests").is_none() && refused.get("rows").is_none());
     let result = submit_ready(&cases, alice, &submit).await?;
-    let rows = assert_rows(&result, &[request_id]);
+    let expected_ids: &[i64] = if host { &[0, 3] } else { &[0, 1, 2, 3] };
+    let rows = assert_rows(&result, &[request_id], expected_ids, host);
     let shared_id: String = db
         .query_one("SELECT gen_random_uuid()::text", &[])
         .await?
@@ -151,7 +171,10 @@ async fn exercise(
     shared["hunt_id"] = result["requests"][0]["hunt_id"].clone();
     shared["request_id"] = json!(&shared_id);
     let shared_view = submit_ready(&cases, &charlie, &shared).await?;
-    assert_eq!(assert_rows(&shared_view, &[request_id, &shared_id]), rows);
+    assert_eq!(
+        assert_rows(&shared_view, &[request_id, &shared_id], expected_ids, host),
+        rows
+    );
     let scoped = Cases {
         source_request: Some(request_id.to_owned()),
         ..cases.clone()
@@ -160,7 +183,10 @@ async fn exercise(
     assert_eq!(status, 200, "selected request {selected}");
     assert_eq!(selected["source_request_id"], request_id);
     assert_eq!(selected["requests"].as_array().unwrap().len(), 1);
-    assert_eq!(assert_rows(&selected, &[request_id]), rows);
+    assert_eq!(
+        assert_rows(&selected, &[request_id], expected_ids, host),
+        rows
+    );
     let (status, hidden) = scoped.authorized(&bob, "/view", &read).await?;
     assert_eq!(status, 403);
     assert!(hidden.get("rows").is_none() && hidden.get("requests").is_none());
@@ -168,7 +194,10 @@ async fn exercise(
         .authorized(alice, "/release", &json!({"request_id":request_id}))
         .await?;
     assert_eq!(status, 200, "release Alice {alice_released}");
-    assert_eq!(assert_rows(&alice_released, &[&shared_id]), rows);
+    assert_eq!(
+        assert_rows(&alice_released, &[&shared_id], expected_ids, host),
+        rows
+    );
     let (status, released) = scoped.authorized(alice, "/view", &read).await?;
     assert_eq!(status, 200);
     assert_eq!(released["rows"], json!([]));
@@ -196,7 +225,11 @@ async fn exercise(
         .get(0);
     let mut absent = submit.clone();
     absent["request_id"] = json!(&absent_id);
-    absent["event_filters"][0]["value"] = json!("other-owner");
+    if host {
+        absent["event_filters"][3]["value"] = json!("relay.example");
+    } else {
+        absent["event_filters"][0]["value"] = json!("other-owner");
+    }
     let empty = submit_ready(&cases, alice, &absent).await?;
     let record = empty["requests"]
         .as_array()
@@ -213,10 +246,49 @@ async fn exercise(
             .0,
         200
     );
+    let filters = if host {
+        let id_only = host_id_readback(&cases, alice, db, submit).await?;
+        json!({"matched":rows.len(),"wrong_host_case":0,"narrow_grant_status":403,"host_id_only":id_only})
+    } else {
+        json!({"matched":rows.len(),"wrong_owner":0,"narrow_grant_status":403})
+    };
     db.execute("UPDATE lookout.membership SET active=false WHERE actor_id='00000000-0000-4000-8000-000000000002'",&[]).await?;
     assert_eq!(cases.post(Some(alice), true, "/view", &read).await?.0, 403);
     Ok(
-        json!({"create_status":200,"ready_count":4,"native_hot_read":true,"rows":rows,"two_signed_actors":true,"request_scoped_view":true,"same_original_filters":{"matched":4,"wrong_owner":0,"narrow_grant_status":403},"first_release_retained_rows":true,"last_release_removed_rows":true,"narrow_grant_status":denied,"unauthenticated_status":401,"missing_csrf_status":403,"released":true,"reason_retained":true,"revoked_member_status":403}),
+        json!({"create_status":200,"ready_count":rows.len(),"native_hot_read":true,"rows":rows,"two_signed_actors":true,"request_scoped_view":true,"same_original_filters":filters,"first_release_retained_rows":true,"last_release_removed_rows":true,"narrow_grant_status":denied,"unauthenticated_status":401,"missing_csrf_status":403,"released":true,"reason_retained":true,"revoked_member_status":403}),
+    )
+}
+
+async fn host_id_readback(
+    cases: &Cases,
+    alice: &Session,
+    db: &tokio_postgres::Client,
+    mut submit: Value,
+) -> Result<Value> {
+    let id: String = db
+        .query_one("SELECT gen_random_uuid()::text", &[])
+        .await?
+        .get(0);
+    submit["request_id"] = json!(&id);
+    submit["event_filters"] = json!([{"field":"host.id","value":"endpoint-42"}]);
+    let read = submit_ready(cases, alice, &submit).await?;
+    let rows = assert_rows(&read, &[&id], &[0, 2, 3], true);
+    let null_row = read["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["occurrence_id"] == "relay-2")
+        .unwrap();
+    assert_eq!(null_row["payload"].get("host_name"), Some(&Value::Null));
+    let (status, released) = cases
+        .authorized(alice, "/release", &json!({"request_id":id}))
+        .await?;
+    assert_eq!(status, 200, "release host-ID request {released}");
+    assert_eq!(released["rows"], json!([]));
+    let ids: Vec<_> = rows.iter().map(|r| &r["occurrence_id"]).collect();
+    Ok(
+        json!({"occurrences":ids, "nullable_occurrence":null_row["occurrence_id"],
+              "host_name":null_row["payload"]["host_name"],"released":true}),
     )
 }
 
@@ -258,18 +330,26 @@ async fn submit_ready(cases: &Cases, actor: &Session, submit: &Value) -> Result<
     }
 }
 
-fn assert_rows(result: &Value, requests: &[&str]) -> Vec<Value> {
+fn assert_rows(result: &Value, requests: &[&str], expected_ids: &[i64], host: bool) -> Vec<Value> {
     use std::collections::BTreeSet;
     let mut rows = Vec::new();
     let mut ids = BTreeSet::new();
     let source = result["rows"].as_array().unwrap();
-    assert_eq!(source.len(), 4);
-    for i in 0..4 {
+    assert_eq!(source.len(), expected_ids.len());
+    for &i in expected_ids {
         let row = source
             .iter()
             .find(|r| r["occurrence_id"] == format!("relay-{i}"))
             .unwrap();
-        let expected = json!({"message":format!("relay.example event {i}"),"host_group":"dmz","owner":"lab","src_ip":"192.0.2.1"});
+        let mut expected = json!({"message":format!("relay.example event {i}"),"host_group":"dmz","owner":"lab","src_ip":"192.0.2.1"});
+        if host {
+            expected["host_id"] = json!("endpoint-42");
+            expected["host_name"] = if i == 2 {
+                Value::Null
+            } else {
+                json!("Relay.Example")
+            };
+        }
         assert_eq!(row["payload"], expected);
         assert_eq!(row["status"], "available");
         assert_eq!(row["event_time_us"], 1700000000000000_i64 + i);

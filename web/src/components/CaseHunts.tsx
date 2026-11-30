@@ -10,6 +10,7 @@ export default function CaseHunts(props:{caseId:string;session:Session;from:stri
   const [reason,setReason]=createSignal(''),[family,setFamily]=createSignal('');
   const [start,setStart]=createSignal(props.from),[end,setEnd]=createSignal(props.to);
   const [owner,setOwner]=createSignal(''),[sourceIp,setSourceIp]=createSignal('');
+  const [hostId,setHostId]=createSignal(''),[hostName,setHostName]=createSignal('');
   const [label,setLabel]=createSignal(''),[definition,setDefinition]=createSignal('');
   const [conditions,setConditions]=createSignal<HuntPredicate[]>([initialCondition()]);
   const [indicators,setIndicators]=createSignal<Indicator[]>([]);
@@ -104,7 +105,7 @@ export default function CaseHunts(props:{caseId:string;session:Session;from:stri
       const inputs=label()||definition()||!indicators().length?[...indicators(),indicator()]:indicators();
       const from=Date.parse(start()+'Z')*1000,to=Date.parse(end()+'Z')*1000;
       if(!reason().trim()||!Number.isSafeInteger(from)||!Number.isSafeInteger(to)||from>=to)throw new Error('Enter a hunt reason and an increasing UTC time window.');
-      const body=JSON.stringify({request_id:crypto.randomUUID(),hunt_id:family()||undefined,hunt_reason:reason(),start_us:from,end_us:to,event_filters:eventFilters(owner(),sourceIp())}).slice(0,-1)+',"lookups":['+inputs.map(i=>i.encoded).join(',')+']}';
+      const body=JSON.stringify({request_id:crypto.randomUUID(),hunt_id:family()||undefined,hunt_reason:reason(),start_us:from,end_us:to,event_filters:eventFilters(owner(),sourceIp(),hostId(),hostName())}).slice(0,-1)+',"lookups":['+inputs.map(i=>i.encoded).join(',')+']}';
       setPending({operation:'',body});void read('',body,true);
     }catch(e){setNotice((e as Error).message);}
   };
@@ -120,6 +121,8 @@ export default function CaseHunts(props:{caseId:string;session:Session;from:stri
       <fieldset><legend>Filter matching originals (optional)</legend>
         <div class="time-window"><label>Original event owner<input maxlength={256} value={owner()} onInput={e=>setOwner(e.currentTarget.value)}/></label>
           <label>Original source IP<input maxlength={45} value={sourceIp()} onInput={e=>setSourceIp(e.currentTarget.value)} placeholder="IPv4 or IPv6 address"/></label></div>
+        <div class="time-window"><label>Original host ID<input maxlength={256} value={hostId()} onInput={e=>setHostId(e.currentTarget.value)}/></label>
+          <label>Original host name<input maxlength={256} value={hostName()} onInput={e=>setHostName(e.currentTarget.value)}/></label></div>
       </fieldset>
       <label>Indicator label<input value={label()} onInput={e=>setLabel(e.currentTarget.value)}/></label>
       <label>Indicator definition<input value={definition()} onInput={e=>setDefinition(e.currentTarget.value)}/></label>

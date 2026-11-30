@@ -16,12 +16,22 @@ The private JSON file binds an investigation team to one source. This example us
       "tenant": "tenant",
       "producer": "producer",
       "host_group": "dmz",
-      "payload_fields": ["host_group", "src_ip", "owner", "message"],
+      "event_metadata_projection": "ecs-host-v1",
+      "payload_fields": ["host_group", "src_ip", "owner", "message", "host_id", "host_name"],
       "definitions": {"name": {"component:name": "message"}}
     }
   }
 }
 ```
+
+For ECS host filters, configure `ecs-host-v1` on the team and the worker, enroll
+`host_id` and `host_name` as native `Nullable(String)` columns with nullable,
+deterministically collated PostgreSQL `text` columns, and classify them in the
+managed field policy. Include each host field the team may read in
+`payload_fields`. A team may expose either field independently. Every create,
+view and release requires current access to every configured field before the
+server discloses counts, rows or provenance. A legacy deployment can omit
+`event_metadata_projection` and keep its existing column inventory.
 
 The example's DNS indicator is extracted from the original message. Bind
 every searchable component and context member to its actual classified source
@@ -57,10 +67,9 @@ accepts opaque row, history and provenance cursors. The browser can continue old
 history or one row's provenance independently of the log page. A changed case
 revision invalidates the cursor and the first page is fetched again.
 
-In **Indicator hunts**, enter an **Original event owner** or **Original source IP**
-to narrow every indicator lookup in the request. This create request searches
-one hour for a DNS indicator on events owned by Blue Team with source address
-`2001:db8::7`.
+In **Indicator hunts**, enter any combination of **Original event owner**,
+**Original source IP**, **Original host ID** and **Original host name**.
+This request searches one hour for the DNS indicator on a specific endpoint.
 
 ```json
 {
@@ -75,24 +84,30 @@ one hour for a DNS indicator on events owned by Blue Team with source address
   }],
   "event_filters": [
     {"field": "owner", "value": "Blue Team"},
-    {"field": "src_ip", "value": "2001:db8::7"}
+    {"field": "src_ip", "value": "2001:db8::7"},
+    {"field": "host.id", "value": "endpoint-42"},
+    {"field": "host.name", "value": "Relay.Example"}
   ]
 }
 ```
 
-All supplied filters must match the same original. Owner comparison is exact
+Each field can appear once. All supplied filters must match the same original.
+Owner, host ID and host name comparisons are exact
 and case-sensitive, including spaces. The value must contain 1–256 UTF-8
 bytes and cannot contain control characters. Source IP accepts a single IPv4
 or IPv6 address. Equivalent IPv6 spellings match. A mapped IPv6 address
 retains its IPv6 identity. A missing or nonmatching field excludes the
-original. The selected fields must belong to the team's authorized
-`payload_fields`. Leaving both inputs empty preserves the ordinary hunt.
+original. `host.id` and `host.name` use the original ECS values in `host_id`
+and `host_name`. The selected fields must belong to the team's authorized
+`payload_fields`. Leaving all inputs empty preserves the ordinary hunt.
 Use the same filters, values and order when renewing or attaching a request.
 
 Filtered creates use the private worker route `/v1/hunts/filtered` with the
 ordinary create grant. An older worker refuses this route. Deploy the worker
 and search executable with event-filter support before enabling filtered
-creates in Lookout.
+creates in Lookout. With `ecs-host-v1`, Lookout binds the sorted physical
+filter-column list to each private create, view and release. The worker and
+its authority callback must agree with this field set.
 
 Before continuing a protected effect the worker calls
 `POST /v1/authority/check` on the authority socket with the original
@@ -182,6 +197,13 @@ The driver's final physical readback writes `hunt-purge-receipt.json` after
 the released cold row is removed and all three native originals are checked.
 The fixture stops its own PostgreSQL, Antalya and worker processes. Keep failure
 journals until their outcomes have been reconciled.
+
+Pass `--scenario host` to enroll the two nullable host columns for this run.
+Among four originals containing the same DNS indicator, the combined host
+ID, name, owner and source IP match one hot original and one lake original.
+The signed case checks their returned payloads, a case-only mismatch and
+refusal for an analyst who can read every configured field except host name.
+An ID-only hunt returns three originals, including one whose host name is null.
 
 Pass `--scenario retention` to the joined driver for distinct signed hunts.
 It admits 16 original logs into an independent Iceberg snapshot. Alice searches

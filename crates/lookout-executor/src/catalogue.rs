@@ -233,20 +233,31 @@ impl Executor {
     /// The returned value is staged: output and model disclosure require the
     /// same live owner, and this catalogue conveys no execution permission.
     pub async fn catalogue(&self, lease: Arc<EnrolledLease>) -> Result<Catalogue> {
+        self.catalogue_for_hunt_fields(lease, &[]).await
+    }
+    pub async fn catalogue_for_hunt_fields(
+        &self,
+        lease: Arc<EnrolledLease>,
+        hunt_fields: &[String],
+    ) -> Result<Catalogue> {
         let mut attempt = Attempt {
             lease,
             complete: false,
         };
         let result = tokio::time::timeout_at(
             attempt.lease.work_deadline(),
-            self.read_catalogue(attempt.lease.clone()),
+            self.read_catalogue(attempt.lease.clone(), hunt_fields),
         )
         .await??;
         attempt.complete = true;
         Ok(result)
     }
 
-    async fn read_catalogue(&self, lease: Arc<EnrolledLease>) -> Result<Catalogue> {
+    async fn read_catalogue(
+        &self,
+        lease: Arc<EnrolledLease>,
+        hunt_fields: &[String],
+    ) -> Result<Catalogue> {
         let request = lease.request_evidence();
         if !catalogue_request(request) {
             return Err("Catalogue requires its original read or generation request".into());
@@ -276,6 +287,7 @@ impl Executor {
                     &authority,
                     &policy,
                     lease.work_deadline(),
+                    hunt_fields,
                 )
                 .await?;
             let columns = project(
@@ -370,6 +382,32 @@ mod tests {
             result.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
             vec!["id"]
         );
+    }
+
+    #[test]
+    fn hunt_counts_require_every_configured_host_grant() {
+        let catalogue = Catalogue {
+            relation: "logs",
+            columns: vec![CatalogueColumn {
+                name: "host_id".into(),
+                data_type: "text".into(),
+            }],
+            digest: String::new(),
+            wildcard: false,
+            scopes: ["hot", "cold"]
+                .map(|tier| Scope {
+                    host_group: "dmz".into(),
+                    tier: tier.into(),
+                })
+                .into(),
+            whole_hunt_scope: true,
+            hot_group: Some("dmz"),
+            hunt_target: Some(("server".into(), "table".into())),
+            inventory: [0; 32],
+            policy: [0; 32],
+        };
+        assert!(catalogue.permits_hunt("dmz", &["host_id".into()]));
+        assert!(!catalogue.permits_hunt("dmz", &["host_id".into(), "host_name".into()]));
     }
 
     #[tokio::test]

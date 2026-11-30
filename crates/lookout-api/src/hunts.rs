@@ -34,18 +34,44 @@ pub struct HuntConfig {
 fn original_proof_seconds() -> u64 {
     30
 }
+#[derive(Default, Deserialize, PartialEq, Eq)]
+enum EventMetadataProjection {
+    #[default]
+    #[serde(skip)]
+    Legacy,
+    #[serde(rename = "ecs-host-v1")]
+    EcsHostV1,
+}
+fn host_column(name: &str) -> bool {
+    matches!(name, "host_id" | "host_name")
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
     tenant: String,
     producer: String,
     host_group: String,
+    #[serde(default)]
+    event_metadata_projection: EventMetadataProjection,
     payload_fields: Vec<String>,
     // Each searchable member maps to a native column. Both sides of the
     // private socket must be provisioned against the same source catalogue.
     definitions: BTreeMap<String, BTreeMap<String, String>>,
 }
 impl Profile {
+    fn permits_column(&self, name: &str) -> bool {
+        (!host_column(name) || self.event_metadata_projection == EventMetadataProjection::EcsHostV1)
+            && self.payload_fields.iter().any(|field| field == name)
+    }
+    fn event_filter_columns(&self) -> Option<Vec<String>> {
+        (self.event_metadata_projection == EventMetadataProjection::EcsHostV1).then(|| {
+            ["host_id", "host_name", "owner", "src_ip"]
+                .into_iter()
+                .filter(|name| self.permits_column(name))
+                .map(str::to_owned)
+                .collect()
+        })
+    }
     fn fields(&self) -> Vec<String> {
         self.payload_fields
             .iter()
@@ -74,6 +100,8 @@ struct Binding {
     request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     event_filters: Vec<wire::EventFilter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event_filter_columns: Option<Vec<String>>,
 }
 struct Authority {
     binding: Binding,
@@ -118,6 +146,8 @@ impl Hunts {
                     || !named(&p.producer)
                     || !matches!(p.host_group.as_str(), "dmz" | "data")
                     || p.payload_fields.is_empty()
+                    || (p.event_metadata_projection == EventMetadataProjection::Legacy
+                        && p.payload_fields.iter().any(|field| host_column(field)))
                     || p.definitions.is_empty()
                     || p.definitions.iter().any(|(k, m)| {
                         !named(k) || m.is_empty() || m.keys().any(|name| !named(name))
@@ -275,7 +305,9 @@ impl Service {
         // The native participant owns one fenced output. Serialize independent checks
         // across worker callbacks and public replies, releasing it during worker I/O.
         let gate = hunts.native_output.clone().lock_owned().await;
-        let (lease, catalogue) = source.catalogue_lease(policy, lease).await?;
+        let (lease, catalogue) = source
+            .catalogue_lease(policy, lease, &profile.payload_fields)
+            .await?;
         let delivery = Arc::new(NativeDelivery(lease));
         if let Some(w) = watch {
             delivery.0.watch_events(w).map_err(access_error)?;
@@ -300,6 +332,7 @@ impl Service {
             host_group: profile.host_group.clone(),
             request_id: command.request_id().map(str::to_owned),
             event_filters: command.event_filters().to_vec(),
+            event_filter_columns: profile.event_filter_columns(),
         };
         // A worker uses UTC time while this original lease has a monotonic
         // deadline. Translate the remaining budget once, rounding downward.

@@ -34,14 +34,18 @@ function atom(input:string):string {
   }
   return JSON.stringify(input);
 }
-export function eventFilters(owner:string, sourceIp:string) {
-  const filters:{field:'owner'|'src_ip';value:string}[]=[];
-  if(owner) {
-    if(new TextEncoder().encode(owner).length>256 || /[\p{Cc}\p{Cs}]/u.test(owner))
-      throw new Error('Enter an event owner of at most 256 UTF-8 bytes without control characters.');
-    filters.push({field:'owner',value:owner});
-  }
+export function eventFilters(owner:string, sourceIp:string, hostId='', hostName='') {
+  const filters:{field:'owner'|'src_ip'|'host.id'|'host.name';value:string}[]=[];
+  const textFilter=(field:'owner'|'host.id'|'host.name',value:string)=>{
+    if(!value)return;
+    if(new TextEncoder().encode(value).length>256 || /[\p{Cc}\p{Cs}]/u.test(value))
+      throw new Error(`Enter ${field} using at most 256 UTF-8 bytes without control characters.`);
+    filters.push({field,value});
+  };
+  textFilter('owner',owner);
   if(sourceIp)filters.push({field:'src_ip',value:sourceIp});
+  textFilter('host.id',hostId);
+  textFilter('host.name',hostName);
   return filters.length?filters:undefined;
 }
 export function encodeLookup(label:string,definition:string,conditions:HuntPredicate[]):string {
@@ -105,6 +109,7 @@ export function searchProblemText(problem:string|null):string {
     search_timed_out:'The search timed out.',search_page_limit:'A result page exceeded the size limit.',
     invalid_search_page:'The search returned an invalid result page.',search_boundary_changed:'The search boundary changed.',search_checkpoint_invalid:'The saved search position could not be verified.',
     source_identity_conflict:'Source copies disagree.',
+    source_projection_mismatch:'The enrolled source could not verify the original event metadata.',
     source_scope_mismatch:'A log fell outside the authorized scope.',
     unsupported_original_payload:'An original log could not be verified.'};
   return reasons[problem??'']??'The search could not be verified.';
