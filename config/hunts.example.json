@@ -1,0 +1,14 @@
+{
+  "worker_socket": "/run/huntr/worker.sock",
+  "authority_socket": "/run/lookout-private/hunt-authority.sock",
+  "teams": {
+    "00000000-0000-4000-8000-000000000003": {
+      "tenant": "tenant",
+      "producer": "producer",
+      "host_group": "dmz",
+      "event_metadata_projection": "ecs-host-v1",
+      "payload_fields": ["host_group", "src_ip", "owner", "message", "host_id", "host_name"],
+      "definitions": {"name": {"component:name": "message"}}
+    }
+  }
+}

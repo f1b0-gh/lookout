@@ -1,10 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnosticText, encodeLookup, huntTime, searchProblemText, statusText, sourceKey } from '../src/hunts.ts';
+import { diagnosticText, eventFilters, encodeLookup, huntTime, searchProblemText, statusText, sourceKey } from '../src/hunts.ts';
 
 test('large integer indicators retain the exact JSON number token', () => {
   assert.match(encodeLookup('big pid', 'pid', [{name:'pid',scope:'component',op:'equal',value:'9007199254740993'}]), /"value":9007199254740993/);
   assert.throws(() => encodeLookup('pid', 'pid', [{name:'pid',scope:'component',op:'equal',value:'1},"tenant":"other"'}]));
+});
+test('optional event filters preserve exact values outside indicator predicates', () => {
+  assert.equal(eventFilters('', ''), undefined);
+  assert.deepEqual(eventFilters(' Red ', ''), [{field:'owner', value:' Red '}]);
+  assert.deepEqual(eventFilters('', '::ffff:192.0.2.1'), [{field:'src_ip', value:'::ffff:192.0.2.1'}]);
+  assert.deepEqual(eventFilters('', '', ' Id-1 ', 'Relay.Example'), [{field:'host.id', value:' Id-1 '}, {field:'host.name', value:'Relay.Example'}]);
+  assert.throws(() => eventFilters('', '', '', 'é'.repeat(129)));
+  assert.throws(() => eventFilters('', '', 'id\u0000', ''));
+  assert.throws(() => eventFilters('é'.repeat(129), ''));
+  assert.throws(() => eventFilters('red\u0085', ''));
 });
 test('source refusals identify the policy, source and exact UTC period', () => {
   const message=diagnosticText({stage:'qualification',tier:'lake',start_us:1,end_us:19,
@@ -12,6 +22,7 @@ test('source refusals identify the policy, source and exact UTC period', () => {
   assert.match(message,/Lake storage.*Source verification.*read-only policy.*164/);
   assert.match(message,/\.000001Z to .*\.000019Z \(end exclusive\)/);
   assert.match(huntTime(-1),/23:59:59\.999999Z/);
+  assert.equal(searchProblemText('source_projection_mismatch'),'The enrolled source could not verify the original event metadata.');
   assert.equal(searchProblemText('private upstream text'),'The search could not be verified.');
 });
 test('incomplete zero cannot become no matches and preparation has a known total', () => {

@@ -13,7 +13,68 @@ pub(super) struct Create {
     start_us: i64,
     end_us: i64,
     lookups: Vec<Lookup>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    event_filters: Vec<EventFilter>,
 }
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub(super) struct EventFilter {
+    // Flattening requires an object at the JSON boundary, including in callbacks.
+    #[serde(flatten)]
+    term: EventTerm,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(tag = "field", rename_all = "snake_case", deny_unknown_fields)]
+enum EventTerm {
+    Owner {
+        value: String,
+    },
+    SrcIp {
+        value: String,
+    },
+    #[serde(rename = "host.id")]
+    HostId {
+        value: String,
+    },
+    #[serde(rename = "host.name")]
+    HostName {
+        value: String,
+    },
+}
+
+fn valid_event_text(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+}
+
+impl EventFilter {
+    fn column(&self) -> &'static str {
+        match self.term {
+            EventTerm::Owner { .. } => "owner",
+            EventTerm::SrcIp { .. } => "src_ip",
+            EventTerm::HostId { .. } => "host_id",
+            EventTerm::HostName { .. } => "host_name",
+        }
+    }
+
+    fn validate(&self, profile: &Profile) -> Result<(), Reply> {
+        let valid = match &self.term {
+            EventTerm::Owner { value }
+            | EventTerm::HostId { value }
+            | EventTerm::HostName { value } => valid_event_text(value),
+            EventTerm::SrcIp { value } => {
+                value.len() <= 45 && value.parse::<std::net::IpAddr>().is_ok()
+            }
+        };
+        if !valid {
+            return Err(invalid());
+        }
+        if !profile.permits_column(self.column()) {
+            return Err(error(403, "denied"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Lookup {
@@ -68,6 +129,8 @@ struct Bound {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct View {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    source_request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     cursor: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +166,43 @@ impl Command {
         }
         .map_err(|_| invalid())
     }
+    pub(super) fn prefer_source_request(&mut self, headers: &http::HeaderMap) -> Result<(), Reply> {
+        let mut values = headers.get_all("x-lookout-hunt-request").iter();
+        let Some(value) = values.next() else {
+            return Ok(());
+        };
+        let Self::View(view) = self else {
+            return Err(invalid());
+        };
+        let id = value.to_str().map_err(|_| invalid())?;
+        if values.next().is_some() || !crate::uuid(id) {
+            return Err(invalid());
+        }
+        view.source_request_id = Some(id.to_owned());
+        Ok(())
+    }
+    pub(super) fn event_filters(&self) -> &[EventFilter] {
+        match self {
+            Self::Create(c) => &c.event_filters,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn worker_path(&self) -> &'static str {
+        match self {
+            Self::Create(c) if !c.event_filters.is_empty() => "/v1/hunts/filtered",
+            Self::Create(_) => "/v1/hunts",
+            Self::View(_) => "/v1/hunts/view",
+            Self::Release(_) => "/v1/hunts/release",
+        }
+    }
+
+    pub(super) fn source_request(&self) -> Option<&str> {
+        match self {
+            Self::View(view) => view.source_request_id.as_deref(),
+            _ => None,
+        }
+    }
     pub(super) fn request_id(&self) -> Option<&str> {
         match self {
             Self::Create(x) => Some(&x.request_id),
@@ -116,13 +216,21 @@ impl Command {
         }
         match self {
             Self::Create(x) => {
+                let mut filter_columns = BTreeSet::new();
                 if x.hunt_id.as_ref().is_some_and(|id| !crate::uuid(id))
                     || x.start_us >= x.end_us
                     || x.hunt_reason.trim().is_empty()
                     || x.hunt_reason.len() > 4096
+                    || x.event_filters.len() > 4
+                    || x.event_filters
+                        .iter()
+                        .any(|f| !filter_columns.insert(f.column()))
                     || !(1..=256).contains(&x.lookups.len())
                 {
                     return Err(invalid());
+                }
+                for filter in &x.event_filters {
+                    filter.validate(profile)?;
                 }
                 let mut labels = BTreeSet::new();
                 for lookup in &x.lookups {
@@ -238,6 +346,8 @@ struct NativeTarget {
 }
 #[derive(Deserialize, Serialize)]
 struct CaseView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_request_id: Option<String>,
     #[serde(skip_serializing)]
     native_target: NativeTarget,
     // Require the worker to supply this field, including its explicit null
@@ -302,6 +412,7 @@ enum SearchProblem {
     SourceReadFailed,
     SourceIdentityConflict,
     SourceScopeMismatch,
+    SourceProjectionMismatch,
     UnsupportedOriginalPayload,
     InvalidSearchDiagnostic,
     #[serde(other)]
@@ -380,14 +491,49 @@ struct Provenance {
     request_id: String,
     iocs: Vec<String>,
 }
+impl CaseView {
+    fn matches_source_request(&self, requested: Option<&str>) -> bool {
+        // Older workers serve the case view. The public hint never grants access.
+        let Some(applied) = self.source_request_id.as_deref() else {
+            return true;
+        };
+        requested == Some(applied)
+            && matches!(self.requests.as_slice(), [r] if r.request_id == applied)
+            && self.next_history_cursor.is_none()
+            && self.linked_requests.is_empty()
+            && self.rows.iter().all(|row| {
+                matches!(row.provenance.as_slice(), [owner] if owner.request_id == applied)
+                    && row.next_provenance_cursor.is_none()
+            })
+    }
+}
+fn project_payload(payload: &mut BTreeMap<String, Value>, profile: &Profile) -> Result<(), Reply> {
+    payload.retain(|name, _| profile.permits_column(name));
+    for field in profile
+        .payload_fields
+        .iter()
+        .filter(|name| super::host_column(name))
+    {
+        match payload.get(field) {
+            Some(Value::Null) => (),
+            Some(Value::String(value)) if valid_event_text(value) => (),
+            _ => return Err(unavailable(false)),
+        }
+    }
+    Ok(())
+}
 pub(super) async fn project(
     bytes: &[u8],
+    source_request: Option<&str>,
     profile: &Profile,
     source: &crate::QuerySource,
     catalogue: &lookout_executor::Catalogue,
     lease: std::sync::Arc<lookout_access::EnrolledLease>,
 ) -> Result<(Vec<u8>, Option<std::time::SystemTime>), Reply> {
     let mut view: CaseView = serde_json::from_slice(bytes).map_err(|_| unavailable(false))?;
+    if !view.matches_source_request(source_request) {
+        return Err(unavailable(false));
+    }
     if !catalogue.matches_hunt_target(
         &view.native_target.server_uuid,
         &view.native_target.table_uuid,
@@ -470,7 +616,7 @@ pub(super) async fn project(
             return Err(unavailable(false));
         }
         if let Some(payload) = &mut row.payload {
-            payload.retain(|name, _| profile.payload_fields.contains(name));
+            project_payload(payload, profile)?;
         }
     }
     let mut times = BTreeMap::<i64, i64>::new();
@@ -576,12 +722,254 @@ mod tests {
         );
         value["message"] = json!("private query or bearer");
         assert!(serde_json::from_value::<SourceDiagnostic>(value).is_err());
+        let mismatch: SearchProblem =
+            serde_json::from_value(json!("source_projection_mismatch")).unwrap();
+        assert_eq!(
+            serde_json::to_value(mismatch).unwrap(),
+            "source_projection_mismatch"
+        );
         let problem: SearchProblem = serde_json::from_str(r#""private query or bearer""#).unwrap();
         assert_eq!(serde_json::to_value(problem).unwrap(), "search_unverified");
+    }
+    #[test]
+    fn event_filters_require_projected_fields_and_preserve_ip_spelling() {
+        let body = json!({
+            "request_id":"00000000-0000-4000-8000-000000000001","hunt_reason":"find relay",
+            "start_us":0,"end_us":3,"lookups":[{"ioc":"item","definition":"pid",
+            "predicates":[{"scope":"component","name":"pid","op":"equal","value":1}]}]
+        });
+        let owner = json!({"field":"owner","value":"é".repeat(128)});
+        let ip = json!({"field":"src_ip","value":"2001:0DB8::1"});
+        let command = |filters: Value| {
+            let mut body = body.clone();
+            body["event_filters"] = filters;
+            Command::parse("/v1/hunts", body.to_string().as_bytes())
+        };
+        let id = json!({"field":"host.id","value":" Éndpoint-42 "});
+        let name = json!({"field":"host.name","value":"Relay.Example"});
+        assert_eq!(
+            command(json!([owner, owner]))
+                .and_then(|c| c.validate(&profile()))
+                .err()
+                .unwrap()
+                .status,
+            http::StatusCode::BAD_REQUEST
+        );
+        let legacy_filters = json!([owner, ip]);
+        let mut allowed = profile();
+        allowed
+            .payload_fields
+            .extend(["owner", "src_ip", "host_group"].map(str::to_owned));
+        assert!(
+            command(legacy_filters)
+                .and_then(|cmd| cmd.validate(&allowed))
+                .is_ok()
+        );
+        let filters = json!([owner, ip, id, name]);
+        let cmd = command(filters.clone()).ok().unwrap();
+        assert_eq!(
+            cmd.validate(&profile()).err().unwrap().status,
+            http::StatusCode::FORBIDDEN
+        );
+        allowed
+            .payload_fields
+            .extend(["host_id", "host_name"].map(str::to_owned));
+        assert_eq!(
+            cmd.validate(&allowed).err().unwrap().status,
+            http::StatusCode::FORBIDDEN
+        );
+        let host_profile = |fields: Value| {
+            serde_json::from_value::<Profile>(json!({
+            "tenant":"t","producer":"p","host_group":"dmz","event_metadata_projection":"ecs-host-v1",
+            "payload_fields":fields,"definitions":{"pid":{"component:pid":"id"}}
+        })).unwrap()
+        };
+        let allowed = host_profile(json!(["owner", "src_ip", "host_id", "host_name"]));
+        assert!(cmd.validate(&allowed).is_ok());
+        let id_only = host_profile(json!(["host_id"]));
+        assert!(
+            command(json!([id]))
+                .and_then(|c| c.validate(&id_only))
+                .is_ok()
+        );
+        assert_eq!(
+            command(json!([name]))
+                .and_then(|c| c.validate(&id_only))
+                .err()
+                .unwrap()
+                .status,
+            http::StatusCode::FORBIDDEN
+        );
+        let name_only = host_profile(json!(["host_name"]));
+        assert!(
+            command(json!([name]))
+                .and_then(|c| c.validate(&name_only))
+                .is_ok()
+        );
+        assert!(
+            command(json!([{"field":"host.name","value":"é".repeat(128)}]))
+                .and_then(|c| c.validate(&name_only))
+                .is_ok()
+        );
+        let binding = Binding {
+            actor: Actor {
+                issuer: "idp".into(),
+                subject: "alice".into(),
+            },
+            authority_id: "lease".into(),
+            case_id: "case".into(),
+            request_id: cmd.request_id().map(str::to_owned),
+            tenant: "t".into(),
+            producer: "p".into(),
+            host_group: "dmz".into(),
+            event_filters: cmd.event_filters().to_vec(),
+            event_filter_columns: allowed.event_filter_columns(),
+        };
+        let encoded: Value =
+            serde_json::from_slice(&cmd.encode(&binding, ("s", "t"), 10).ok().unwrap()).unwrap();
+        assert_eq!(encoded["event_filters"], filters);
+        assert_eq!(
+            encoded["event_filter_columns"],
+            json!(["host_id", "host_name", "owner", "src_ip"])
+        );
+        assert_eq!(id_only.event_filter_columns().unwrap(), ["host_id"]);
+        assert!(profile().event_filter_columns().is_none());
+        assert_eq!(
+            host_profile(json!(["message"])).event_filter_columns(),
+            Some(vec![])
+        );
+        let mut callback = serde_json::to_value(&binding).unwrap();
+        callback
+            .as_object_mut()
+            .unwrap()
+            .remove("event_filter_columns");
+        assert_ne!(
+            serde_json::from_value::<Binding>(callback).unwrap(),
+            binding
+        );
+        assert_eq!(cmd.worker_path(), "/v1/hunts/filtered");
+        let legacy = Command::parse("/v1/hunts", body.to_string().as_bytes())
+            .ok()
+            .unwrap();
+        assert_eq!(legacy.worker_path(), "/v1/hunts");
+        assert_eq!(
+            command(json!([])).ok().unwrap().worker_path(),
+            legacy.worker_path()
+        );
+        for bad in [
+            Value::Null,
+            json!({}),
+            json!([["owner", "blue"]]),
+            json!([owner, owner]),
+            json!([owner, ip, owner]),
+            json!([owner, ip, id, name, name]),
+            json!([id, owner, id]),
+            json!([{"field":"host_id","value":"id"}]),
+            json!([{"field":"Host.Name","value":"name"}]),
+            json!([{"field":"host.name","value":"a\u{85}"}]),
+            json!([{"field":"host.id","value":""}]),
+            json!([{"field":"host.id","value":"é".repeat(129)}]),
+            json!([{"field":"owner","value":"a","op":"equal"}]),
+            json!([{"field":"host_group","value":"dmz"}]),
+            json!([{"field":"owner","value":7}]),
+            json!([{"field":"owner","value":""}]),
+            json!([{"field":"owner","value":"é".repeat(129)}]),
+            json!([{"field":"owner","value":"a\u{85}"}]),
+            json!([{"field":"src_ip","value":"1.2.3.4/32"}]),
+            json!([{"field":"src_ip","value":"fe80::1%lo"}]),
+        ] {
+            assert!(command(bad).and_then(|cmd| cmd.validate(&allowed)).is_err());
+        }
+    }
+    #[test]
+    fn readback_requires_each_projected_host_value_and_omits_its_sibling() {
+        let mut profile = profile();
+        profile.event_metadata_projection = super::super::EventMetadataProjection::EcsHostV1;
+        profile.payload_fields = vec!["host_name".into()];
+        for name in [Value::Null, json!("Relay.Example")] {
+            let mut fields = BTreeMap::from([
+                ("host_name".into(), name.clone()),
+                ("host_id".into(), json!("private-id")),
+            ]);
+            assert!(project_payload(&mut fields, &profile).is_ok());
+            assert_eq!(fields, BTreeMap::from([("host_name".into(), name)]));
+        }
+        for original in [
+            json!({"host_group":"dmz"}),
+            json!({"host_name": 42}),
+            json!({"host_name": ""}),
+        ] {
+            let mut fields = serde_json::from_value(original).unwrap();
+            assert!(project_payload(&mut fields, &profile).is_err());
+        }
     }
     fn profile() -> Profile {
         serde_json::from_value(json!({"tenant":"t","producer":"p","host_group":"dmz","payload_fields":["message"],"definitions":{"pid":{"component:pid":"id"}}})).unwrap()
     }
+    #[test]
+    fn view_hint_is_canonical_and_separate_from_authority() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let mut cmd = Command::parse("/v1/hunts/view", b"{}").ok().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-lookout-hunt-request", id.parse().unwrap());
+        assert!(cmd.prefer_source_request(&headers).is_ok());
+        assert_eq!(cmd.source_request(), Some(id));
+        assert_eq!(cmd.request_id(), None);
+        let binding = Binding {
+            case_id: id.into(),
+            authority_id: "lease".into(),
+            actor: Actor {
+                issuer: "issuer".into(),
+                subject: "analyst".into(),
+            },
+            tenant: "t".into(),
+            producer: "p".into(),
+            host_group: "dmz".into(),
+            request_id: None,
+            event_filters: vec![],
+            event_filter_columns: None,
+        };
+        let value: Value =
+            serde_json::from_slice(&cmd.encode(&binding, ("s", "t"), 1).ok().unwrap()).unwrap();
+        assert_eq!(value["source_request_id"], id);
+        assert!(value.get("request_id").is_none());
+        headers.append("x-lookout-hunt-request", id.parse().unwrap());
+        assert!(cmd.prefer_source_request(&headers).is_err());
+        headers.insert("x-lookout-hunt-request", "invalid".parse().unwrap());
+        assert!(cmd.prefer_source_request(&headers).is_err());
+        assert!(Command::parse("/v1/hunts/view", br#"{"source_request_id":"forged"}"#).is_err());
+    }
+
+    #[test]
+    fn an_applied_request_hint_confines_history_and_provenance() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let other = "00000000-0000-4000-8000-000000000002";
+        let source = json!({"tenant":"t","producer":"p","occurrence_id":"log","event_time_us":4,
+            "status":"preparing","provenance":[{"request_id":id,"iocs":["item"]}]});
+        let mut body = json!({"native_target":{"server_uuid":"s","table_uuid":"t"},"valid_until_us":99,
+            "requests":[{"request_id":id,"hunt_id":id,"hunt_reason":"reason","actor":{"issuer":"i","subject":"a"},
+            "status":"ready","start_us":1,"end_us":5,"matched_count":1,"available_count":1}],
+            "rows":[source],"has_more":false});
+        let accepts = |v: &Value, hint| {
+            serde_json::from_value::<CaseView>(v.clone())
+                .unwrap()
+                .matches_source_request(hint)
+        };
+        assert!(accepts(&body, Some(id))); // Old worker, normal case projection.
+        body["source_request_id"] = json!(id);
+        assert!(accepts(&body, Some(id)));
+        assert!(!accepts(&body, None));
+        assert!(!accepts(&body, Some(other)));
+        body["rows"][0]["provenance"][0]["request_id"] = json!(other);
+        assert!(!accepts(&body, Some(id)));
+        body["rows"] = json!([]);
+        body["next_history_cursor"] = json!("extra history");
+        assert!(!accepts(&body, Some(id)));
+        body["next_history_cursor"] = Value::Null;
+        body["requests"][0]["request_id"] = json!(other);
+        assert!(!accepts(&body, Some(id)));
+    }
+
     #[test]
     fn admission_preserves_exact_numeric_operand_and_refuses_scope_forgery() {
         let id = "00000000-0000-4000-8000-000000000001";
@@ -598,6 +986,8 @@ mod tests {
             authority_id: "xxx".into(),
             case_id: id.into(),
             request_id: Some(id.into()),
+            event_filters: vec![],
+            event_filter_columns: None,
             tenant: "t".into(),
             producer: "p".into(),
             host_group: "dmz".into(),

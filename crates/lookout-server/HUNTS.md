@@ -7,21 +7,18 @@ optional `hunts_file` deployment reference alongside `source_file`.
 
 The private JSON file binds an investigation team to one source. This example uses the DMZ source.
 
-```json
-{
-  "worker_socket": "/srv/lookout/huntr/worker.sock",
-  "authority_socket": "/srv/lookout/huntr/authority.sock",
-  "teams": {
-    "00000000-0000-4000-8000-000000000003": {
-      "tenant": "tenant",
-      "producer": "producer",
-      "host_group": "dmz",
-      "payload_fields": ["host_group", "src_ip", "owner", "message"],
-      "definitions": {"name": {"component:name": "message"}}
-    }
-  }
-}
-```
+Use the [team profile template](../../config/hunts.example.json) for a new
+enrollment. It enables ECS host ID and host name for the example team. Set
+the team ID, socket paths and authorized payload fields for your deployment.
+
+For ECS host filters, configure `ecs-host-v1` on the team and the worker, enroll
+`host_id` and `host_name` as native `Nullable(String)` columns with nullable,
+deterministically collated PostgreSQL `text` columns, and classify them in the
+managed field policy. Include each host field the team may read in
+`payload_fields`. A team may expose either field independently. Every create,
+view and release requires current access to every configured field before the
+server discloses counts, rows or provenance. A legacy deployment can omit
+`event_metadata_projection` and keep its existing column inventory.
 
 The example's DNS indicator is extracted from the original message. Bind
 every searchable component and context member to its actual classified source
@@ -57,6 +54,48 @@ accepts opaque row, history and provenance cursors. The browser can continue old
 history or one row's provenance independently of the log page. A changed case
 revision invalidates the cursor and the first page is fetched again.
 
+In **Indicator hunts**, enter any combination of **Original event owner**,
+**Original source IP**, **Original host ID** and **Original host name**.
+This request searches one hour for the DNS indicator on a specific endpoint.
+
+```json
+{
+  "request_id": "0947ec42-3f29-4f05-91da-48f0229cab51",
+  "hunt_reason": "Trace relay.example on Blue Team events",
+  "start_us": 1793491200000000,
+  "end_us": 1793494800000000,
+  "lookups": [{
+    "ioc": "relay.example",
+    "definition": "name",
+    "predicates": [{"scope": "component", "name": "name", "op": "equal", "value": "relay.example"}]
+  }],
+  "event_filters": [
+    {"field": "owner", "value": "Blue Team"},
+    {"field": "src_ip", "value": "2001:db8::7"},
+    {"field": "host.id", "value": "endpoint-42"},
+    {"field": "host.name", "value": "Relay.Example"}
+  ]
+}
+```
+
+Each field can appear once. All supplied filters must match the same original.
+Owner, host ID and host name comparisons are exact
+and case-sensitive, including spaces. The value must contain 1–256 UTF-8
+bytes and cannot contain control characters. Source IP accepts a single IPv4
+or IPv6 address. Equivalent IPv6 spellings match. A mapped IPv6 address
+retains its IPv6 identity. A missing or nonmatching field excludes the
+original. `host.id` and `host.name` use the original ECS values in `host_id`
+and `host_name`. The selected fields must belong to the team's authorized
+`payload_fields`. Leaving all inputs empty preserves the ordinary hunt.
+Use the same filters, values and order when renewing or attaching a request.
+
+Filtered creates use the private worker route `/v1/hunts/filtered` with the
+ordinary create grant. An older worker refuses this route. Deploy the worker
+and search executable with event-filter support before enabling filtered
+creates in Lookout. With `ecs-host-v1`, Lookout binds the sorted physical
+filter-column list to each private create, view and release. The worker and
+its authority callback must agree with this field set.
+
 Before continuing a protected effect the worker calls
 `POST /v1/authority/check` on the authority socket with the original
 `authority_id`, actor, case, tenant, producer, host group and request ID
@@ -89,6 +128,22 @@ deadline while queued. The server releases the fence while Huntr performs the
 lookup. This qualification covers one configured native destination.
 With `LOOKOUT_TRANSPORT_TIMINGS` enabled, hunt operation outcomes include allowed,
 denied, rejected or unavailable after HTTP delivery, without logging case contents.
+
+### Read one request’s originals
+
+On `POST /api/cases/{case}/hunts/view`, a client can send one
+`X-Lookout-Hunt-Request` header containing the canonical lowercase request UUID.
+The JSON body accepts the usual source `cursor` and `page_size`.
+Huntr seeks the selected request in the authorized case, returns its history
+record, and includes only that request’s attribution on each source. Use the
+same header with every source cursor. Other request history and per-source
+attribution continuations belong to the full case view.
+
+A scoped response echoes the UUID in `source_request_id`. An older Lookout or
+Huntr may serve the full case view and omit the marker. Clients supporting both
+forms must check the selected request and each original’s attribution. Case
+membership, native row and field checks, delivery authorization and the
+earliest active case disclosure deadline apply to both forms.
 
 ## Reproduce the joined native case test
 
@@ -129,6 +184,14 @@ The driver's final physical readback writes `hunt-purge-receipt.json` after
 the released cold row is removed and all three native originals are checked.
 The fixture stops its own PostgreSQL, Antalya and worker processes. Keep failure
 journals until their outcomes have been reconciled.
+
+The default joined run enrolls the two nullable host columns. Use
+`--scenario shared` to exercise the earlier seven-column enrollment.
+Among four originals containing the same DNS indicator, the combined host
+ID, name, owner and source IP match one hot original and one lake original.
+The signed case checks their returned payloads, a case-only mismatch and
+refusal for an analyst who can read every configured field except host name.
+An ID-only hunt returns three originals, including one whose host name is null.
 
 Pass `--scenario retention` to the joined driver for distinct signed hunts.
 It admits 16 original logs into an independent Iceberg snapshot. Alice searches

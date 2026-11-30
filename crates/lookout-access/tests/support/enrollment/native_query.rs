@@ -14,11 +14,19 @@ use serde_json::json;
 use std::sync::Arc;
 
 pub fn fields() -> FieldDefinition {
-    let rule = if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
+    let host = std::env::var("LOOKOUT_HUNT_HOST").as_deref() == Ok("1");
+    let rule = if host {
+        r#"permit(principal,action,resource) when {principal.subject == "alice" || principal.subject == "charlie" || (principal.subject == "bob" && resource.name != "host_name")};"#
+    } else if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
         "permit(principal,action,resource) when {resource.classification == \"public\" || principal.subject == \"alice\" || principal.subject == \"charlie\"};"
     } else {
         "permit(principal,action,resource) when {resource.classification == \"public\"};"
     };
+    let mut columns = json!({"id":"public","owner":"public","src_ip":"public","message":"sensitive","host_group":"public","tier":"public","ts":"public"});
+    if host {
+        columns["host_id"] = json!("sensitive");
+        columns["host_name"] = json!("sensitive");
+    }
     serde_json::from_value(json!({
         "source":rule,
         "schema":{
@@ -26,7 +34,7 @@ pub fn fields() -> FieldDefinition {
             "SOC":{"entityTypes":{"Field":{"shape":{"type":"Record","attributes":{"name":{"type":"String"},"classification":{"type":"String"}}}}},
                 "actions":{"ReadField":{"appliesTo":{"principalTypes":["User"],"resourceTypes":["Field"],"context":{"type":"Record","attributes":{}}}}}}
         },
-        "columns":{"id":"public","owner":"public","src_ip":"public","message":"sensitive","host_group":"public","tier":"public","ts":"public"}
+        "columns":columns
     })).unwrap()
 }
 

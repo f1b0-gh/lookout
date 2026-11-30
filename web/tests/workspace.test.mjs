@@ -607,7 +607,8 @@ test('a case hunt keeps the inspected log open as the remaining match arrives', 
     assert.equal(req.headers()['x-csrf-token'],'csrf-alice');
     if(path.endsWith('/view')){if(!submitted)return reply(empty);reads++;}
     else if(path.endsWith('/release')){assert.equal(req.postDataJSON().request_id,submitted.request_id);released=true;}
-    else {submits++;submitted=req.postDataJSON();assert.equal(submitted.lookups[0].predicates[0].value,'x.org');}
+    else {submits++;submitted=req.postDataJSON();assert.equal(submitted.lookups[0].predicates[0].value,'x.org');
+      assert.deepEqual(submitted.event_filters,[{field:'owner',value:'Blue Team'},{field:'src_ip',value:'2001:0DB8::7'},{field:'host.id',value:'endpoint-42'},{field:'host.name',value:'Relay.Example'}]);}
     const state={...empty,requests:[{...submitted,hunt_id:'hunt',actor,status:released?'released':reads?'ready':'publishing',matched_count:2,available_count:released?0:reads?2:1,expires_us:null,gaps:[]}]};
     const event=id=>({tenant:'t',producer:'p',occurrence_id:id,event_time_us:1700000000000000,status:'available',payload:{message:id+' content'},provenance:[{request_id:submitted.request_id,iocs:['domain']}]});
     if(!released)state.rows=reads?[event('a'),event('b')]:[event('b')];
@@ -619,6 +620,10 @@ test('a case hunt keeps the inspected log open as the remaining match arrives', 
     await page.getByLabel('Hunt start (UTC)').fill('2026-11-01T00:00');
     await page.getByLabel('Hunt end (UTC)').fill('2026-11-03T00:00');
     await page.getByLabel('Hunt reason').fill('Investigate DNS observation');
+    await page.getByLabel('Original event owner').fill('Blue Team');
+    await page.getByLabel('Original source IP').fill('2001:0DB8::7');
+    await page.getByLabel('Original host ID').fill('endpoint-42');
+    await page.getByLabel('Original host name').fill('Relay.Example');
     await page.getByLabel('Indicator label').fill('domain');
     await page.getByLabel('Indicator definition').fill('dns');
     await page.getByLabel('Member',{exact:true}).fill('domain');

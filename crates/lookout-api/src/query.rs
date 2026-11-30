@@ -36,6 +36,7 @@ impl QuerySource {
         &self,
         policy: &DataPolicy,
         mut lease: Lease,
+        hunt_fields: &[String],
     ) -> Result<
         (
             Arc<lookout_access::EnrolledLease>,
@@ -58,15 +59,19 @@ impl QuerySource {
             access_error(e)
         })?);
         trace("catalogue_child_bound", started, &lease, None);
-        let catalogue = self.executor.catalogue(lease.clone()).await.map_err(|e| {
-            trace(
-                "catalogue_inventory_refused",
-                started,
-                &lease,
-                Some(e.as_ref()),
-            );
-            failed(e, false)
-        })?;
+        let catalogue = self
+            .executor
+            .catalogue_for_hunt_fields(lease.clone(), hunt_fields)
+            .await
+            .map_err(|e| {
+                trace(
+                    "catalogue_inventory_refused",
+                    started,
+                    &lease,
+                    Some(e.as_ref()),
+                );
+                failed(e, false)
+            })?;
         Ok((lease, catalogue))
     }
     pub(crate) async fn hunt_rows(

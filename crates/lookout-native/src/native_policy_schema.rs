@@ -22,8 +22,14 @@ impl QualifiedSchema {
     }
 }
 
-fn accepts_type(required: bool, native_type: &str) -> bool {
-    native_type == "String" || (!required && native_type == "Nullable(String)")
+fn accepted_types(required: bool, nullable_only: bool) -> &'static [&'static str] {
+    if nullable_only {
+        &["Nullable(String)"]
+    } else if required {
+        &["String"]
+    } else {
+        &["String", "Nullable(String)"]
+    }
 }
 
 // Both ClickHouse string values and pg_clickhouse v0.11.1's option parser use
@@ -43,7 +49,7 @@ pub async fn qualify(
         .iter()
         .map(|row| (row.field().column().to_string(), false))
         .collect();
-    qualify_contract(tx, principal, &columns, foreign, true)
+    qualify_contract(tx, principal, &columns, foreign, true, &[])
         .await
         .map(|schema| schema.evidence)
 }
@@ -65,15 +71,16 @@ pub async fn qualify_compiled_profile(
     columns: &BTreeMap<String, bool>,
     foreign: bool,
 ) -> Result<QualifiedSchema, Error> {
-    qualify_contract(tx, principal, columns, foreign, false).await
+    qualify_contract(tx, principal, columns, foreign, false, &[]).await
 }
 
-async fn qualify_contract(
+pub(crate) async fn qualify_contract(
     tx: &Transaction<'_>,
     principal: &str,
     columns: &BTreeMap<String, bool>,
     foreign: bool,
     legacy: bool,
+    nullable_only: &[&str],
 ) -> Result<QualifiedSchema, Error> {
     if columns.len() > 32
         || columns.keys().any(|name| {
@@ -137,9 +144,10 @@ async fn qualify_contract(
         let name: String = row.get(0);
         let native_type: String = row.get(1);
         let native_version: String = row.get(5);
-        if !columns.contains_key(&name)
-            || !seen.insert(name.clone())
-            || !accepts_type(columns.get(&name).copied().unwrap_or(true), &native_type)
+        if !columns.get(&name).is_some_and(|required| {
+            accepted_types(*required, nullable_only.contains(&name.as_str()))
+                .contains(&native_type.as_str())
+        }) || !seen.insert(name.clone())
             || row.get::<_, String>(2) != principal
             || row.get::<_, i32>(3) != 1
             || row.get::<_, i32>(4) != 1
@@ -158,11 +166,11 @@ async fn qualify_contract(
             } else {
                 format!("`{name}`")
             };
-            let types = if *required {
-                "'String'"
-            } else {
-                "'String','Nullable(String)'"
-            };
+            let types = accepted_types(*required, nullable_only.contains(&name.as_str()))
+                .iter()
+                .map(|ty| quote(ty))
+                .collect::<Vec<_>>()
+                .join(",");
             format!("throwIf(toTypeName({ident}) NOT IN ({types}), 'SOC_NATIVE_POLICY_TYPE') = 0")
         })
         .collect::<Vec<_>>()
@@ -209,6 +217,7 @@ mod tests {
     use super::*;
     #[test]
     fn required_attributes_cannot_be_nullable_or_coerced() {
+        assert_eq!(accepted_types(false, true), ["Nullable(String)"]);
         for (required, ty, accepted) in [
             (true, "String", true),
             (false, "String", true),
@@ -217,7 +226,11 @@ mod tests {
             (false, "Int64", false),
             (false, "LowCardinality(String)", false),
         ] {
-            assert_eq!(accepts_type(required, ty), accepted, "{required}/{ty}");
+            assert_eq!(
+                accepted_types(required, false).contains(&ty),
+                accepted,
+                "{required}/{ty}"
+            );
         }
     }
 }
