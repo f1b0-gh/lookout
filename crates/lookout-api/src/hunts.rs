@@ -53,6 +53,8 @@ struct Profile {
     host_group: String,
     #[serde(default)]
     event_metadata_projection: EventMetadataProjection,
+    #[serde(default)]
+    destination_ip_filter: bool,
     payload_fields: Vec<String>,
     // Each searchable member maps to a native column. Both sides of the
     // private socket must be provisioned against the same source catalogue.
@@ -63,14 +65,33 @@ impl Profile {
         (!host_column(name) || self.event_metadata_projection == EventMetadataProjection::EcsHostV1)
             && self.payload_fields.iter().any(|field| field == name)
     }
+    fn permits_filter_column(&self, name: &str) -> bool {
+        (name != "dst_ip" || self.destination_ip_filter) && self.permits_column(name)
+    }
+    fn valid_payload_fields(&self) -> bool {
+        !self.payload_fields.is_empty()
+            && self.payload_fields.iter().all(|field| {
+                !host_column(field)
+                    || self.event_metadata_projection == EventMetadataProjection::EcsHostV1
+            })
+            && (!self.destination_ip_filter || self.permits_column("dst_ip"))
+    }
+    fn native_projection(&self) -> lookout_executor::HuntProjection<'_> {
+        lookout_executor::HuntProjection {
+            fields: &self.payload_fields,
+            destination_ip_filter: self.destination_ip_filter,
+        }
+    }
     fn event_filter_columns(&self) -> Option<Vec<String>> {
-        (self.event_metadata_projection == EventMetadataProjection::EcsHostV1).then(|| {
-            ["host_id", "host_name", "owner", "src_ip"]
-                .into_iter()
-                .filter(|name| self.permits_column(name))
-                .map(str::to_owned)
-                .collect()
-        })
+        (self.event_metadata_projection == EventMetadataProjection::EcsHostV1
+            || self.destination_ip_filter)
+            .then(|| {
+                ["dst_ip", "host_id", "host_name", "owner", "src_ip"]
+                    .into_iter()
+                    .filter(|name| self.permits_filter_column(name))
+                    .map(str::to_owned)
+                    .collect()
+            })
     }
     fn fields(&self) -> Vec<String> {
         self.payload_fields
@@ -145,9 +166,7 @@ impl Hunts {
                     || !named(&p.tenant)
                     || !named(&p.producer)
                     || !matches!(p.host_group.as_str(), "dmz" | "data")
-                    || p.payload_fields.is_empty()
-                    || (p.event_metadata_projection == EventMetadataProjection::Legacy
-                        && p.payload_fields.iter().any(|field| host_column(field)))
+                    || !p.valid_payload_fields()
                     || p.definitions.is_empty()
                     || p.definitions.iter().any(|(k, m)| {
                         !named(k) || m.is_empty() || m.keys().any(|name| !named(name))
@@ -306,7 +325,7 @@ impl Service {
         // across worker callbacks and public replies, releasing it during worker I/O.
         let gate = hunts.native_output.clone().lock_owned().await;
         let (lease, catalogue) = source
-            .catalogue_lease(policy, lease, &profile.payload_fields)
+            .catalogue_lease(policy, lease, profile.native_projection())
             .await?;
         let delivery = Arc::new(NativeDelivery(lease));
         if let Some(w) = watch {

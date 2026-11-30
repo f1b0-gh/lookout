@@ -39,6 +39,37 @@ use tokio_postgres::{
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
+#[derive(Clone, Copy, Default)]
+pub struct HuntProjection<'a> {
+    pub fields: &'a [String],
+    pub destination_ip_filter: bool,
+}
+
+impl HuntProjection<'_> {
+    fn native_select_list(self) -> Result<String> {
+        let mut columns = std::collections::BTreeSet::from(["id", "ts", "host_group", "tier"]);
+        for field in self.fields {
+            match field.as_str() {
+                "dst_ip" if self.destination_ip_filter => (),
+                "id" | "ts" | "host_group" | "tier" | "owner" | "src_ip" | "message"
+                | "host_id" | "host_name" => (),
+                _ => return Err("Unsupported native hunt column".into()),
+            }
+            columns.insert(field);
+        }
+        Ok(columns.into_iter().collect::<Vec<_>>().join(", "))
+    }
+
+    fn nullable_fields(self) -> impl Iterator<Item = &'static str> {
+        ["dst_ip", "host_id", "host_name"]
+            .into_iter()
+            .filter(move |name| {
+                (*name != "dst_ip" || self.destination_ip_filter)
+                    && self.fields.iter().any(|field| field == name)
+            })
+    }
+}
+
 pub struct Executor {
     config: tokio_postgres::Config,
     address: SocketAddr,
@@ -266,7 +297,8 @@ impl Executor {
         {
             return Err("Query bytes differ from the original admitted request".into());
         }
-        self.run_input(lease, Input::parse(body)?, trace, &[]).await
+        self.run_input(lease, Input::parse(body)?, trace, HuntProjection::default())
+            .await
     }
 
     /// Read a bounded set of publisher-confirmed hot IDs through the same
@@ -280,6 +312,22 @@ impl Executor {
         from: i64,
         to: i64,
     ) -> Result<Vec<Value>> {
+        let projection = HuntProjection {
+            fields,
+            ..Default::default()
+        };
+        self.hunt_rows_with_projection(lease, ids, projection, from, to)
+            .await
+    }
+
+    pub async fn hunt_rows_with_projection(
+        &self,
+        lease: Arc<EnrolledLease>,
+        ids: &[i64],
+        projection: HuntProjection<'_>,
+        from: i64,
+        to: i64,
+    ) -> Result<Vec<Value>> {
         let request = lease.request_evidence();
         if request["method"] != "POST"
             || !matches!(
@@ -290,36 +338,19 @@ impl Executor {
         {
             return Err("Original bounded hunt operation required".into());
         }
-        let mut columns = std::collections::BTreeSet::from(["id", "ts", "host_group", "tier"]);
-        for f in fields {
-            if !matches!(
-                f.as_str(),
-                "id" | "ts"
-                    | "host_group"
-                    | "tier"
-                    | "owner"
-                    | "src_ip"
-                    | "message"
-                    | "host_id"
-                    | "host_name"
-            ) {
-                return Err("Unsupported native hunt column".into());
-            }
-            columns.insert(f);
-        }
+        let column_list = projection.native_select_list()?;
         let filter = ids
             .iter()
             .map(|id| format!("id = {id}"))
             .collect::<Vec<_>>()
             .join(" OR ");
-        let projection = columns.into_iter().collect::<Vec<_>>().join(", ");
         let input = Input {
             operation_id: None,
             proposal_id: None,
             search_id: None,
             search_revision: None,
             sql: format!(
-                "SELECT {projection} FROM logs WHERE ({filter}) ORDER BY id LIMIT {}",
+                "SELECT {column_list} FROM logs WHERE ({filter}) ORDER BY id LIMIT {}",
                 ids.len() + 1
             ),
             from: DateTime::from_timestamp_micros(from).ok_or("Invalid hunt start")?,
@@ -332,7 +363,7 @@ impl Executor {
         let mut trace = diagnostics::Trace::new();
         let result = tokio::time::timeout_at(
             attempt.lease.work_deadline(),
-            self.run_input(attempt.lease.clone(), input, &mut trace, fields),
+            self.run_input(attempt.lease.clone(), input, &mut trace, projection),
         )
         .await??;
         attempt.complete = true;
@@ -343,7 +374,7 @@ impl Executor {
         lease: Arc<EnrolledLease>,
         input: Input,
         trace: &mut diagnostics::Trace,
-        hunt_fields: &[String],
+        hunt_projection: HuntProjection<'_>,
     ) -> Result<Completed> {
         let policy = self.policy_for(lease.data_selection()?)?;
         trace.phase("initial-authority");
@@ -375,7 +406,7 @@ impl Executor {
                     &authority,
                     &policy,
                     lease.work_deadline(),
-                    hunt_fields,
+                    hunt_projection,
                 )
                 .await?;
             trace.phase("prepared-authority");
@@ -547,7 +578,7 @@ impl Executor {
         authority: &lo_control::journal::AuthorityEvidence,
         policy: &ManagedQueryPolicy,
         deadline: Instant,
-        hunt_fields: &[String],
+        hunt_projection: HuntProjection<'_>,
     ) -> Result<Prepared<'a>> {
         let tx = client.transaction().await?;
         let role = self.role.replace('"', "\"\"");
@@ -625,10 +656,9 @@ impl Executor {
                 (field.column.clone(), required)
             })
             .collect();
-        let mut nullable_hosts = Vec::new();
-        for name in ["host_id", "host_name"] {
-            if hunt_fields.iter().any(|field| field == name)
-                && columns.allowed.iter().any(|field| field == name)
+        let mut nullable_hunt_fields = Vec::new();
+        for name in hunt_projection.nullable_fields() {
+            if columns.allowed.iter().any(|field| field == name)
                 && !requirements
                     .forbidden_columns
                     .iter()
@@ -639,10 +669,12 @@ impl Executor {
                     .any(|field| field.get::<_, String>(0) == name && field.get::<_, bool>(4))
                     || contract.get(name) == Some(&true)
                 {
-                    return Err("Host metadata requires a nullable foreign text column".into());
+                    return Err(
+                        "Optional hunt metadata requires a nullable foreign text column".into(),
+                    );
                 }
                 contract.insert(name.to_owned(), false);
-                nullable_hosts.push(name);
+                nullable_hunt_fields.push(name);
             }
         }
         for column in contract.keys() {
@@ -661,7 +693,7 @@ impl Executor {
             .map(|(column, _)| column.clone())
             .collect();
         let schema = target
-            .qualify_schema_with_nullable(&tx, &pg, &contract, &nullable_hosts)
+            .qualify_schema_with_nullable(&tx, &pg, &contract, &nullable_hunt_fields)
             .await?;
         let scopes = catalogue::current_scopes(&tx).await?;
         Ok(Prepared {
@@ -702,5 +734,33 @@ mod recovery_input_tests {
         body.as_object_mut().unwrap().remove("proposal_id");
         body["origin"] = json!({"kind":"generation"});
         assert!(Executor::validate_request(body.to_string().as_bytes()).is_err());
+    }
+}
+
+#[cfg(test)]
+mod hunt_projection_tests {
+    use super::HuntProjection;
+
+    #[test]
+    fn only_enrolled_destination_filters_require_a_nullable_destination() {
+        let fields = ["host_name", "dst_ip", "src_ip"].map(str::to_owned);
+        let mut projection = HuntProjection {
+            fields: &fields,
+            ..Default::default()
+        };
+        assert_eq!(
+            projection.nullable_fields().collect::<Vec<_>>(),
+            ["host_name"]
+        );
+        assert!(projection.native_select_list().is_err());
+        projection.destination_ip_filter = true;
+        assert_eq!(
+            projection.nullable_fields().collect::<Vec<_>>(),
+            ["dst_ip", "host_name"]
+        );
+        assert_eq!(
+            projection.native_select_list().unwrap(),
+            "dst_ip, host_group, host_name, id, src_ip, tier, ts"
+        );
     }
 }

@@ -334,7 +334,9 @@ impl Service {
             .data_policy
             .as_ref()
             .ok_or_else(|| unavailable(false))?;
-        let (lease, catalogue) = source.catalogue_lease(policy, lease, &[]).await?;
+        let (lease, catalogue) = source
+            .catalogue_lease(policy, lease, Default::default())
+            .await?;
         let delivery = NativeDelivery(lease.clone());
         if let Some(watch) = events {
             lease.watch_events(watch).map_err(access_error)?;

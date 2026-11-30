@@ -1,7 +1,7 @@
 use super::{Actor, Binding, Profile, Reply, error, named, unavailable};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, value::RawValue};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -32,6 +32,12 @@ enum EventTerm {
     SrcIp {
         value: String,
     },
+    DstIp {
+        value: String,
+    },
+    EitherIp {
+        value: String,
+    },
     #[serde(rename = "host.id")]
     HostId {
         value: String,
@@ -47,12 +53,14 @@ fn valid_event_text(value: &str) -> bool {
 }
 
 impl EventFilter {
-    fn column(&self) -> &'static str {
+    fn required_columns(&self) -> &'static [&'static str] {
         match self.term {
-            EventTerm::Owner { .. } => "owner",
-            EventTerm::SrcIp { .. } => "src_ip",
-            EventTerm::HostId { .. } => "host_id",
-            EventTerm::HostName { .. } => "host_name",
+            EventTerm::Owner { .. } => &["owner"],
+            EventTerm::SrcIp { .. } => &["src_ip"],
+            EventTerm::DstIp { .. } => &["dst_ip"],
+            EventTerm::EitherIp { .. } => &["src_ip", "dst_ip"],
+            EventTerm::HostId { .. } => &["host_id"],
+            EventTerm::HostName { .. } => &["host_name"],
         }
     }
 
@@ -61,14 +69,20 @@ impl EventFilter {
             EventTerm::Owner { value }
             | EventTerm::HostId { value }
             | EventTerm::HostName { value } => valid_event_text(value),
-            EventTerm::SrcIp { value } => {
+            EventTerm::SrcIp { value }
+            | EventTerm::DstIp { value }
+            | EventTerm::EitherIp { value } => {
                 value.len() <= 45 && value.parse::<std::net::IpAddr>().is_ok()
             }
         };
         if !valid {
             return Err(invalid());
         }
-        if !profile.permits_column(self.column()) {
+        if !self
+            .required_columns()
+            .iter()
+            .all(|column| profile.permits_filter_column(column))
+        {
             return Err(error(403, "denied"));
         }
         Ok(())
@@ -216,15 +230,15 @@ impl Command {
         }
         match self {
             Self::Create(x) => {
-                let mut filter_columns = BTreeSet::new();
+                let mut filter_fields = HashSet::new();
                 if x.hunt_id.as_ref().is_some_and(|id| !crate::uuid(id))
                     || x.start_us >= x.end_us
                     || x.hunt_reason.trim().is_empty()
                     || x.hunt_reason.len() > 4096
-                    || x.event_filters.len() > 4
+                    || x.event_filters.len() > 6
                     || x.event_filters
                         .iter()
-                        .any(|f| !filter_columns.insert(f.column()))
+                        .any(|f| !filter_fields.insert(std::mem::discriminant(&f.term)))
                     || !(1..=256).contains(&x.lookups.len())
                 {
                     return Err(invalid());
@@ -509,6 +523,13 @@ impl CaseView {
 }
 fn project_payload(payload: &mut BTreeMap<String, Value>, profile: &Profile) -> Result<(), Reply> {
     payload.retain(|name, _| profile.permits_column(name));
+    if profile.destination_ip_filter
+        && payload
+            .get("dst_ip")
+            .is_some_and(|value| !(value.is_null() || value.is_string()))
+    {
+        return Err(unavailable(false));
+    }
     for field in profile
         .payload_fields
         .iter()
@@ -522,6 +543,39 @@ fn project_payload(payload: &mut BTreeMap<String, Value>, profile: &Profile) -> 
     }
     Ok(())
 }
+
+fn native_payload(
+    payload: &BTreeMap<String, Value>,
+    native: &Value,
+    profile: &Profile,
+    id: i64,
+) -> Result<Value, Reply> {
+    let mut fields = serde_json::Map::new();
+    for field in &profile.payload_fields {
+        let value = native.get(field).ok_or_else(|| unavailable(false))?;
+        match payload.get(field) {
+            Some(original) if original != value => return Err(unavailable(false)),
+            None if profile.destination_ip_filter && field == "dst_ip" => {
+                // Missing originals are stored as SQL NULL. Preserve their absence in the public row.
+                if !value.is_null() {
+                    return Err(unavailable(false));
+                }
+                continue;
+            }
+            _ => (),
+        }
+        fields.insert(
+            field.clone(),
+            if field == "id" {
+                id.to_string().into()
+            } else {
+                value.clone()
+            },
+        );
+    }
+    Ok(Value::Object(fields))
+}
+
 pub(super) async fn project(
     bytes: &[u8],
     source_request: Option<&str>,
@@ -649,7 +703,7 @@ pub(super) async fn project(
             .checked_add(1)
             .ok_or_else(|| unavailable(false))?;
         for native in source
-            .hunt_rows(lease.clone(), &ids, &profile.payload_fields, lo, end)
+            .hunt_rows(lease.clone(), &ids, profile.native_projection(), lo, end)
             .await?
         {
             let id = native["id"].as_i64().ok_or_else(|| unavailable(false))?;
@@ -676,25 +730,7 @@ pub(super) async fn project(
         if let Some(id) = row.hot_id {
             let native = actual.remove(&id).ok_or_else(|| unavailable(false))?;
             let payload = row.payload.as_ref().ok_or_else(|| unavailable(false))?;
-            if payload
-                .iter()
-                .any(|(key, value)| native.get(key) != Some(value))
-            {
-                return Err(unavailable(false));
-            }
-            let mut fields = serde_json::Map::new();
-            for field in &profile.payload_fields {
-                let value = native.get(field).ok_or_else(|| unavailable(false))?;
-                fields.insert(
-                    field.clone(),
-                    if field == "id" {
-                        id.to_string().into()
-                    } else {
-                        value.clone()
-                    },
-                );
-            }
-            json["payload"] = Value::Object(fields);
+            json["payload"] = native_payload(payload, &native, profile, id)?;
             json["hot_id"] = id.to_string().into();
         }
     }
@@ -731,24 +767,126 @@ mod tests {
         let problem: SearchProblem = serde_json::from_str(r#""private query or bearer""#).unwrap();
         assert_eq!(serde_json::to_value(problem).unwrap(), "search_unverified");
     }
-    #[test]
-    fn event_filters_require_projected_fields_and_preserve_ip_spelling() {
-        let body = json!({
+    fn hunt_body() -> Value {
+        json!({
             "request_id":"00000000-0000-4000-8000-000000000001","hunt_reason":"find relay",
             "start_us":0,"end_us":3,"lookups":[{"ioc":"item","definition":"pid",
             "predicates":[{"scope":"component","name":"pid","op":"equal","value":1}]}]
-        });
+        })
+    }
+
+    fn filtered_command(filters: Value) -> Result<Command, Reply> {
+        let mut body = hunt_body();
+        body["event_filters"] = filters;
+        Command::parse("/v1/hunts", body.to_string().as_bytes())
+    }
+
+    #[test]
+    fn legacy_destination_payload_keeps_its_original_grants_and_projection() {
+        let mut team = profile();
+        team.payload_fields = vec!["dst_ip".into(), "src_ip".into(), "owner".into()];
+        assert!(team.event_filter_columns().is_none());
+        for projection in [
+            super::super::EventMetadataProjection::Legacy,
+            super::super::EventMetadataProjection::EcsHostV1,
+        ] {
+            team.event_metadata_projection = projection;
+            for field in ["dst_ip", "either_ip"] {
+                let cmd = filtered_command(json!([{"field":field, "value":"::1"}]))
+                    .ok()
+                    .unwrap();
+                assert_eq!(
+                    cmd.validate(&team).err().unwrap().status,
+                    http::StatusCode::FORBIDDEN
+                );
+            }
+            assert!(!team.native_projection().destination_ip_filter);
+        }
+        assert_eq!(team.event_filter_columns().unwrap(), ["owner", "src_ip"]);
+        let mut payload = BTreeMap::new();
+        assert!(project_payload(&mut payload, &team).is_ok());
+        let native = json!({"dst_ip":"192.0.2.1","src_ip":"::1","owner":"blue"});
+        assert_eq!(
+            native_payload(&payload, &native, &team, 10).ok(),
+            Some(native)
+        );
+    }
+
+    #[test]
+    fn destination_filter_enrollment_requires_a_destination_payload_column() {
+        let mut team = profile();
+        team.destination_ip_filter = true;
+        assert!(!team.valid_payload_fields());
+        team.payload_fields.push("dst_ip".to_owned());
+        assert!(team.valid_payload_fields());
+        assert!(team.native_projection().destination_ip_filter);
+    }
+
+    #[test]
+    fn endpoint_filters_require_their_physical_columns() {
+        let mut allowed = profile();
+        allowed.destination_ip_filter = true;
+        let term = |field: &str| json!({"field":field, "value":"192.0.2.1"});
+        for (fields, field, permitted) in [
+            (vec!["src_ip"], "src_ip", true),
+            (vec!["src_ip"], "dst_ip", false),
+            (vec!["src_ip"], "either_ip", false),
+            (vec!["dst_ip"], "src_ip", false),
+            (vec!["dst_ip"], "dst_ip", true),
+            (vec!["dst_ip"], "either_ip", false),
+            (vec!["either_ip"], "either_ip", false),
+            (vec!["src_ip", "dst_ip"], "either_ip", true),
+        ] {
+            allowed.payload_fields = fields.into_iter().map(str::to_owned).collect();
+            let result = filtered_command(json!([term(field)])).and_then(|c| c.validate(&allowed));
+            assert_eq!(
+                result.err().map(|e| e.status),
+                (!permitted).then_some(http::StatusCode::FORBIDDEN),
+                "{field} with {:?}",
+                allowed.payload_fields
+            );
+        }
+        assert_eq!(
+            allowed.event_filter_columns().unwrap(),
+            ["dst_ip", "src_ip"]
+        );
+        allowed.destination_ip_filter = false;
+        assert!(allowed.event_filter_columns().is_none());
+    }
+
+    #[test]
+    fn malformed_or_repeated_endpoint_terms_are_rejected() {
+        let mut allowed = profile();
+        allowed.destination_ip_filter = true;
+        allowed.payload_fields = vec!["src_ip".into(), "dst_ip".into()];
+        for field in ["src_ip", "dst_ip", "either_ip"] {
+            for value in [
+                json!("1.2.3.4/32"),
+                json!("fe80::1%lo"),
+                json!(""),
+                json!(42),
+            ] {
+                let filters = json!([{"field":field, "value":value}]);
+                let result = filtered_command(filters).and_then(|c| c.validate(&allowed));
+                assert_eq!(result.err().unwrap().status, http::StatusCode::BAD_REQUEST);
+            }
+            let repeated =
+                json!([{"field":field,"value":"192.0.2.1"},{"field":field,"value":"::1"}]);
+            let result = filtered_command(repeated).and_then(|c| c.validate(&allowed));
+            assert_eq!(result.err().unwrap().status, http::StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[test]
+    fn event_filters_require_projected_fields_and_preserve_ip_spelling() {
         let owner = json!({"field":"owner","value":"é".repeat(128)});
         let ip = json!({"field":"src_ip","value":"2001:0DB8::1"});
-        let command = |filters: Value| {
-            let mut body = body.clone();
-            body["event_filters"] = filters;
-            Command::parse("/v1/hunts", body.to_string().as_bytes())
-        };
+        let dst = json!({"field":"dst_ip","value":"192.0.2.7"});
+        let either = json!({"field":"either_ip","value":"::ffff:192.0.2.7"});
         let id = json!({"field":"host.id","value":" Éndpoint-42 "});
         let name = json!({"field":"host.name","value":"Relay.Example"});
         assert_eq!(
-            command(json!([owner, owner]))
+            filtered_command(json!([owner, owner]))
                 .and_then(|c| c.validate(&profile()))
                 .err()
                 .unwrap()
@@ -761,12 +899,12 @@ mod tests {
             .payload_fields
             .extend(["owner", "src_ip", "host_group"].map(str::to_owned));
         assert!(
-            command(legacy_filters)
+            filtered_command(legacy_filters)
                 .and_then(|cmd| cmd.validate(&allowed))
                 .is_ok()
         );
-        let filters = json!([owner, ip, id, name]);
-        let cmd = command(filters.clone()).ok().unwrap();
+        let filters = json!([owner, ip, id, name, dst, either]);
+        let cmd = filtered_command(filters.clone()).ok().unwrap();
         assert_eq!(
             cmd.validate(&profile()).err().unwrap().status,
             http::StatusCode::FORBIDDEN
@@ -784,16 +922,18 @@ mod tests {
             "payload_fields":fields,"definitions":{"pid":{"component:pid":"id"}}
         })).unwrap()
         };
-        let allowed = host_profile(json!(["owner", "src_ip", "host_id", "host_name"]));
+        let mut allowed =
+            host_profile(json!(["owner", "src_ip", "host_id", "host_name", "dst_ip"]));
+        allowed.destination_ip_filter = true;
         assert!(cmd.validate(&allowed).is_ok());
         let id_only = host_profile(json!(["host_id"]));
         assert!(
-            command(json!([id]))
+            filtered_command(json!([id]))
                 .and_then(|c| c.validate(&id_only))
                 .is_ok()
         );
         assert_eq!(
-            command(json!([name]))
+            filtered_command(json!([name]))
                 .and_then(|c| c.validate(&id_only))
                 .err()
                 .unwrap()
@@ -802,12 +942,12 @@ mod tests {
         );
         let name_only = host_profile(json!(["host_name"]));
         assert!(
-            command(json!([name]))
+            filtered_command(json!([name]))
                 .and_then(|c| c.validate(&name_only))
                 .is_ok()
         );
         assert!(
-            command(json!([{"field":"host.name","value":"é".repeat(128)}]))
+            filtered_command(json!([{"field":"host.name","value":"é".repeat(128)}]))
                 .and_then(|c| c.validate(&name_only))
                 .is_ok()
         );
@@ -830,7 +970,7 @@ mod tests {
         assert_eq!(encoded["event_filters"], filters);
         assert_eq!(
             encoded["event_filter_columns"],
-            json!(["host_id", "host_name", "owner", "src_ip"])
+            json!(["dst_ip", "host_id", "host_name", "owner", "src_ip"])
         );
         assert_eq!(id_only.event_filter_columns().unwrap(), ["host_id"]);
         assert!(profile().event_filter_columns().is_none());
@@ -839,6 +979,15 @@ mod tests {
             Some(vec![])
         );
         let mut callback = serde_json::to_value(&binding).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Binding>(callback.clone()).unwrap(),
+            binding
+        );
+        callback["event_filter_columns"] = json!(["host_id", "host_name", "owner", "src_ip"]);
+        assert_ne!(
+            serde_json::from_value::<Binding>(callback.clone()).unwrap(),
+            binding
+        );
         callback
             .as_object_mut()
             .unwrap()
@@ -848,12 +997,12 @@ mod tests {
             binding
         );
         assert_eq!(cmd.worker_path(), "/v1/hunts/filtered");
-        let legacy = Command::parse("/v1/hunts", body.to_string().as_bytes())
+        let legacy = Command::parse("/v1/hunts", hunt_body().to_string().as_bytes())
             .ok()
             .unwrap();
         assert_eq!(legacy.worker_path(), "/v1/hunts");
         assert_eq!(
-            command(json!([])).ok().unwrap().worker_path(),
+            filtered_command(json!([])).ok().unwrap().worker_path(),
             legacy.worker_path()
         );
         for bad in [
@@ -878,9 +1027,54 @@ mod tests {
             json!([{"field":"src_ip","value":"1.2.3.4/32"}]),
             json!([{"field":"src_ip","value":"fe80::1%lo"}]),
         ] {
-            assert!(command(bad).and_then(|cmd| cmd.validate(&allowed)).is_err());
+            assert!(
+                filtered_command(bad)
+                    .and_then(|cmd| cmd.validate(&allowed))
+                    .is_err()
+            );
         }
     }
+    #[test]
+    fn destination_readback_preserves_absence_null_and_original_spelling() {
+        let mut allowed = profile();
+        allowed.destination_ip_filter = true;
+        allowed.payload_fields = vec!["dst_ip".into()];
+        for (original, physical) in [
+            (json!({}), Value::Null),
+            (json!({"dst_ip":null}), Value::Null),
+            (json!({"dst_ip":"2001:0DB8::7"}), json!("2001:0DB8::7")),
+            (
+                json!({"dst_ip":"invalid address"}),
+                json!("invalid address"),
+            ),
+        ] {
+            let mut fields = serde_json::from_value(original.clone()).unwrap();
+            assert!(project_payload(&mut fields, &allowed).is_ok());
+            let actual = native_payload(&fields, &json!({"dst_ip":physical}), &allowed, 123);
+            assert_eq!(actual.ok(), Some(original));
+        }
+    }
+
+    #[test]
+    fn destination_readback_rejects_missing_or_different_native_values() {
+        let mut allowed = profile();
+        allowed.destination_ip_filter = true;
+        allowed.payload_fields = vec!["dst_ip".into()];
+        for (original, native) in [
+            (json!({}), json!({})),
+            (json!({}), json!({"dst_ip":"192.0.2.1"})),
+            (json!({"dst_ip":null}), json!({"dst_ip":"192.0.2.1"})),
+            (json!({"dst_ip":"192.0.2.1"}), json!({"dst_ip":null})),
+            (json!({"dst_ip":"::1"}), json!({"dst_ip":"0:0:0:0:0:0:0:1"})),
+        ] {
+            let mut fields = serde_json::from_value(original).unwrap();
+            assert!(project_payload(&mut fields, &allowed).is_ok());
+            assert!(native_payload(&fields, &native, &allowed, 123).is_err());
+        }
+        let mut invalid = BTreeMap::from([("dst_ip".into(), json!(42))]);
+        assert!(project_payload(&mut invalid, &allowed).is_err());
+    }
+
     #[test]
     fn readback_requires_each_projected_host_value_and_omits_its_sibling() {
         let mut profile = profile();

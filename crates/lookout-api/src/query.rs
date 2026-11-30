@@ -36,7 +36,7 @@ impl QuerySource {
         &self,
         policy: &DataPolicy,
         mut lease: Lease,
-        hunt_fields: &[String],
+        projection: lookout_executor::HuntProjection<'_>,
     ) -> Result<
         (
             Arc<lookout_access::EnrolledLease>,
@@ -61,7 +61,7 @@ impl QuerySource {
         trace("catalogue_child_bound", started, &lease, None);
         let catalogue = self
             .executor
-            .catalogue_for_hunt_fields(lease.clone(), hunt_fields)
+            .catalogue_for_hunt_projection(lease.clone(), projection)
             .await
             .map_err(|e| {
                 trace(
@@ -78,12 +78,12 @@ impl QuerySource {
         &self,
         lease: Arc<lookout_access::EnrolledLease>,
         ids: &[i64],
-        fields: &[String],
+        projection: lookout_executor::HuntProjection<'_>,
         from: i64,
         to: i64,
     ) -> Result<Vec<serde_json::Value>, Reply> {
         self.executor
-            .hunt_rows(lease, ids, fields, from, to)
+            .hunt_rows_with_projection(lease, ids, projection, from, to)
             .await
             .map_err(|e| failed(e, false))
     }
