@@ -141,3 +141,55 @@ four most recently accepted advice publications. `advice_has_more` identifies
 a truncated history. The API retains the numeric class scores. The workspace displays them as
 uncalibrated percentages alongside the model revision and profile/result digests. Refresh an open investigation to see later
 publications. Only investigation actions change its recorded conclusion.
+
+### Source observations for Sysmon ProcessAccess
+
+Migration 9 lets an enrolled source publisher attach a verified Sysmon Event 10
+observation to an existing finding. Before publication, the publisher verifies
+the native file digest, record, occurrence time and finding receipt, and selects
+the source fields authorized for this tenant's alert readers. ECSpect Next
+catalogue V20261111 declares the source activity as `process/handle_open` in
+`detection.sysmon-process-access`. Detectr publishes the derived rule match as
+`detection/alert` in `detectr.matches`. The caller, target and granted rights on
+the card come from the verified Sysmon record.
+
+As the schema owner, run these commands to enroll a separate delivery login.
+Set the psql variables to the tenant and delivery login name.
+
+```sql
+BEGIN;
+GRANT USAGE ON SCHEMA lookout TO :"source_role";
+GRANT EXECUTE ON FUNCTION lookout.project_detectr_observation(text,text,text) TO :"source_role";
+INSERT INTO lookout.detectr_observation_publisher(tenant,publisher) VALUES (:'tenant', :'source_role');
+COMMIT;
+```
+
+Connect as the enrolled login and call
+`lookout.project_detectr_observation(tenant, publication_id, payload_text)`.
+The projector checks the login's `session_user` and the active tenant/team
+binding. The publisher needs only the grants above. Existing investigation
+readers use their current grant on `lookout.detectr_alert_overview`.
+
+Send up to 4,096 UTF-8 bytes of JSON with unique keys. Supply each of the
+following required strings.
+
+| Field | Value |
+| --- | --- |
+| `format` | `lookout.source-observation/1` |
+| `kind` | `windows.sysmon.10` |
+| `tenant`, `publication_id`, `receipt_sha256`, `source_event_id`, `observed_at` | Exact values from the finding, including the original timestamp precision |
+| `source_sha256` | Lowercase SHA-256 hex digest of the verified native source file |
+
+Omit unavailable optional fields. `caller_image` and `target_image` accept
+at most 512 UTF-8 bytes each. `granted_access` accepts a `0x` prefix and one
+to eight hex digits. `event_record_id` is the native XML `System/EventRecordID`
+as an unsigned 64-bit decimal string in canonical form (`"0"` or a nonzero
+first digit). An explicit source assessment may supply `analytic_confidence`
+as an object containing `value` and `scale` strings of up to 128 bytes each.
+
+On the first release PostgreSQL records `available_at` using its own clock.
+Byte-identical retries retain that timestamp. Changed bytes for the same finding
+fail with SQLSTATE 23505. The inbox and case overview expose the released fields
+under `detectr.observation` while the tenant/team binding is active. They omit
+this field when no observation is available. The finding retains its original
+event time, provenance and separately published advice.
