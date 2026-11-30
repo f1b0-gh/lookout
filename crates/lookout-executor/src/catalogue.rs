@@ -240,13 +240,25 @@ impl Executor {
         lease: Arc<EnrolledLease>,
         hunt_fields: &[String],
     ) -> Result<Catalogue> {
+        let projection = HuntProjection {
+            fields: hunt_fields,
+            ..Default::default()
+        };
+        self.catalogue_for_hunt_projection(lease, projection).await
+    }
+
+    pub async fn catalogue_for_hunt_projection(
+        &self,
+        lease: Arc<EnrolledLease>,
+        projection: HuntProjection<'_>,
+    ) -> Result<Catalogue> {
         let mut attempt = Attempt {
             lease,
             complete: false,
         };
         let result = tokio::time::timeout_at(
             attempt.lease.work_deadline(),
-            self.read_catalogue(attempt.lease.clone(), hunt_fields),
+            self.read_catalogue(attempt.lease.clone(), projection),
         )
         .await??;
         attempt.complete = true;
@@ -256,7 +268,7 @@ impl Executor {
     async fn read_catalogue(
         &self,
         lease: Arc<EnrolledLease>,
-        hunt_fields: &[String],
+        projection: HuntProjection<'_>,
     ) -> Result<Catalogue> {
         let request = lease.request_evidence();
         if !catalogue_request(request) {
@@ -287,7 +299,7 @@ impl Executor {
                     &authority,
                     &policy,
                     lease.work_deadline(),
-                    hunt_fields,
+                    projection,
                 )
                 .await?;
             let columns = project(

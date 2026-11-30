@@ -243,7 +243,7 @@ function AlertWorkspace(props:{app:Controller;state:()=>State;blocked:()=>boolea
       // execution, selection and evidence-saving workflow.
       const literal=String(id);
       if(!/^-?[0-9]{1,19}$/.test(literal))return;
-      const projection=[...new Set(["id","ts",...fields.filter(f=>["host_group","tier","owner","src_ip","message","host_id","host_name"].includes(f))])].join(", ");
+      const projection=[...new Set(["id","ts",...fields.filter(f=>["host_group","tier","owner","src_ip","dst_ip","message","host_id","host_name"].includes(f))])].join(", ");
       void props.app.runQuery({sql:"SELECT "+projection+" FROM logs WHERE id = "+literal+" LIMIT 2",from:new Date(Math.floor(at/1000)).toISOString(),to:new Date(Math.floor(at/1000)+1).toISOString()});
     }}/>}</Show>
     <Show when={props.state().case}>

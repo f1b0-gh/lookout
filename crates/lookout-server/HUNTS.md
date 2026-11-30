@@ -20,6 +20,17 @@ view and release requires current access to every configured field before the
 server discloses counts, rows or provenance. A legacy deployment can omit
 `event_metadata_projection` and keep its existing column inventory.
 
+For destination filtering, enroll `dst_ip Nullable(String)` on the native
+table and a nullable PostgreSQL text column with deterministic collation.
+Classify it, add `dst_ip` to `payload_fields`, and set
+`"destination_ip_filter": true` in both the team and worker profiles. Grant
+both endpoint columns to search **Either endpoint**. This option works with
+or without the ECS host projection and defaults to false for existing teams.
+Every published row still needs a string `src_ip` for the native schema.
+
+Keep the pinned table until existing holds have been released or expired and
+cleanup is confirmed. Enroll the new generation with a separate worker state.
+
 The example's DNS indicator is extracted from the original message. Bind
 every searchable component and context member to its actual classified source
 column. Set the worker's source profile, field projection, and callback socket
@@ -39,7 +50,10 @@ A remaining row-dependent rule refuses that hunt. The worker's physical
 publisher must verify the same destination and original source bindings.
 Lookout resolves each available hot ID through native governed queries,
 checks unique identity, UTC timestamp, host group, tier and returned values,
-then exposes the allowed fields. The browser receives decimal hot IDs to
+then exposes the allowed fields. For an enrolled destination it checks both
+an absent original field and an explicit JSON null against SQL NULL. The
+returned payload preserves which of those the original carried, as well as
+the spelling of a present address. The browser receives decimal hot IDs to
 preserve full signed 64-bit precision.
 
 The three case endpoints accept JSON POSTs at
@@ -54,9 +68,10 @@ accepts opaque row, history and provenance cursors. The browser can continue old
 history or one row's provenance independently of the log page. A changed case
 revision invalidates the cursor and the first page is fetched again.
 
-In **Indicator hunts**, enter any combination of **Original event owner**,
-**Original source IP**, **Original host ID** and **Original host name**.
-This request searches one hour for the DNS indicator on a specific endpoint.
+In **Indicator hunts**, enter an IP and select **Source** (the default),
+**Destination** or **Either endpoint**. Combine it with an owner, host ID or
+host name. This request searches one hour for a DNS indicator on the named
+host with the given IPv6 address on either side of the event.
 
 ```json
 {
@@ -71,7 +86,7 @@ This request searches one hour for the DNS indicator on a specific endpoint.
   }],
   "event_filters": [
     {"field": "owner", "value": "Blue Team"},
-    {"field": "src_ip", "value": "2001:db8::7"},
+    {"field": "either_ip", "value": "2001:db8::7"},
     {"field": "host.id", "value": "endpoint-42"},
     {"field": "host.name", "value": "Relay.Example"}
   ]
@@ -81,10 +96,12 @@ This request searches one hour for the DNS indicator on a specific endpoint.
 Each field can appear once. All supplied filters must match the same original.
 Owner, host ID and host name comparisons are exact
 and case-sensitive, including spaces. The value must contain 1–256 UTF-8
-bytes and cannot contain control characters. Source IP accepts a single IPv4
-or IPv6 address. Equivalent IPv6 spellings match. A mapped IPv6 address
-retains its IPv6 identity. A missing or nonmatching field excludes the
-original. `host.id` and `host.name` use the original ECS values in `host_id`
+bytes and cannot contain control characters. The IP filters accept one IPv4 or IPv6 address.
+`src_ip` checks the original source and `dst_ip` checks the original
+destination. `either_ip` checks both and accepts a match on either side.
+Lookout requires access to both physical fields for `either_ip`. Separate
+source and destination terms require both conditions on the same event. Equivalent IPv6 spellings match. A mapped IPv6 address
+retains its IPv6 identity. A missing, null or malformed IP fails on that side. `host.id` and `host.name` use the original ECS values in `host_id`
 and `host_name`. The selected fields must belong to the team's authorized
 `payload_fields`. Leaving all inputs empty preserves the ordinary hunt.
 Use the same filters, values and order when renewing or attaching a request.
@@ -92,8 +109,8 @@ Use the same filters, values and order when renewing or attaching a request.
 Filtered creates use the private worker route `/v1/hunts/filtered` with the
 ordinary create grant. An older worker refuses this route. Deploy the worker
 and search executable with event-filter support before enabling filtered
-creates in Lookout. With `ecs-host-v1`, Lookout binds the sorted physical
-filter-column list to each private create, view and release. The worker and
+creates in Lookout. When `ecs-host-v1` or `destination_ip_filter` is enabled, Lookout binds the sorted
+physical filter-column list to each private create, view and release. The worker and
 its authority callback must agree with this field set.
 
 Before continuing a protected effect the worker calls

@@ -34,16 +34,19 @@ function atom(input:string):string {
   }
   return JSON.stringify(input);
 }
-export function eventFilters(owner:string, sourceIp:string, hostId='', hostName='') {
-  const filters:{field:'owner'|'src_ip'|'host.id'|'host.name';value:string}[]=[];
-  const textFilter=(field:'owner'|'host.id'|'host.name',value:string)=>{
+export type IpEndpoint = 'src_ip'|'dst_ip'|'either_ip';
+type EventFilterInputs = {owner?:string; endpoint?:IpEndpoint; address?:string; hostId?:string; hostName?:string};
+
+export function eventFilters({owner, endpoint='src_ip', address, hostId, hostName}:EventFilterInputs) {
+  const filters:{field:'owner'|IpEndpoint|'host.id'|'host.name';value:string}[]=[];
+  const textFilter=(field:'owner'|'host.id'|'host.name',value?:string)=>{
     if(!value)return;
     if(new TextEncoder().encode(value).length>256 || /[\p{Cc}\p{Cs}]/u.test(value))
       throw new Error(`Enter ${field} using at most 256 UTF-8 bytes without control characters.`);
     filters.push({field,value});
   };
   textFilter('owner',owner);
-  if(sourceIp)filters.push({field:'src_ip',value:sourceIp});
+  if(address)filters.push({field:endpoint,value:address});
   textFilter('host.id',hostId);
   textFilter('host.name',hostName);
   return filters.length?filters:undefined;

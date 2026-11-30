@@ -591,7 +591,7 @@ test('returned pages preserve evidence indices and byte/timeline exploration is 
   } finally {await context.close();}
 });
 
-test('a case hunt keeps the inspected log open as the remaining match arrives', {timeout:90000}, async()=>{
+test('an either-endpoint hunt keeps the inspected log open as the remaining match arrives', {timeout:90000}, async()=>{
   const context=await browser.newContext(),page=await context.newPage();
   page.setDefaultTimeout(20000);
   const actor={issuer:'https://id.example',subject:'alice'};
@@ -602,16 +602,18 @@ test('a case hunt keeps the inspected log open as the remaining match arrives', 
     const reply=json=>route.fulfill({json});
     if(path==='/api/alerts')return reply([{id:alertId,title:'Indicator investigation',source:'sensor',external_id:'a',revision:'1',observed_at:recorded,cases:[]}]);
     if(path==='/api/cases/'+caseId)return reply({id:caseId,team_id:'team',title:'Indicator investigation',revision:1,status:'open',conclusion:null,alert:{id:alertId,title:'Indicator investigation',source:'sensor',external_id:'a',revision:'1',context:null},recent_evidence:[],recent_activity:[],evidence_has_more:false,activity_has_more:false});
+    if(path==='/api/cases/'+caseId+'/queries')return reply({id:queryId,rows:[],query:req.postDataJSON(),completion:'complete'});
     const empty={requests:[],rows:[],has_more:false,next_cursor:null};
     if(!path.startsWith('/api/cases/'+caseId+'/hunts'))return route.abort();
     assert.equal(req.headers()['x-csrf-token'],'csrf-alice');
     if(path.endsWith('/view')){if(!submitted)return reply(empty);reads++;}
     else if(path.endsWith('/release')){assert.equal(req.postDataJSON().request_id,submitted.request_id);released=true;}
     else {submits++;submitted=req.postDataJSON();assert.equal(submitted.lookups[0].predicates[0].value,'x.org');
-      assert.deepEqual(submitted.event_filters,[{field:'owner',value:'Blue Team'},{field:'src_ip',value:'2001:0DB8::7'},{field:'host.id',value:'endpoint-42'},{field:'host.name',value:'Relay.Example'}]);}
+      assert.deepEqual(submitted.event_filters,[{field:'owner',value:'Blue Team'},{field:'either_ip',value:'2001:0DB8::7'},{field:'host.id',value:'endpoint-42'},{field:'host.name',value:'Relay.Example'}]);}
     const state={...empty,requests:[{...submitted,hunt_id:'hunt',actor,status:released?'released':reads?'ready':'publishing',matched_count:2,available_count:released?0:reads?2:1,expires_us:null,gaps:[]}]};
-    const event=id=>({tenant:'t',producer:'p',occurrence_id:id,event_time_us:1700000000000000,status:'available',payload:{message:id+' content'},provenance:[{request_id:submitted.request_id,iocs:['domain']}]});
-    if(!released)state.rows=reads?[event('a'),event('b')]:[event('b')];
+    const event=(id,hotId,field)=>({tenant:'t',producer:'p',occurrence_id:id,event_time_us:Date.UTC(2026,10,2)*1000,status:'available',hot_id:hotId,
+      payload:{message:id+' content',[field]:'2001:db8::7'},provenance:[{request_id:submitted.request_id,iocs:['domain']}]});
+    if(!released)state.rows=reads?[event('a','41','src_ip'),event('b','42','dst_ip')]:[event('b','42','dst_ip')];
     return reply(state);
   });
   try{
@@ -621,7 +623,11 @@ test('a case hunt keeps the inspected log open as the remaining match arrives', 
     await page.getByLabel('Hunt end (UTC)').fill('2026-11-03T00:00');
     await page.getByLabel('Hunt reason').fill('Investigate DNS observation');
     await page.getByLabel('Original event owner').fill('Blue Team');
-    await page.getByLabel('Original source IP').fill('2001:0DB8::7');
+    const endpoint=page.getByRole('combobox',{name:'IP endpoint',exact:true});
+    assert.equal(await endpoint.inputValue(),'src_ip');
+    assert.deepEqual(await endpoint.selectOption({label:'Destination'}),['dst_ip']);
+    await page.getByLabel('Original IP address').fill('2001:0DB8::7');
+    await endpoint.selectOption({label:'Either endpoint'});
     await page.getByLabel('Original host ID').fill('endpoint-42');
     await page.getByLabel('Original host name').fill('Relay.Example');
     await page.getByLabel('Indicator label').fill('domain');
@@ -637,6 +643,9 @@ test('a case hunt keeps the inspected log open as the remaining match arrives', 
     assert.equal(await detail.getByText('b content',{exact:true}).isVisible(),true);
     assert.equal(await detail.getByText('a content',{exact:true}).count(),0);
     assert.equal(submits,1);
+    const evidenceQuery=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/cases/'+caseId+'/queries');
+    await detail.getByRole('button',{name:'Open for case evidence'}).click();
+    assert.equal((await evidenceQuery).postDataJSON().sql,'SELECT id, ts, message, dst_ip FROM logs WHERE id = 42 LIMIT 2');
     await page.getByRole('button',{name:'Release request',exact:true}).click();
     await page.getByText('Released',{exact:true}).waitFor();
     assert.equal(await detail.count(),0);
