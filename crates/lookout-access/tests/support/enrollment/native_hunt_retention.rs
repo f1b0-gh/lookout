@@ -150,7 +150,7 @@ async fn timed_hunt(cases: &Cases, actor: &Session, hunt: &Hunt) -> Result<(Valu
                 let mut timing = json!({"ioc":hunt.label(),"predicate":hunt.body["lookups"][0]["predicates"][0],
                               "request_id":hunt.id(),"ready_ms":elapsed_ms,"first_visible":first.unwrap(),"responses":observations});
                 let run = PathBuf::from(std::env::var("LOOKOUT_RUN")?);
-                if std::env::var_os("HUNT_TEST_BATCH_ARM").is_some() {
+                if std::env::var_os("HUNT_TEST_BATCH_ARM").is_some_and(|arm| !arm.is_empty()) {
                     let oracle: Vec<_> = rows
                         .iter()
                         .filter(|row| {
@@ -164,21 +164,24 @@ async fn timed_hunt(cases: &Cases, actor: &Session, hunt: &Hunt) -> Result<(Valu
                     let root = PathBuf::from(std::env::var("HUNT_TEST_HUNTR")?);
                     let mut reader =
                         tokio::process::Command::new(std::env::var("HUNT_TEST_PYTHON")?)
-                            .args(["-B"])
+                            .env_clear()
+                            .args(["-I", "-B"])
                             .arg(root.join("benchmarks/signed_rank_timer.py"))
                             .stdin(std::process::Stdio::piped())
                             .stdout(std::process::Stdio::piped())
                             .kill_on_drop(true)
                             .spawn()?;
-                    reader
+                    let mut input = reader
                         .stdin
                         .take()
-                        .ok_or("missing ranking measurement input")?
-                        .write_all(&serde_json::to_vec(&binding)?)
-                        .await?;
-                    let result =
-                        tokio::time::timeout(Duration::from_secs(150), reader.wait_with_output())
-                            .await??;
+                        .ok_or("missing ranking measurement input")?;
+                    let bytes = serde_json::to_vec(&binding)?;
+                    let result = tokio::time::timeout(Duration::from_secs(150), async move {
+                        input.write_all(&bytes).await?;
+                        drop(input);
+                        reader.wait_with_output().await
+                    })
+                    .await??;
                     if !result.status.success() {
                         return Err("signed ranked page measurement failed".into());
                     }
