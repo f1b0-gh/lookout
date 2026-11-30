@@ -1,5 +1,17 @@
 import type { Row } from './workspace';
 
+/** UTC values for the event editor's millisecond-resolution inputs. */
+export function observationWindow(value?: string | null, minutes = 5): {from: string; to: string} {
+  const stamp = Date.parse(value ?? '');
+  const from = new Date(stamp - minutes * 60_000);
+  const to = new Date(stamp + minutes * 60_000);
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime())
+      || from.getUTCFullYear() < 1 || to.getUTCFullYear() > 9999) {
+    return {from: '', to: ''};
+  }
+  return {from: from.toISOString().slice(0, -1), to: to.toISOString().slice(0, -1)};
+}
+
 /** Explicit bounded decoding; callers render the returned string as text. */
 export function decodeBytes(value:string, encoding:'hex'|'base64'):string {
   if(value.length>8194) throw new Error('Byte preview is limited to 4 KiB.');

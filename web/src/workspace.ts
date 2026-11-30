@@ -1,7 +1,17 @@
 export type Session = { issuer: string; subject: string; csrf: string; expires_at: number };
 export type DetectrFinding = {
   tenant: string; publication_id: string; candidate_id: string; receipt_sha256: string;
-  source_event_id: string; observed_at: string; rule_id: string;
+  source_event_id: string; observed_at?: string | null; rule_id: string;
+  observation?: {
+    kind: 'windows.sysmon.10';
+    source_sha256: string;
+    available_at: string;
+    event_record_id?: string;
+    caller_image?: string;
+    target_image?: string;
+    granted_access?: string;
+    analytic_confidence?: { value: string; scale: string };
+  } | null;
   advice: { publication_id: string; result_sha256: string; profile_sha256: string;
     model_revision: string; classes: Record<string, number> }[];
   advice_has_more: boolean;

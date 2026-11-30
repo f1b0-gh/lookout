@@ -9,6 +9,8 @@ import SavedSearches from './SavedSearches';
 import SqlProposal from './SqlProposal';
 import QueryExamples from './QueryExamples';
 import GuardExplanation from './GuardExplanation';
+import SourceObservation from './SourceObservation';
+import { observationWindow } from '../exploration';
 import { pivot, type Draft } from '../pivots';
 import { Workspace as Controller, type State, type Alert, type DetectrFinding, type Execution, type Evidence, type Row } from '../workspace';
 
@@ -171,20 +173,12 @@ function DetectrScores(props: { finding: DetectrFinding }) {
       </div>}</For>
       <Show when={props.finding.advice_has_more}><p>Showing the four most recently accepted score publications.</p></Show>
     </Show>
-    <details class="context-details"><summary>Finding provenance</summary>
-      <p>Rule <code>{props.finding.rule_id}</code></p>
-      <p>Source event <code>{props.finding.source_event_id}</code> · {props.finding.observed_at}</p>
-      <p>Tenant <code>{props.finding.tenant}</code></p>
-      <p>Candidate ID <code>{props.finding.candidate_id}</code></p>
-      <p>Receipt SHA-256 <code>{props.finding.receipt_sha256}</code></p>
-      <p>Publication ID <code>{props.finding.publication_id}</code></p>
-    </details>
   </section>;
 }
 
 function AlertWorkspace(props:{app:Controller;state:()=>State;blocked:()=>boolean}) {
   const alert=()=>props.state().case?.alert ?? props.state().alerts.find(a=>a.id===props.state().selectedAlertId)!;
-  const observed=()=>alert()?.detectr?.observed_at ?? props.state().alerts.find(a=>a.id===alert()?.id)?.observed_at;
+  const observed=()=>alert()?.detectr ? alert().detectr?.observed_at : props.state().alerts.find(a=>a.id===alert()?.id)?.observed_at;
   const [sql,setSql]=createSignal('');
   const initial=observationWindow(observed());
   const [from,setFrom]=createSignal(initial.from);
@@ -201,12 +195,26 @@ function AlertWorkspace(props:{app:Controller;state:()=>State;blocked:()=>boolea
   const prepare=(value:Draft)=>{props.app.invalidateSqlProposal(true);setSql(value.query.sql);setFrom(new Date(value.query.from).toISOString().slice(0,-1));setTo(new Date(value.query.to).toISOString().slice(0,-1));setDraft(value);requestAnimationFrame(()=>document.getElementById('query-sql')?.focus());};
   const openEvidence=(id:string)=>{if(record)record.open=true;if(evidencePanel)evidencePanel.open=true;void props.app.openEvidence(id);};
   const resetWindow=(minutes:number)=>{const next=observationWindow(observed(),minutes);setFrom(next.from);setTo(next.to);};
+  const loadManualSql = (value: string) => {
+    props.app.invalidateSqlProposal(true);
+    props.app.newSearch();
+    setSql(value);
+    setDraft(null);
+    requestAnimationFrame(() => document.getElementById('query-sql')?.focus());
+  };
   return <>
     <header class="case-heading">
       <div class="section-title"><small>{alert()?.source}</small><Show when={props.state().case} fallback={<button class="quiet" type="button" disabled={props.blocked()} onClick={()=>void props.app.saveInvestigation()}>Save investigation</button>}>{current=><a href={`/#case/${current().id}`}>Share investigation</a>}</Show></div>
       <h1>{props.state().case?.title ?? alert()?.title}</h1>
-      <AlertContext context={alert()?.context ?? null} />
-      <Show when={alert()?.detectr}>{finding => <DetectrScores finding={finding()} />}</Show>
+      <Show when={alert()?.context || !alert()?.detectr}><AlertContext context={alert()?.context ?? null} /></Show>
+      <Show when={alert()?.detectr}>{finding => <>
+        <SourceObservation finding={finding()} canPrepare={!props.blocked() && !!observationWindow(finding().observed_at).from}
+          prepare={() => {
+            resetWindow(5);
+            loadManualSql('SELECT ts, id, message FROM logs ORDER BY ts DESC, id DESC LIMIT 50');
+          }} />
+        <DetectrScores finding={finding()} />
+      </>}</Show>
       <details class="context-details"><summary>Alert details</summary><p>{alert()?.title} · {alert()?.external_id} · revision {alert()?.revision}</p><Show when={observed()}><p>Alert timestamp: {time(observed()!)}</p></Show><Show when={props.state().case}>{current=><p>Investigation: {current().status} · revision {current().revision}<Show when={current().conclusion}><span class="conclusion">Recorded conclusion: {current().conclusion}</span></Show></p>}</Show></details>
     </header>
     <section class="panel query-editor" aria-label="Event explorer">
@@ -219,7 +227,7 @@ function AlertWorkspace(props:{app:Controller;state:()=>State;blocked:()=>boolea
           <div class="actions"><button type="submit">Run query</button><small>{props.state().case ? 'Results are retained in this investigation.' : 'The first run saves an investigation with this alert’s title.'}</small></div>
         </fieldset>
       </form>
-      <QueryExamples blocked={props.blocked} load={value=>{props.app.invalidateSqlProposal(true);props.app.newSearch();setSql(value);setDraft(null);requestAnimationFrame(()=>document.getElementById('query-sql')?.focus());}} />
+      <QueryExamples blocked={props.blocked} load={loadManualSql} />
       <Show when={draft()}>{value=><div class="pivot-notice" role="status"><strong>SQL draft prepared</strong><p>{value().warning}</p><details><summary>Draft source</summary><code>{value().origin}</code></details></div>}</Show>
       <SqlProposal app={props.app} state={props.state} sql={sql} from={()=>`${from()}Z`} to={()=>`${to()}Z`} apply={value=>{setSql(value);setDraft(null);}} blocked={props.blocked} />
       <SavedSearches app={props.app} state={props.state} sql={sql} load={value=>{setSql(value);setDraft(null);}} blocked={props.blocked} />
@@ -252,13 +260,6 @@ function AlertWorkspace(props:{app:Controller;state:()=>State;blocked:()=>boolea
       </details>
     </Show>
   </>;
-}
-
-function observationWindow(value?:string,minutes=5):{from:string;to:string} {
-  const stamp=Date.parse(value ?? '');
-  const from=new Date(stamp-minutes*60_000),to=new Date(stamp+minutes*60_000);
-  if(!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from.getUTCFullYear()<1 || to.getUTCFullYear()>9999)return {from:'',to:''};
-  return {from:from.toISOString().slice(0,-1),to:to.toISOString().slice(0,-1)};
 }
 
 function Results(props: { openEvidence:(id:string)=>void; prepare:(draft:Draft)=>void; execution: Execution; app: Controller; state: () => State; blocked: () => boolean }) {

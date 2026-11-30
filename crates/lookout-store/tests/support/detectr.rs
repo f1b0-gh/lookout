@@ -259,3 +259,219 @@ async fn projection_refuses_unrouted_forged_and_conflicting_deliveries() {
         .get(0);
     assert!(!public_can_execute);
 }
+
+fn observation(base: &Value) -> Value {
+    json!({
+        "format": "lookout.source-observation/1", "kind": "windows.sysmon.10",
+        "tenant": base["tenant"], "publication_id": base["publication_id"],
+        "receipt_sha256": base["receipt_sha256"], "source_event_id": base["source_event_id"],
+        "observed_at": base["observed_at"], "source_sha256": "3".repeat(64)
+    })
+}
+
+async fn release(c: &Client, base: &Value, payload: &str) -> Result<(), tokio_postgres::Error> {
+    c.query_one(
+        "SELECT lookout.project_detectr_observation($1,$2,$3)",
+        &[
+            &base["tenant"].as_str(),
+            &base["publication_id"].as_str(),
+            &payload,
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn enroll_source(c: &Client) {
+    c.batch_execute(
+        "INSERT INTO lookout.detectr_observation_publisher(tenant,publisher)
+        VALUES ('acme',session_user)",
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn source_release_preserves_finding_and_case_and_replays_the_same_availability() {
+    let db = fixture().await;
+    enrollment(&db).await;
+    let base = finding();
+    project(&db, &base).await.unwrap();
+    project(&db, &advice(&base, 0)).await.unwrap();
+    let mut reader = Store::new(connection().await);
+    let inbox = reader.alerts(ANALYST).await.unwrap();
+    let case = reader
+        .create_case(ANALYST, inbox[0]["id"].as_str().unwrap(), "Review")
+        .await
+        .unwrap();
+    let before = reader.case_overview(ANALYST, &case).await.unwrap();
+    assert!(before["alert"]["detectr"]["observation"].is_null());
+
+    let mut doc = observation(&base);
+    let native = json!({
+        "caller_image": "caller.exe", "target_image": "target.exe", "granted_access": "0x1f0F",
+        "event_record_id": "18446744073709551615",
+        "analytic_confidence": {"value": "high", "scale": "low/medium/high"}
+    });
+    for (name, value) in native.as_object().unwrap() {
+        doc[name] = value.clone();
+    }
+    let payload = doc.to_string();
+    assert_eq!(
+        release(&db, &base, &payload).await.unwrap_err().code(),
+        Some(&SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    enroll_source(&db).await;
+    let peer = connection().await;
+    let (first, retry) = tokio::join!(
+        release(&db, &base, &payload),
+        release(&peer, &base, &payload)
+    );
+    first.unwrap();
+    retry.unwrap();
+    let mut after = reader.case_overview(ANALYST, &case).await.unwrap();
+    let projected = &after["alert"]["detectr"]["observation"];
+    let available: String = db
+        .query_one(
+            "SELECT to_char(available_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+         FROM lookout.detectr_observation WHERE tenant='acme'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let mut expected = native;
+    expected["kind"] = doc["kind"].clone();
+    expected["source_sha256"] = doc["source_sha256"].clone();
+    expected["available_at"] = json!(available);
+    assert_eq!(projected, &expected);
+    release(&db, &base, &payload).await.unwrap();
+    assert_eq!(
+        after["alert"]["detectr"],
+        reader.alerts(ANALYST).await.unwrap()[0]["detectr"]
+    );
+    after["alert"]["detectr"]
+        .as_object_mut()
+        .unwrap()
+        .remove("observation");
+    assert_eq!(before, after);
+    assert_eq!(reader.alerts(OUTSIDER).await.unwrap(), json!([]));
+    assert!(matches!(
+        reader.case_overview(OUTSIDER, &case).await,
+        Err(Error::Denied)
+    ));
+    db.batch_execute("UPDATE lookout.registry_tenant SET active=false WHERE tenant='acme'")
+        .await
+        .unwrap();
+    assert!(reader.alerts(ANALYST).await.unwrap()[0]["detectr"]["observation"].is_null());
+    assert_eq!(
+        release(&db, &base, &payload).await.unwrap_err().code(),
+        Some(&SqlState::FOREIGN_KEY_VIOLATION)
+    );
+}
+
+#[tokio::test]
+async fn source_release_validates_the_exact_occurrence_and_accepts_missing_native_fields() {
+    let db = fixture().await;
+    enrollment(&db).await;
+    enroll_source(&db).await;
+    let base = finding();
+    let doc = observation(&base);
+    let payload = doc.to_string();
+    assert_eq!(
+        release(&db, &base, &payload).await.unwrap_err().code(),
+        Some(&SqlState::FOREIGN_KEY_VIOLATION)
+    );
+    project(&db, &base).await.unwrap();
+    db.batch_execute(
+        "INSERT INTO lookout.registry_tenant(tenant,team_id)
+        SELECT 'other',id FROM lookout.team WHERE name='Other'",
+    )
+    .await
+    .unwrap();
+    let mut foreign = base.clone();
+    foreign["tenant"] = json!("other");
+    project(&db, &foreign).await.unwrap();
+    assert_eq!(
+        release(&db, &foreign, &observation(&foreign).to_string())
+            .await
+            .unwrap_err()
+            .code(),
+        Some(&SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    for malformed in [
+        doc.to_string()
+            .replacen('{', "{\"kind\":\"windows.sysmon.10\",", 1),
+        " ".repeat(4097),
+    ] {
+        assert_eq!(
+            release(&db, &base, &malformed).await.unwrap_err().code(),
+            Some(&SqlState::INVALID_PARAMETER_VALUE)
+        );
+    }
+    for (field, value) in [
+        ("receipt_sha256", json!("f".repeat(64))),
+        ("source_event_id", json!("other-id")),
+        ("observed_at", json!("2026-11-29T02:15:03.123456788Z")),
+    ] {
+        let mut changed = doc.clone();
+        changed[field] = value;
+        assert_eq!(
+            release(&db, &base, &changed.to_string())
+                .await
+                .unwrap_err()
+                .code(),
+            Some(&SqlState::FOREIGN_KEY_VIOLATION),
+            "{field}"
+        );
+    }
+    for (field, value) in [
+        ("tenant", json!("other")),
+        ("publication_id", json!("f".repeat(64))),
+        ("source_sha256", json!("3".repeat(63))),
+        ("kind", json!("zeek.conn")),
+        ("available_at", json!(OBSERVED)),
+        ("host", json!("other")),
+        ("caller_image", Value::Null),
+        ("target_image", json!("\r")),
+        ("granted_access", json!("1010")),
+        ("event_record_id", json!("18446744073709551616")),
+        ("event_record_id", json!("01")),
+        ("event_record_id", json!("-1")),
+        ("event_record_id", json!(42)),
+        ("analytic_confidence", json!({"value": "high"})),
+    ] {
+        let mut changed = doc.clone();
+        changed[field] = value;
+        assert_eq!(
+            release(&db, &base, &changed.to_string())
+                .await
+                .unwrap_err()
+                .code(),
+            Some(&SqlState::INVALID_PARAMETER_VALUE),
+            "{field}"
+        );
+    }
+    release(&db, &base, &payload).await.unwrap();
+    let reader = Store::new(connection().await);
+    let inbox = reader.alerts(ANALYST).await.unwrap();
+    let projected = inbox[0]["detectr"]["observation"].as_object().unwrap();
+    assert_eq!(projected.len(), 3);
+    assert_eq!(projected["kind"], doc["kind"]);
+    assert_eq!(projected["source_sha256"], doc["source_sha256"]);
+    assert!(projected["available_at"].is_string());
+    assert_eq!(
+        release(&db, &base, &format!("{payload} "))
+            .await
+            .unwrap_err()
+            .code(),
+        Some(&SqlState::UNIQUE_VIOLATION)
+    );
+    let foreign_inbox = reader.alerts(OUTSIDER).await.unwrap();
+    assert_eq!(foreign_inbox.as_array().unwrap().len(), 1);
+    assert!(foreign_inbox[0]["detectr"]["observation"].is_null());
+    let public_execute: bool = db.query_one(
+        "SELECT has_function_privilege('public','lookout.project_detectr_observation(text,text,text)','execute')",
+        &[]).await.unwrap().get(0);
+    assert!(!public_execute);
+}

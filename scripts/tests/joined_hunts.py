@@ -28,6 +28,25 @@ def owned_run(text, parent):
     return path
 
 
+def check_host_templates(huntr):
+    team_config = json.loads((HERE.parents[2]/'config/hunts.example.json').read_bytes())
+    worker = json.loads((huntr/'config/huntr.example.json').read_bytes())
+    source = json.loads((huntr/'config/source-profile.example.json').read_bytes())
+    team, = team_config['teams'].values()
+    profile = worker['profile']
+    if (team_config['worker_socket'] != worker['socket']
+            or team_config['authority_socket'] != worker['authority_socket']):
+        raise ValueError('Lookout and Huntr example socket paths disagree')
+    for key in ('tenant', 'producer', 'host_group', 'event_metadata_projection'):
+        if team[key] != profile[key] or team[key] != source[key]:
+            raise ValueError(f'Lookout and Huntr example profiles disagree on {key}')
+    fields = set(team['payload_fields'])
+    if (team['event_metadata_projection'] != 'ecs-host-v1'
+            or not {'host_id', 'host_name'} <= fields or fields != set(profile['payload_fields'])
+            or set(team['definitions']) != set(source['definitions'])):
+        raise ValueError('example profiles must enroll the same host fields and search definitions')
+
+
 def install_case_scope(run):
     # Accept only the PostgreSQL container on this fixture's private network
     # whose published port exactly matches the independently supplied case URL.
@@ -251,12 +270,15 @@ def main():
     parser.add_argument('--fixtures', type=Path, default=HERE.parent/'fixtures')
     for key in ('huntr', 'grants', 'search', 'pipelinr', 'worker-run'):
         parser.add_argument('--'+key, type=Path, required=True)
-    parser.add_argument('--scenario', choices=('shared', 'retention', 'host'), default='shared')
+    parser.add_argument('--scenario', choices=('host', 'shared', 'retention'), default='host',
+                        help='host (default), legacy shared holds, or retention')
     parser.add_argument('--indexed', action='store_true',
                         help='use the verified source index for the retention scenario')
     args = parser.parse_args()
     if args.indexed and args.scenario != 'retention':
         parser.error('--indexed requires --scenario retention')
+    if args.scenario == 'host':
+        check_host_templates(args.huntr)
     os.environ['LOOKOUT_HUNT_HOST'] = '1' if args.scenario == 'host' else '0'
     os.environ['LOOKOUT_HUNT_INDEXED'] = '1' if args.indexed else '0'
     os.environ['LOOKOUT_HUNT_RETENTION'] = '1' if args.scenario == 'retention' else '0'

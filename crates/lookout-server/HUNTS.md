@@ -7,22 +7,9 @@ optional `hunts_file` deployment reference alongside `source_file`.
 
 The private JSON file binds an investigation team to one source. This example uses the DMZ source.
 
-```json
-{
-  "worker_socket": "/srv/lookout/huntr/worker.sock",
-  "authority_socket": "/srv/lookout/huntr/authority.sock",
-  "teams": {
-    "00000000-0000-4000-8000-000000000003": {
-      "tenant": "tenant",
-      "producer": "producer",
-      "host_group": "dmz",
-      "event_metadata_projection": "ecs-host-v1",
-      "payload_fields": ["host_group", "src_ip", "owner", "message", "host_id", "host_name"],
-      "definitions": {"name": {"component:name": "message"}}
-    }
-  }
-}
-```
+Use the [team profile template](../../config/hunts.example.json) for a new
+enrollment. It enables ECS host ID and host name for the example team. Set
+the team ID, socket paths and authorized payload fields for your deployment.
 
 For ECS host filters, configure `ecs-host-v1` on the team and the worker, enroll
 `host_id` and `host_name` as native `Nullable(String)` columns with nullable,
@@ -198,7 +185,8 @@ the released cold row is removed and all three native originals are checked.
 The fixture stops its own PostgreSQL, Antalya and worker processes. Keep failure
 journals until their outcomes have been reconciled.
 
-Pass `--scenario host` to enroll the two nullable host columns for this run.
+The default joined run enrolls the two nullable host columns. Use
+`--scenario shared` to exercise the earlier seven-column enrollment.
 Among four originals containing the same DNS indicator, the combined host
 ID, name, owner and source IP match one hot original and one lake original.
 The signed case checks their returned payloads, a case-only mismatch and

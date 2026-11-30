@@ -95,6 +95,78 @@ test('an unconfirmed sign-out offers a retry before sign-in', async () => {
   } finally { await page.close(); }
 });
 
+test('an analyst traces a Sysmon observation and prepares a nearby event search', async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  const observed = '2026-11-27T10:30:00.123456789Z';
+  const available = '2026-11-28T12:00:00Z';
+  const finding = {
+    tenant: 'acme', rule_id: 'rule.process', publication_id: 'f'.repeat(64), candidate_id: 'c'.repeat(64),
+    receipt_sha256: 'a'.repeat(64), source_event_id: 'endpoint-23', observed_at: observed,
+    advice: [], advice_has_more: false,
+    observation: {
+      kind: 'windows.sysmon.10', available_at: available, source_sha256: 'e'.repeat(64),
+      caller_image: 'C:\\Tools\\Audit.exe', target_image: 'C:\\Windows\\System32\\lsass.exe',
+      granted_access: '0x1010', event_record_id: '18446744073709551615',
+      analytic_confidence: { value: '2', scale: '1–5' },
+    },
+  };
+  const alert = { id: alertId, title: 'Process finding', source: 'detectr:acme', external_id: 'ref',
+    revision: '1', context: null, observed_at: recorded, detectr: finding, cases: [] };
+  const routes = [];
+  try {
+    await page.route('**/auth/session', route => route.fulfill({json:{issuer:'local',subject:'alice',csrf:'a',expires_at:4102444800}}));
+    await page.route('**/api/**', route => {
+      routes.push([route.request().method(), new URL(route.request().url()).pathname]);
+      return route.fulfill({json:[alert]});
+    });
+    await page.goto(origin);
+    const source = page.getByRole('region', {name:'Source observation'});
+    const field = label => source.getByText(label, {exact:true}).locator('+ dd');
+    await source.getByText('Windows Sysmon event 10 · Process access').waitFor();
+    assert.equal(await field('Caller image').innerText(), finding.observation.caller_image);
+    assert.equal(await field('Target image').innerText(), finding.observation.target_image);
+    assert.equal(await field('Granted access mask').innerText(), '0x1010');
+    assert.equal(await field('Authorization').innerText(), 'Unknown');
+    assert.equal(await field('Source analytic confidence').innerText(), '2 on the 1–5 scale');
+    assert.equal(await field('Event time').innerText(), observed);
+    assert.equal(await field('Matched Detectr rule').innerText(), finding.rule_id);
+    await source.getByText('Finding provenance', {exact:true}).click();
+    assert.equal(await field('Source occurrence ID').innerText(), finding.source_event_id);
+    assert.equal(await field('Windows EventRecordID').innerText(), finding.observation.event_record_id);
+    assert.equal(await field('Source file SHA-256').innerText(), finding.observation.source_sha256);
+    assert.equal(await field('Receipt SHA-256').innerText(), finding.receipt_sha256);
+    assert.equal(await field('Available to Lookout').innerText(), available);
+    await source.getByRole('heading', {name:'Next check'}).waitFor();
+    await source.getByText(/change record for approval/).waitFor();
+    await source.getByRole('button', {name:'Prepare nearby event search'}).click();
+    assert.match(await page.getByLabel('SQL', {exact:true}).inputValue(), /SELECT ts, id, message FROM logs/);
+    assert.equal(await page.getByLabel('From (UTC)').inputValue(), '2026-11-27T10:25:00.123');
+    assert.equal(await page.getByLabel('To (UTC)').inputValue(), '2026-11-27T10:35:00.123');
+    assert.deepEqual(routes, [['GET', '/api/alerts']]);
+
+    delete finding.observation.target_image;
+    delete finding.observation.event_record_id;
+    delete finding.observation.analytic_confidence;
+    await page.getByRole('button', {name:'Refresh',exact:true}).click();
+    await field('Target image').getByText('Unknown').waitFor();
+    assert.equal(await field('Windows EventRecordID').innerText(), 'Unknown');
+    assert.equal(await field('Source analytic confidence').innerText(), 'Unknown');
+
+    delete finding.observation;
+    delete finding.observed_at;
+    await page.getByRole('button', {name:'Refresh',exact:true}).click();
+    await source.getByText('Source event details are unavailable.').waitFor();
+    await source.getByText(/Look up the source occurrence ID in the native log/).waitFor();
+    assert.equal(await field('Event time').innerText(), 'Unknown');
+    assert.equal(await field('Matched Detectr rule').innerText(), finding.rule_id);
+    assert.equal(await field('Source occurrence ID').innerText(), finding.source_event_id);
+    assert.equal(await field('Authorization').innerText(), 'Unknown');
+    assert.equal(await source.getByRole('button', {name:'Prepare nearby event search'}).isEnabled(), false);
+    assert.equal(await field('Caller image').count(), 0);
+  } finally { await page.close(); }
+});
+
 test('an existing investigation displays late uncalibrated class scores as percentages', async () => {
   const page = await browser.newPage();
   let advice = [];
@@ -115,6 +187,7 @@ test('an existing investigation displays late uncalibrated class scores as perce
     }}));
     await page.goto(origin + '#case/' + caseId);
     await page.getByRole('heading', {name:'Endpoint investigation'}).waitFor();
+    await page.getByRole('region', {name:'Source observation'}).getByText('Source event details are unavailable.').waitFor();
     const panel = page.getByRole('region', {name:'Kumo advice'});
     await panel.getByText('No scores published.').waitFor();
     advice = [{publication_id:'1'.repeat(64),profile_sha256:'d'.repeat(64),result_sha256:'b'.repeat(64),

@@ -122,7 +122,7 @@ async fn alert_context_upgrade_preserves_existing_investigations_and_bounds_publ
             .iter()
             .map(|(version, _)| *version)
             .collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
         "existing v1 data needs the additive context and registry migrations"
     );
     let legacy = c
