@@ -213,6 +213,17 @@ single-indicator hunt exercises a broad wildcard. The HTTP receipt records each
 request's elapsed time to the first returned, verified available row and to all
 of its expected results.
 
+For the signed batching comparison, use a Huntr checkout containing
+`benchmarks/signed_rank_timer.py` and set `HUNT_TEST_BATCH_ARM` to `fixed` or
+`adaptive` for each fresh retention run. Both arms run the same width planner.
+The fixed arm caps its result at eight originals per read. In each hunt timing
+receipt, `first_visible.elapsed_ms` runs from submission to the response with
+the first verified original. `ready_to_ranked_ms` starts with the first ready
+response and includes the helper's final comparison against the signed rows.
+Within that interval, `ranked_page.cli_ms` measures the analyst CLI process,
+including its scoped collection and replay. Unset the variable for the
+ordinary signed retention run.
+
 The default retention run reads candidates from the prepared hot and Iceberg
 sources. Repeat the command with `--scenario retention --indexed` in fresh
 private directories to install the typed member indexes and n-gram Bloom filters

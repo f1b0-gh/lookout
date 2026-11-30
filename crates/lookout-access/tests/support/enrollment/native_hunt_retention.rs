@@ -3,6 +3,7 @@ use super::{Cases, Result, Session};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use tokio::io::AsyncWriteExt;
 use tokio::time::{Duration, Instant, sleep};
 
 struct Hunt {
@@ -146,9 +147,48 @@ async fn timed_hunt(cases: &Cases, actor: &Session, hunt: &Hunt) -> Result<(Valu
             if state == Some("ready") {
                 assert_eq!(visible.len(), hunt.rows.len());
                 observations.push(sample);
-                let timing = json!({"ioc":hunt.label(),"predicate":hunt.body["lookups"][0]["predicates"][0],
+                let mut timing = json!({"ioc":hunt.label(),"predicate":hunt.body["lookups"][0]["predicates"][0],
                               "request_id":hunt.id(),"ready_ms":elapsed_ms,"first_visible":first.unwrap(),"responses":observations});
                 let run = PathBuf::from(std::env::var("LOOKOUT_RUN")?);
+                if std::env::var_os("HUNT_TEST_BATCH_ARM").is_some_and(|arm| !arm.is_empty()) {
+                    let oracle: Vec<_> = rows
+                        .iter()
+                        .filter(|row| {
+                            row["provenance"].as_array().is_some_and(|owners| {
+                                owners.iter().any(|owner| owner["request_id"] == hunt.id())
+                            })
+                        })
+                        .collect();
+                    let binding = json!({"url":cases.url, "request":hunt.id(), "oracle":oracle,
+                        "label":hunt.label(), "cookie":format!("__Host-lookout_session={}",actor.token().expose())});
+                    let root = PathBuf::from(std::env::var("HUNT_TEST_HUNTR")?);
+                    let mut reader =
+                        tokio::process::Command::new(std::env::var("HUNT_TEST_PYTHON")?)
+                            .env_clear()
+                            .args(["-I", "-B"])
+                            .arg(root.join("benchmarks/signed_rank_timer.py"))
+                            .stdin(std::process::Stdio::piped())
+                            .stdout(std::process::Stdio::piped())
+                            .kill_on_drop(true)
+                            .spawn()?;
+                    let mut input = reader
+                        .stdin
+                        .take()
+                        .ok_or("missing ranking measurement input")?;
+                    let bytes = serde_json::to_vec(&binding)?;
+                    let result = tokio::time::timeout(Duration::from_secs(150), async move {
+                        input.write_all(&bytes).await?;
+                        drop(input);
+                        reader.wait_with_output().await
+                    })
+                    .await??;
+                    if !result.status.success() {
+                        return Err("signed ranked page measurement failed".into());
+                    }
+                    timing["ready_to_ranked_ms"] =
+                        json!(start.elapsed().as_millis() as u64 - elapsed_ms);
+                    timing["ranked_page"] = serde_json::from_slice(&result.stdout)?;
+                }
                 std::fs::write(
                     run.join(format!("timing-{}.json", hunt.id())),
                     serde_json::to_vec(&timing)?,
