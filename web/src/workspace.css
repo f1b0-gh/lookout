@@ -158,3 +158,11 @@ details select, details input { margin: .4rem; }
 .time-bins span { font-size: .75rem; }
 
 .detectr-scores { overflow-wrap: anywhere; }
+.source-observation { overflow-wrap: anywhere; }
+.source-observation dl { display: grid; grid-template-columns: minmax(8rem, 12rem) minmax(0, 1fr); gap: .3rem 1rem; }
+.source-observation dt { font-weight: 600; }
+.source-observation dd { margin: 0; }
+@media (max-width: 520px) {
+  .source-observation dl { grid-template-columns: 1fr; gap: 0; }
+  .source-observation dd { margin-bottom: .5rem; }
+}

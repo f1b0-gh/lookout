@@ -1,6 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decodeBytes, returnedHistogram } from '../src/exploration.ts';
+import { decodeBytes, observationWindow, returnedHistogram } from '../src/exploration.ts';
+
+test('the event editor uses a five-minute window on each side of the source time', () => {
+  assert.deepEqual(observationWindow('2026-11-27T00:03:00.123456789Z'), {
+    from: '2026-11-26T23:58:00.123',
+    to: '2026-11-27T00:08:00.123',
+  });
+  for (const missing of [null, undefined, '', 'unavailable']) {
+    assert.deepEqual(observationWindow(missing), { from: '', to: '' });
+  }
+});
 
 test('byte inspection decodes text only and refuses invalid or oversized input', () => {
   assert.equal(decodeBytes('\\x48656c6c6f', 'hex'), 'Hello');

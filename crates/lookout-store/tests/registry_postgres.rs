@@ -114,7 +114,7 @@ async fn v2_upgrades_to_registry_workflow_and_unknown_migration_is_refused()
         .query_one("SELECT max(version) FROM lookout.schema_version", &[])
         .await?
         .try_get(0)?;
-    assert_eq!(version, 8);
+    assert_eq!(version, 9);
     let teams: i64 = client
         .query_one(
             "SELECT count(*) FROM lookout.team WHERE name='Existing team'",

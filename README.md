@@ -38,6 +38,7 @@ and original authority journals remain in force when those services are connecte
 
 | Task | Tool / documentation |
 | --- | --- |
+| Trace a Detectr finding to its Sysmon Event 10 record and access rights | [Source-backed alert details](crates/lookout-store/README.md#source-observations-for-sysmon-processaccess) |
 | Create accounts, storage, CA and application state | [Demo lifecycle](docs/DEMO.md) |
 | Generate a CA, issue a server certificate, export public trust | [TLS tools](crates/lookout-server/TLS.md) |
 | Configure the Rust server with private Nickel inputs | [Application host](crates/lookout-server/README.md) |
