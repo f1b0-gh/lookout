@@ -49,18 +49,35 @@ pub(super) async fn exercise(
     assert!(response.headers().get(CURRENT).is_none());
     assert_eq!(response.bytes().await?, original);
     let page: Value = serde_json::from_slice(&original)?;
-    let cursor = page["next_cursor"]
-        .as_str()
-        .ok_or("missing governed continuation")?;
-    let second = json!({"page_size":1, "cursor":cursor});
-    let response = member.response(Some(alice), true, "/view", &second).await?;
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers().get(MEMBER), Some(&stamp));
-    let next: Value = serde_json::from_slice(&response.bytes().await?)?;
-    assert_ne!(
-        page["rows"][0]["occurrence_id"],
-        next["rows"][0]["occurrence_id"]
-    );
+    let mut ids = std::collections::BTreeSet::new();
+    let mut current_page = page.clone();
+    let mut pages = 0;
+    loop {
+        pages += 1;
+        let rows = current_page["rows"]
+            .as_array()
+            .ok_or("missing governed rows")?;
+        assert!(!rows.is_empty());
+        for row in rows {
+            let id = row["occurrence_id"]
+                .as_str()
+                .ok_or("missing occurrence ID")?;
+            assert!(ids.insert(id.to_owned()));
+        }
+        assert!(ids.len() <= 501);
+        let Some(cursor) = current_page["next_cursor"].as_str() else {
+            break;
+        };
+        let continuation = json!({"page_size":500, "cursor":cursor});
+        let response = member
+            .response(Some(alice), true, "/view", &continuation)
+            .await?;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers().get(MEMBER), Some(&stamp));
+        current_page = serde_json::from_slice(&response.bytes().await?)?;
+    }
+    let expected = (0..501).map(|i| format!("relay-{i}")).collect();
+    assert_eq!(ids, expected);
     let mut current = Cases {
         replay: Some(format!("{:x};0", Sha256::digest(&original))),
         checkpoint: Some("current-v1"),
@@ -88,7 +105,7 @@ pub(super) async fn exercise(
     let empty: Value = serde_json::from_slice(&response.bytes().await?)?;
     assert_eq!(empty["rows"], json!([]));
     Ok(json!({
-        "matches":501,"scoped_pages_checked":2,"current_proof_matched":true,
+        "matches":501,"verified_scoped_originals":ids.len(),"scoped_pages_checked":pages,"current_proof_matched":true,
         "compact_winner_verified":true,"narrow_grant_status":403,"proof_withheld_after_release":true
     }))
 }

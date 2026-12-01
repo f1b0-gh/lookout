@@ -239,7 +239,7 @@ The signed case checks their returned payloads, a case-only mismatch and
 refusal for an analyst who can read every configured field except host name.
 An ID-only hunt returns three originals, including one whose host name is null.
 
-Use `--scenario checkpoint` with a Huntr checkout that contains the 501-original fixture to exercise the signed ranked-read protocol. It uses the seven-column profile and crosses the ordinary worker eligibility threshold. The test requires the same stamp on capture, a second source page and a fresh current check, verifies the returned original, then checks a narrow grant and a release.
+Use `--scenario checkpoint` with a Huntr checkout that contains the 501-original fixture to exercise the signed ranked-read protocol. It uses the seven-column profile and crosses the ordinary worker eligibility threshold. The test checks every original ID across signed source pages and requires the same stamp on capture, continuation and a fresh current check. It verifies the compact winner, a narrow grant and a release.
 
 Pass `--scenario retention` to the joined driver for distinct signed hunts.
 It admits 16 original logs into an independent Iceberg snapshot. Alice searches

@@ -340,18 +340,20 @@ impl Executor {
             return Err("Original bounded hunt operation required".into());
         }
         let column_list = projection.native_select_list()?;
-        let filter = ids
+        // A flat IN list keeps the remote predicate within the proof budget.
+        // Sorting by timestamp too keeps the LIMIT remote for a single fixed ID.
+        let id_list = ids
             .iter()
-            .map(|id| format!("id = {id}"))
+            .map(i64::to_string)
             .collect::<Vec<_>>()
-            .join(" OR ");
+            .join(", ");
         let input = Input {
             operation_id: None,
             proposal_id: None,
             search_id: None,
             search_revision: None,
             sql: format!(
-                "SELECT {column_list} FROM logs WHERE ({filter}) ORDER BY id LIMIT {}",
+                "SELECT {column_list} FROM logs WHERE id IN ({id_list}) ORDER BY id, ts LIMIT {}",
                 ids.len() + 1
             ),
             from: DateTime::from_timestamp_micros(from).ok_or("Invalid hunt start")?,
