@@ -270,8 +270,8 @@ def main():
     parser.add_argument('--fixtures', type=Path, default=HERE.parent/'fixtures')
     for key in ('huntr', 'grants', 'search', 'pipelinr', 'worker-run'):
         parser.add_argument('--'+key, type=Path, required=True)
-    parser.add_argument('--scenario', choices=('host', 'shared', 'retention'), default='host',
-                        help='host (default), legacy shared holds, or retention')
+    parser.add_argument('--scenario', choices=('host', 'shared', 'retention', 'checkpoint'), default='host',
+                        help='host (default), legacy shared holds, retention, or 501-match ranked reads')
     parser.add_argument('--indexed', action='store_true',
                         help='use the verified source index for the retention scenario')
     args = parser.parse_args()
@@ -282,6 +282,7 @@ def main():
     os.environ['LOOKOUT_HUNT_HOST'] = '1' if args.scenario == 'host' else '0'
     os.environ['LOOKOUT_HUNT_INDEXED'] = '1' if args.indexed else '0'
     os.environ['LOOKOUT_HUNT_RETENTION'] = '1' if args.scenario == 'retention' else '0'
+    os.environ['LOOKOUT_HUNT_RANK_CHECKPOINT'] = '1' if args.scenario == 'checkpoint' else '0'
     os.environ['HUNT_TEST_PYTHON'] = sys.executable
     worker_run = owned_run(args.worker_run, '/tmp/huntr')
     if not worker_run.name.startswith('joined.') or any(worker_run.iterdir()):

@@ -162,6 +162,35 @@ forms must check the selected request and each original’s attribution. Case
 membership, native row and field checks, delivery authorization and the
 earliest active case disclosure deadline apply to both forms.
 
+To replay a ranked page, send the same scoped view and one
+`X-Lookout-Hunt-Replay` header. Its value is the 64 lowercase hex characters
+of the SHA-256 digest of the **exact prior full HTTP response body**, optionally
+followed by a semicolon and comma-separated zero-based row positions, for
+example `<digest>;0,4,19`. Send the digest alone for a page with no winners.
+Positions must use canonical decimal digits, increase strictly, and select at
+most 100 entries within the page (0–499). Malformed headers and out-of-range
+positions return HTTP 400.
+
+Lookout reads and projects every original under current authority on each
+replay. A changed public body returns HTTP 409 with `result_changed`. A matching
+page returns `rank_replay: "v1"`, `sha256`, `source_request_id`, `requests`,
+`valid_until_us`, `next_cursor`, the full `row_count`, the requested `positions`
+and their corresponding `rows`. This form requires an applied request scope.
+Older servers may send an ordinary page. Check the version marker before
+using a compact response.
+The same native output and membership guards cover delivery through the final
+socket write.
+
+### Checkpoints for broad ranked hunts
+
+An indexed reader can request `X-Lookout-Hunt-Checkpoint: v1` with the same scoped view and optional replay header. An eligible reply carries an opaque `X-Lookout-Hunt-Checkpoint` header for the verified source page. Its ordinary body, SHA-256 and delivery lease retain their usual meaning. On a cold cache, a reader receiving `X-Lookout-Hunt-Checkpoint-Prepared: v1` can send the same request once with `capture-v1` to acquire Lookout's snapshot under a fresh grant. This keeps the publisher and Lookout captures in separate requests.
+
+The worker confirms the request ledger, registry and unfiltered native originals. Lookout independently checks every projected row against a bounded snapshot of native IDs and hashes under the actor's current enrolled role and data policy. A membership header is evidence about that snapshot. To finish a ranked read, send the first scoped page with `X-Lookout-Hunt-Checkpoint: current-v1`. Lookout checks its native data again before the worker checks current publisher data, release status and registry. Only a matching `X-Lookout-Hunt-Current-Checkpoint` closes the fast read. The usual catalogue, case membership and output guards still apply.
+
+Lookout retains one scoped snapshot in memory. An idle capture expires after two minutes. Ineligible profiles, ambiguous identities, resource limits or an unavailable capture leave the ordinary page available. Profiles with destination IP filtering use ordinary governed replay. Readers must recheck all source pages if any required proof is missing or changes. A refusal or a changed original withholds the result.
+
+The enrolled reader checks its bounded native settings before each capture or current scan. It verifies those settings and the native server and user again in the scan. A current check on one million visible originals returns 123 group hashes and one metadata row. It still reads the visible data under the enrolled role. A short grant can expire before both authorities finish. The worker checks its ledger after its final scan. That check observes releases committed up to that point. Case membership, the grant and expiry remain guarded through delivery.
+
 ## Reproduce the joined native case test
 
 Use the independent Lookout native fixture tools, a local Docker engine, the
@@ -209,6 +238,8 @@ ID, name, owner and source IP match one hot original and one lake original.
 The signed case checks their returned payloads, a case-only mismatch and
 refusal for an analyst who can read every configured field except host name.
 An ID-only hunt returns three originals, including one whose host name is null.
+
+Use `--scenario checkpoint` with a Huntr checkout that contains the 501-original fixture to exercise the signed ranked-read protocol. It uses the seven-column profile and crosses the ordinary worker eligibility threshold. The test checks every original ID across signed source pages and requires the same stamp on capture, continuation and a fresh current check. It verifies the compact winner, a narrow grant and a release.
 
 Pass `--scenario retention` to the joined driver for distinct signed hunts.
 It admits 16 original logs into an independent Iceberg snapshot. Alice searches

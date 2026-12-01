@@ -1,5 +1,7 @@
 //! The browser supplies search intent. Lookout binds it to the current case,
 //! host-owned source profile and original enrolled resource before dispatch.
+mod checkpoint;
+mod replay;
 mod socket;
 mod wire;
 use crate::{
@@ -136,6 +138,7 @@ pub(crate) struct Hunts {
     _owned: socket::OwnedSocket,
     authorities: Mutex<HashMap<String, Arc<Authority>>>,
     native_output: Arc<tokio::sync::Mutex<()>>,
+    rank_snapshots: checkpoint::Snapshots,
 }
 pub(crate) fn route<'a>(method: &Method, path: &'a str) -> Option<(&'a str, &'static str)> {
     let (case, suffix) = path.strip_prefix("/api/cases/")?.split_once('/')?;
@@ -185,6 +188,7 @@ impl Hunts {
             _owned: owned,
             authorities: Mutex::new(HashMap::new()),
             native_output: Arc::new(tokio::sync::Mutex::new(())),
+            rank_snapshots: checkpoint::Snapshots::default(),
         })
     }
     fn install(&self, value: Arc<Authority>) -> Result<(), Reply> {
@@ -201,7 +205,7 @@ impl Hunts {
         let mut expiry = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
-                _=expiry.tick()=>{self.authorities.lock().map_err(|_|io::Error::other("hunt authority registry"))?.retain(|_,v|v.delivery.0.work_deadline()>Instant::now());}
+                _=expiry.tick()=>{self.rank_snapshots.expire(); self.authorities.lock().map_err(|_|io::Error::other("hunt authority registry"))?.retain(|_,v|v.delivery.0.work_deadline()>Instant::now());}
                 Some(join)=active.join_next(), if !active.is_empty()=>{join.map_err(io::Error::other)?;}
                 accepted=self.callback.accept(), if active.len()<16=>{
                     let (stream,_)=accepted?;
@@ -286,7 +290,7 @@ impl Service {
             return Err(error(400, "invalid_request"));
         }
         let mut command = wire::Command::parse(operation, request.body())?;
-        command.prefer_source_request(request.headers())?;
+        let replay = command.apply_view_headers(request.headers())?;
         let watch = self
             .security_events
             .as_ref()
@@ -366,19 +370,33 @@ impl Service {
             .checked_add(remaining)
             .and_then(|t| u64::try_from(t.as_micros()).ok())
             .ok_or_else(|| unavailable(false))?;
-        let bytes = command.encode(
-            &binding,
-            catalogue
-                .hunt_target()
-                .ok_or_else(|| error(403, "denied"))?,
-            expiry,
-        )?;
         let authority = Arc::new(Authority {
             binding,
             team,
             catalogue,
             delivery: delivery.clone(),
         });
+        let check = if let (Some(mode), Some(request_id)) =
+            (command.checkpoint_mode(), command.source_request())
+        {
+            hunts
+                .rank_snapshots
+                .begin(mode, source, &authority, profile, request_id)
+                .await?
+        } else {
+            None
+        };
+        if check.is_none() {
+            command.clear_checkpoint();
+        }
+        let bytes = command.encode(
+            &authority.binding,
+            authority
+                .catalogue
+                .hunt_target()
+                .ok_or_else(|| error(403, "denied"))?,
+            expiry,
+        )?;
         hunts.install(authority.clone())?;
         let result = socket::worker(
             &hunts.config.worker_socket,
@@ -395,7 +413,7 @@ impl Service {
         )
         .await
         .map_err(|_| unavailable(false))?;
-        let (body, deadline) = wire::project(
+        let projected = wire::project(
             &result,
             command.source_request(),
             profile,
@@ -405,10 +423,36 @@ impl Service {
         )
         .await?;
         crate::query::trace("hunt_native_rows", started, &delivery.0, None);
+        let headers = if let Some(check) = check
+            && let Some((header, proof)) = hunts
+                .rank_snapshots
+                .proof(check, source, &authority, profile, &projected)
+                .await?
+        {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(header, proof.parse().map_err(|_| unavailable(false))?);
+            Some(Box::new(headers))
+        } else {
+            None
+        };
+        let deadline = projected.deadline;
+        let body = serde_json::to_vec(&projected.public).map_err(|_| unavailable(false))?;
         let membership = self.check_hunt_authority(&authority).await?;
-        if deadline.is_some_and(|d| std::time::SystemTime::now() >= d) {
-            return Err(error(409, "result_changed"));
-        }
+        let check_deadline = || {
+            if deadline.is_some_and(|d| std::time::SystemTime::now() >= d) {
+                return Err(error(409, "result_changed"));
+            }
+            Ok(())
+        };
+        check_deadline()?;
+        let body = if let Some(replay) = replay {
+            let compact = replay.response(&body);
+            delivery.0.check_local().map_err(access_error)?;
+            check_deadline()?;
+            compact?
+        } else {
+            body
+        };
         Ok(Reply {
             status: StatusCode::OK,
             body,
@@ -418,7 +462,7 @@ impl Service {
                 Box::new(membership),
                 gate,
             )),
-            headers: None,
+            headers,
             _cause: None,
         })
     }

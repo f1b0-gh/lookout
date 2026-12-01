@@ -274,6 +274,35 @@ impl PreparedQueryTarget {
         self.verify(tx, pg).await?;
         Ok(evidence)
     }
+    /// Read the single admitted table under this request's qualified native
+    /// schema, route and current role. No caller-supplied SQL reaches the FDW.
+    pub async fn hunt_rank_content(
+        &self,
+        tx: &Transaction<'_>,
+        fields: &[String],
+        capture: bool,
+        scope: &[u8; 32],
+    ) -> Result<Option<super::HuntRankSnapshot>, Error> {
+        let Some(hosts) = super::rank_shape(fields) else {
+            return Ok(None);
+        };
+        let Some(group) = self.admitted_hot_group() else {
+            return Ok(None);
+        };
+        if self.hunt_table_identity().is_none() || self.source.schema.is_none() {
+            return Ok(None);
+        }
+        super::rank::observe(
+            tx,
+            self.source.source.origin(),
+            group,
+            hosts,
+            capture,
+            scope,
+        )
+        .await
+    }
+
     pub fn deadline(&self) -> Instant {
         self.deadline
     }
