@@ -104,3 +104,45 @@ async fn empty_body_and_large_headers_keep_their_wire_bytes() {
         assert!(writer.shutdown);
     }
 }
+
+#[tokio::test]
+async fn gzip_header_and_payload_stop_at_the_denied_socket_write() {
+    use std::io::{Read, Write};
+    let mut random = vec![0; 128 * 1024];
+    let mut state = 0xe7fb_1911_4528_1521u64;
+    for chunk in random.chunks_exact_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        chunk.copy_from_slice(&state.to_le_bytes());
+    }
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&random).unwrap();
+    let encoded = encoder.finish().unwrap();
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        encoded.len()
+    );
+    for permitted in [0, 1] {
+        let mut writer = Writer::new(permitted, usize::MAX);
+        assert_eq!(
+            send(&mut writer, header.as_bytes(), &encoded)
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        if permitted == 0 {
+            assert!(writer.bytes.is_empty());
+        } else {
+            assert!(writer.bytes.starts_with(header.as_bytes()));
+            let partial = &writer.bytes[header.len()..];
+            assert!(partial.len() < encoded.len());
+            assert!(
+                flate2::read::GzDecoder::new(partial)
+                    .read_to_end(&mut Vec::new())
+                    .is_err()
+            );
+        }
+    }
+}

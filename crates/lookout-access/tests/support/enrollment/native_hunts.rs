@@ -11,11 +11,14 @@ use tokio::net::TcpListener;
 mod rank_checkpoint;
 #[path = "native_hunt_retention.rs"]
 mod retention;
+#[path = "native_hunt_scale.rs"]
+mod scale;
 
 const TEAM: &str = "00000000-0000-4000-8000-000000000003";
 
 #[derive(Clone)]
 struct Cases {
+    service: Arc<lookout_api::Service>,
     source_request: Option<String>,
     replay: Option<String>,
     checkpoint: Option<&'static str>,
@@ -142,6 +145,13 @@ pub(super) async fn check(
             "host_name"
         ]);
     }
+    if std::env::var("LOOKOUT_HUNT_RANK_DESTINATION_IP").as_deref() == Ok("1") {
+        source["destination_ip_filter"] = json!(true);
+        source["payload_fields"]
+            .as_array_mut()
+            .ok_or("missing fixture fields")?
+            .push(json!("dst_ip"));
+    }
     let config = json!({
         "request_proof_seconds":120, "worker_socket":run.join("worker.sock"), "authority_socket":run.join("authority.sock"),
         "teams":{(TEAM):source}
@@ -153,6 +163,7 @@ pub(super) async fn check(
     let request_id: String = ids.get(1);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let cases = Cases {
+        service: service.clone(),
         source_request: None,
         replay: None,
         checkpoint: None,
@@ -177,6 +188,178 @@ pub(super) async fn check(
         serde_json::to_vec_pretty(&receipt)?,
     )?;
     Ok(())
+}
+fn gzip_view_request(
+    path: &str,
+    request_id: &str,
+    session: &Session,
+) -> Result<http::Request<Vec<u8>>> {
+    Ok(http::Request::post(path)
+        .header("host", "client.example")
+        .header("origin", "https://client.example")
+        .header("content-type", "application/json")
+        .header("accept-encoding", "gzip")
+        .header("x-lookout-hunt-request", request_id)
+        .header(
+            "cookie",
+            format!("__Host-lookout_session={}", session.token().expose()),
+        )
+        .header("x-csrf-token", session.csrf().expose())
+        .body(br#"{"page_size":1}"#.to_vec())?)
+}
+
+async fn observe_gzip_write(reply: lookout_api::Reply) -> Result<Value> {
+    use tokio::io::AsyncReadExt;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let reader = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    let (writer, _) = listener.accept().await?;
+    let mut bytes = Vec::new();
+    let mut bounded = reader.take(4 * 1024 * 1024 + 8192);
+    let (written, read) = tokio::join!(
+        tokio::time::timeout(Duration::from_secs(30), reply.write_to(writer)),
+        tokio::time::timeout(Duration::from_secs(35), bounded.read_to_end(&mut bytes))
+    );
+    let (outcome, kind, cause) = match written {
+        Ok(Ok(())) => ("completed", None, None),
+        Ok(Err(err)) => {
+            let cause = match err.to_string().as_str() {
+                "case membership lock ended" => "case membership lock ended",
+                "case membership unavailable" => "case membership unavailable",
+                "enrolled operation authority unavailable" => {
+                    "enrolled operation authority unavailable"
+                }
+                _ => "other",
+            };
+            ("io_error", Some(format!("{:?}", err.kind())), Some(cause))
+        }
+        Err(_) => ("timed_out", None, None),
+    };
+    let frame = bytes.windows(4).position(|v| v == b"\r\n\r\n");
+    let headers = frame.and_then(|end| std::str::from_utf8(&bytes[..end]).ok());
+    let status = headers.and_then(|h| {
+        h.lines()
+            .next()?
+            .strip_prefix("HTTP/1.1 ")?
+            .split(' ')
+            .next()?
+            .parse::<u16>()
+            .ok()
+    });
+    let length = headers.and_then(|h| {
+        h.lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+    });
+    let gzip = headers.is_some_and(|h| {
+        h.lines()
+            .any(|line| line.eq_ignore_ascii_case("content-encoding: gzip"))
+    });
+    Ok(
+        json!({"write_outcome":outcome,"io_error_kind":kind,"known_cause":cause,"socket_bytes":bytes.len(),
+              "read_complete":matches!(read,Ok(Ok(_))) && bounded.limit()>0,"http_status":status,"content_length":length,"http_body_bytes":frame.map(|end| bytes.len()-end-4),
+              "gzip_header":gzip,"gzip_body":frame.is_some_and(|end|bytes[end+4..].starts_with(&[0x1f,0x8b]))}),
+    )
+}
+
+// Each probe exercises the production socket. A short, independently signed
+// Charlie session bounds one lease without changing the shared clock or policy.
+async fn gzip_delivery_checks(
+    cases: &Cases,
+    auth: &BrowserAuth,
+    clock: &Clock,
+    request_id: &str,
+) -> Result<Value> {
+    use lo_gnap_db::StoreClock;
+    let path = format!("{}/view", reqwest::Url::parse(&cases.url)?.path());
+    let view = Cases {
+        source_request: Some(request_id.to_owned()),
+        ..cases.clone()
+    };
+    let evidence = PathBuf::from(std::env::var("LOOKOUT_RUN")?).join("gzip-delivery.json");
+    let mut observation = json!({});
+    let control = crate::signin(auth, clock, "charlie").await?;
+    let (status, page) = view
+        .authorized(&control, "/view", &json!({"page_size":1}))
+        .await?;
+    if status != 200 || page["rows"][0]["status"] != "available" {
+        return Err("pre-delivery gzip probe requires an available signed original".into());
+    }
+    for (field, expires) in [("revoked_session", false), ("expired_grant", true)] {
+        let session = if expires {
+            let start = auth.begin()?;
+            let callback =
+                crate::oidc::authorize(&start.authorization_url, "charlie", clock.now()?, 45)
+                    .await?;
+            let signed = auth.finish(start.browser.expose(), &callback).await?;
+            if signed.expires_at().saturating_sub(clock.now()?) > 45 {
+                return Err("issuer exceeded the requested probe lifetime".into());
+            }
+            signed
+        } else {
+            control.clone()
+        };
+        let request = || gzip_view_request(&path, request_id, &session);
+        let live = observe_gzip_write(cases.service.handle(request()?).await).await?;
+        observation[field] = json!({"live_control":live});
+        std::fs::write(&evidence, serde_json::to_vec(&observation)?)?;
+        if live["http_status"] != 200
+            || live["write_outcome"] != "completed"
+            || live["content_length"] != live["http_body_bytes"]
+            || live["gzip_header"] != true
+            || live["gzip_body"] != true
+            || live["read_complete"] != true
+        {
+            return Err("current signed gzip probe did not publish its encoded original".into());
+        }
+        let reply = cases.service.handle(request()?).await;
+        let remaining = session.expires_at().saturating_sub(clock.now()?);
+        let active = auth.with_session(&session, || ()).is_ok();
+        let held = std::time::Instant::now();
+        if expires {
+            tokio::time::sleep(Duration::from_secs(remaining.saturating_sub(1))).await;
+            let end = tokio::time::Instant::now() + Duration::from_secs(3);
+            while clock.now()? < session.expires_at() {
+                if tokio::time::Instant::now() >= end {
+                    return Err("signed expiry clock stopped advancing".into());
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        } else {
+            auth.logout(
+                session.token().expose(),
+                auth.origin(),
+                session.csrf().expose(),
+            )?;
+        }
+        let unavailable = matches!(
+            auth.with_session(&session, || ()),
+            Err(lookout_auth::Error::Session)
+        );
+        let sample = observe_gzip_write(reply).await?;
+        observation[field]["prepared_session_active"] = json!(active);
+        observation[field]["remaining_seconds_when_prepared"] = json!(remaining);
+        observation[field]["held_ms"] = json!(held.elapsed().as_millis());
+        observation[field]["session_unavailable_at_write"] = json!(unavailable);
+        observation[field]["delivery"] = sample.clone();
+        observation[format!("{field}_bytes")] = sample["socket_bytes"].clone();
+        std::fs::write(&evidence, serde_json::to_vec(&observation)?)?;
+        if !active
+            || !unavailable
+            || sample["read_complete"] != true
+            || sample["socket_bytes"] != 0
+            || sample["io_error_kind"] != "PermissionDenied"
+            || sample["known_cause"] != "enrolled operation authority unavailable"
+        {
+            return Err(
+                "stale signed gzip writer did not verify native denial with zero socket bytes"
+                    .into(),
+            );
+        }
+    }
+    Ok(observation)
 }
 async fn exercise(
     cases: Cases,
@@ -212,6 +395,9 @@ async fn exercise(
     let (status, refused) = cases.authorized(&bob, "", &submit).await?;
     assert_eq!(status, 403, "narrow grant on filtered create: {refused}");
     assert!(refused.get("requests").is_none() && refused.get("rows").is_none());
+    if std::env::var_os("HUNT_SCALE_ROWS").is_some() {
+        return Box::pin(scale::exercise(&cases, alice, &bob, auth, clock, &submit)).await;
+    }
     let result = submit_ready(&cases, alice, &submit).await?;
     if std::env::var("LOOKOUT_HUNT_RANK_CHECKPOINT").as_deref() == Ok("1") {
         return rank_checkpoint::exercise(&cases, alice, &bob, request_id, &result).await;
@@ -392,10 +578,7 @@ async fn submit_ready(cases: &Cases, actor: &Session, submit: &Value) -> Result<
         match state {
             Some("ready") => return Ok(view),
             Some("searching" | "publishing" | "authorization_wait")
-                if tokio::time::Instant::now() < end =>
-            {
-                ()
-            }
+                if tokio::time::Instant::now() < end => {}
             _ => return Err(format!("submitted request did not become ready: {view}").into()),
         }
         tokio::time::sleep(Duration::from_secs(2)).await;

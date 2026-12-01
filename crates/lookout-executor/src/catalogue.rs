@@ -176,7 +176,7 @@ impl Executor {
             return Ok(None);
         };
         let fields = projection.fields;
-        if projection.destination_ip_filter
+        if projection.destination_ip_filter != fields.iter().any(|field| field == "dst_ip")
             || lease.request_evidence()["action"] != "hunt.read"
             || !hunt_request(lease.request_evidence())
             || lookout_native::native_clickhouse::rank_shape(fields).is_none()
@@ -576,6 +576,7 @@ mod tests {
             policy: [0; 32],
         };
         assert!(catalogue.permits_hunt("dmz", &["host_id".into()]));
+        assert!(!catalogue.permits_hunt("dmz", &["host_id".into(), "dst_ip".into()]));
         assert!(!catalogue.permits_hunt("dmz", &["host_id".into(), "host_name".into()]));
     }
 

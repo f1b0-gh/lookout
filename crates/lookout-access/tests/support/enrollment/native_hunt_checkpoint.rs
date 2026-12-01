@@ -93,6 +93,31 @@ pub(super) async fn exercise(
     let denied = current.response(Some(bob), true, "/view", &first).await?;
     assert_eq!(denied.status(), 403);
     assert!(denied.headers().get(CURRENT).is_none());
+    let destination = std::env::var("LOOKOUT_HUNT_RANK_DESTINATION_IP").as_deref() == Ok("1");
+    if destination {
+        // relay-0 is a non-winner with an explicitly enrolled, known address.
+        assert_ne!(page["rows"][0]["occurrence_id"], "relay-0");
+        let container = std::env::var("ANTALYA_TEST_CONTAINER")?;
+        let command = crate::enrollment::native_participant::command;
+        let predicate = " WHERE message='relay.example event 0'";
+        let original = command(
+            &container,
+            &format!("SELECT groupArray(dst_ip) FROM logs.events_ice_v{predicate}"),
+        )
+        .await?;
+        assert_eq!(original, "['203.0.113.8']");
+        let update = |value: &str| {
+            format!(
+                "ALTER TABLE logs.events_ice_v UPDATE dst_ip='{value}'{predicate} SETTINGS mutations_sync=2"
+            )
+        };
+        command(&container, &update("203.0.113.99")).await?;
+        let stale = current.response(Some(alice), true, "/view", &first).await;
+        command(&container, &update("203.0.113.8")).await?;
+        let stale = stale?;
+        assert_eq!(stale.status(), 200);
+        assert!(stale.headers().get(CURRENT).is_none());
+    }
     let (status, released) = cases
         .authorized(alice, "/release", &json!({"request_id":request_id}))
         .await?;
@@ -106,6 +131,6 @@ pub(super) async fn exercise(
     assert_eq!(empty["rows"], json!([]));
     Ok(json!({
         "matches":501,"verified_scoped_originals":ids.len(),"scoped_pages_checked":pages,"current_proof_matched":true,
-        "compact_winner_verified":true,"narrow_grant_status":403,"proof_withheld_after_release":true
+        "destination_ip_loser_invalidated":destination,"compact_winner_verified":true,"narrow_grant_status":403,"proof_withheld_after_release":true
     }))
 }

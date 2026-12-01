@@ -15,7 +15,10 @@ use std::sync::Arc;
 
 pub fn fields() -> FieldDefinition {
     let host = std::env::var("LOOKOUT_HUNT_HOST").as_deref() == Ok("1");
-    let rule = if host {
+    let destination = std::env::var("LOOKOUT_HUNT_RANK_DESTINATION_IP").as_deref() == Ok("1");
+    let rule = if destination {
+        r#"permit(principal,action,resource) when {principal.subject == "alice" || principal.subject == "charlie" || (principal.subject == "bob" && resource.name != "dst_ip")};"#
+    } else if host {
         r#"permit(principal,action,resource) when {principal.subject == "alice" || principal.subject == "charlie" || (principal.subject == "bob" && resource.name != "host_name")};"#
     } else if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
         "permit(principal,action,resource) when {resource.classification == \"public\" || principal.subject == \"alice\" || principal.subject == \"charlie\"};"
@@ -23,6 +26,9 @@ pub fn fields() -> FieldDefinition {
         "permit(principal,action,resource) when {resource.classification == \"public\"};"
     };
     let mut columns = json!({"id":"public","owner":"public","src_ip":"public","message":"sensitive","host_group":"public","tier":"public","ts":"public"});
+    if destination {
+        columns["dst_ip"] = json!("sensitive");
+    }
     if host {
         columns["host_id"] = json!("sensitive");
         columns["host_name"] = json!("sensitive");

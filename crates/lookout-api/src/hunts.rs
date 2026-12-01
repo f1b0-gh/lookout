@@ -1,6 +1,7 @@
 //! The browser supplies search intent. Lookout binds it to the current case,
 //! host-owned source profile and original enrolled resource before dispatch.
 mod checkpoint;
+mod encoding;
 mod replay;
 mod socket;
 mod wire;
@@ -423,7 +424,7 @@ impl Service {
         )
         .await?;
         crate::query::trace("hunt_native_rows", started, &delivery.0, None);
-        let headers = if let Some(check) = check
+        let mut headers = if let Some(check) = check
             && let Some((header, proof)) = hunts
                 .rank_snapshots
                 .proof(check, source, &authority, profile, &projected)
@@ -450,6 +451,23 @@ impl Service {
             delivery.0.check_local().map_err(access_error)?;
             check_deadline()?;
             compact?
+        } else {
+            body
+        };
+        let body = if operation == "/v1/hunts/view" && encoding::wants_gzip(request.headers()) {
+            let check = || {
+                delivery.0.check_local().map_err(access_error)?;
+                check_deadline()
+            };
+            if let Some(encoded) = encoding::gzip(&body, check).await? {
+                headers.get_or_insert_with(Default::default).insert(
+                    http::header::CONTENT_ENCODING,
+                    http::HeaderValue::from_static("gzip"),
+                );
+                encoded
+            } else {
+                body
+            }
         } else {
             body
         };

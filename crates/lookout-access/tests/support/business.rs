@@ -61,8 +61,10 @@ pub async fn check(
     let mapping = CompilerMapping::from_host_document(&serde_json::to_vec(&mapping_value)?)?;
     // The handoff fixture explicitly deploys broader data rights for Bob.
     // Membership or Alice's retained history must not supply those rights.
-    let source = if std::env::var("LOOKOUT_HUNT_HOST").as_deref() == Ok("1") {
-        // Isolate the missing host.name field grant for Bob in the signed host case.
+    let source = if std::env::var("LOOKOUT_HUNT_HOST").as_deref() == Ok("1")
+        || std::env::var("LOOKOUT_HUNT_RANK_DESTINATION_IP").as_deref() == Ok("1")
+    {
+        // Isolate the missing field grant for Bob in each enrolled profile.
         "permit(principal, action, resource) when { principal.subject == \"alice\" || principal.subject == \"charlie\" || principal.subject == \"bob\" };"
     } else if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
         "permit(principal, action, resource) when { principal.subject == \"alice\" || principal.subject == \"charlie\" }; permit(principal, action, resource) when { principal.subject == \"bob\" && resource.owner == \"reviewer\" };"
