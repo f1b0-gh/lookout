@@ -283,7 +283,7 @@ impl PreparedQueryTarget {
         capture: bool,
         scope: &[u8; 32],
     ) -> Result<Option<super::HuntRankSnapshot>, Error> {
-        let Some(hosts) = super::rank_shape(fields) else {
+        let Some(shape) = super::rank::projection(fields) else {
             return Ok(None);
         };
         let Some(group) = self.admitted_hot_group() else {
@@ -296,7 +296,7 @@ impl PreparedQueryTarget {
             tx,
             self.source.source.origin(),
             group,
-            hosts,
+            shape,
             capture,
             scope,
         )

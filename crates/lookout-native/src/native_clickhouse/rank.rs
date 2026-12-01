@@ -12,12 +12,27 @@ const CHUNK_ROWS: usize = 8;
 const CHUNKS_PER_GROUP: usize = 1024;
 const BASE: [&str; 4] = ["host_group", "owner", "src_ip", "message"];
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct RankShape {
+    hosts: bool,
+    destination_ip: bool,
+}
+
+/// Return whether the qualified rank projection contains both host columns.
 pub fn rank_shape(fields: &[String]) -> Option<bool> {
+    projection(fields).map(|shape| shape.hosts)
+}
+
+pub(super) fn projection(fields: &[String]) -> Option<RankShape> {
     let has = |name| fields.iter().any(|field| field == name);
     let hosts = has("host_id");
     (BASE.into_iter().all(has)
         && hosts == has("host_name")
-        && fields.len() <= 9
+        && fields.len() <= 10
+        && fields
+            .iter()
+            .enumerate()
+            .all(|(i, field)| !fields[..i].contains(field))
         && fields.iter().all(|field| {
             matches!(
                 field.as_str(),
@@ -28,15 +43,19 @@ pub fn rank_shape(fields: &[String]) -> Option<bool> {
                     | "src_ip"
                     | "message"
                     | "host_id"
+                    | "dst_ip"
                     | "host_name"
             )
         }))
-    .then_some(hosts)
+    .then_some(RankShape {
+        hosts,
+        destination_ip: has("dst_ip"),
+    })
 }
 
 type Record = (i64, [u8; 32]);
 
-fn projected_leaf(row: &Value, group: &str, hosts: bool) -> Option<Record> {
+fn projected_leaf(row: &Value, group: &str, shape: RankShape) -> Option<Record> {
     let id = row.get("hot_id")?.as_str()?;
     let parsed = id.parse::<i64>().ok()?;
     let time = row.get("event_time_us")?.as_i64()?;
@@ -72,7 +91,7 @@ fn projected_leaf(row: &Value, group: &str, hosts: bool) -> Option<Record> {
     for key in ["owner", "src_ip", "message"] {
         field(Some(payload.get(key)?.as_str()?));
     }
-    if hosts {
+    if shape.hosts {
         for key in ["host_id", "host_name"] {
             let value = payload.get(key)?;
             field(if value.is_null() {
@@ -82,6 +101,14 @@ fn projected_leaf(row: &Value, group: &str, hosts: bool) -> Option<Record> {
             });
         }
     }
+    if shape.destination_ip {
+        // The registry commits whether the original contained the key. Both
+        // missing and explicit null project to the same physical SQL NULL.
+        field(match payload.get("dst_ip") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(value.as_str()?),
+        });
+    }
     Some((parsed, hash.finalize().into()))
 }
 
@@ -89,7 +116,7 @@ fn projected_leaf(row: &Value, group: &str, hosts: bool) -> Option<Record> {
 pub struct HuntRankSnapshot {
     entries: Vec<Record>,
     checkpoint: String,
-    hosts: bool,
+    shape: RankShape,
     group: &'static str,
 }
 
@@ -98,10 +125,15 @@ impl HuntRankSnapshot {
         &self.checkpoint
     }
 
+    /// Heap capacity retained by a captured snapshot, in addition to the snapshot itself.
+    pub fn heap_bytes(&self) -> usize {
+        self.entries.capacity() * std::mem::size_of::<Record>() + self.checkpoint.capacity()
+    }
+
     pub fn matches_page(&self, rows: &[Value]) -> bool {
         rows.len() <= 500
             && rows.iter().all(|row| {
-                projected_leaf(row, self.group, self.hosts).is_some_and(|(id, leaf)| {
+                projected_leaf(row, self.group, self.shape).is_some_and(|(id, leaf)| {
                     self.entries
                         .binary_search_by_key(&id, |(key, _)| *key)
                         .ok()
@@ -111,7 +143,7 @@ impl HuntRankSnapshot {
     }
 }
 
-fn scan_sql(hosts: bool, group: &str, capture: bool, nonce: &str) -> String {
+fn scan_sql(shape: RankShape, group: &str, capture: bool, nonce: &str) -> String {
     let mut fields = vec![
         ("id", "Int64", "toString(id)"),
         (
@@ -125,11 +157,14 @@ fn scan_sql(hosts: bool, group: &str, capture: bool, nonce: &str) -> String {
         ("src_ip", "String", "src_ip"),
         ("message", "String", "message"),
     ];
-    if hosts {
+    if shape.hosts {
         fields.extend([
             ("host_id", "Nullable(String)", "host_id"),
             ("host_name", "Nullable(String)", "host_name"),
         ]);
+    }
+    if shape.destination_ip {
+        fields.push(("dst_ip", "Nullable(String)", "dst_ip"));
     }
     let framed = fields
         .iter()
@@ -234,7 +269,7 @@ pub(super) async fn observe(
     tx: &Transaction<'_>,
     origin: &Observation,
     group: &'static str,
-    hosts: bool,
+    shape: RankShape,
     capture: bool,
     scope: &[u8; 32],
 ) -> Result<Option<HuntRankSnapshot>, Error> {
@@ -257,7 +292,7 @@ pub(super) async fn observe(
     else {
         return Ok(None);
     };
-    let sql = scan_sql(hosts, group, capture, &nonce);
+    let sql = scan_sql(shape, group, capture, &nonce);
     let rows = tx.query_typed("SELECT bucket,n,evidence FROM public.clickhouse_query($1,$2) AS scan(bucket integer,n integer,evidence text) ORDER BY bucket",
         &[(&origin.route.server_name,Type::TEXT),(&sql,Type::TEXT)]).await?;
     let Some((meta, data)) = rows.split_first() else {
@@ -343,7 +378,7 @@ pub(super) async fn observe(
     Ok(Some(HuntRankSnapshot {
         entries,
         group,
-        hosts,
+        shape,
         checkpoint: format!("{:x}", checkpoint.finalize()),
     }))
 }
@@ -352,12 +387,17 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    const HOSTS: RankShape = RankShape {
+        hosts: true,
+        destination_ip: false,
+    };
+
     #[test]
     fn native_leaf_matches_the_projected_page_including_nulls_and_timestamps() {
         let row = json!({"hot_id":"-7","event_time_us":-12,"status":"available",
             "payload":{"message":"a\u{0}b","owner":"Zoë","src_ip":"127.0.0.1",
             "host_group":"dmz","host_id":null,"host_name":""}});
-        let leaf = projected_leaf(&row, "dmz", true).unwrap();
+        let leaf = projected_leaf(&row, "dmz", HOSTS).unwrap();
         assert_eq!(leaf.0, -7);
         // From the enrolled nine-column Antalya SELECT on this row.
         assert_eq!(
@@ -366,11 +406,36 @@ mod tests {
         );
         let mut changed = row.clone();
         changed["payload"]["host_id"] = json!("");
-        assert_ne!(projected_leaf(&changed, "dmz", true), Some(leaf));
+        assert_ne!(projected_leaf(&changed, "dmz", HOSTS), Some(leaf));
         changed = row.clone();
         changed["event_time_us"] = json!(-11);
-        assert_ne!(projected_leaf(&changed, "dmz", true), Some(leaf));
-        assert!(projected_leaf(&row, "data", true).is_none());
+        assert_ne!(projected_leaf(&changed, "dmz", HOSTS), Some(leaf));
+        assert!(projected_leaf(&row, "data", HOSTS).is_none());
+    }
+
+    #[test]
+    fn destination_ip_binds_nullable_native_value_and_preserves_legacy_shape() {
+        let shape = RankShape {
+            destination_ip: true,
+            ..HOSTS
+        };
+        let row = json!({"hot_id":"-7","event_time_us":-12,"status":"available",
+            "payload":{"message":"a\u{0}b","owner":"Zoë","src_ip":"127.0.0.1",
+            "host_group":"dmz","host_id":null,"host_name":""}});
+        let missing = projected_leaf(&row, "dmz", shape).unwrap();
+        let mut value = row.clone();
+        value["payload"]["dst_ip"] = Value::Null;
+        assert_eq!(projected_leaf(&value, "dmz", shape), Some(missing));
+        value["payload"]["dst_ip"] = json!("");
+        assert_ne!(projected_leaf(&value, "dmz", shape), Some(missing));
+        value["payload"]["dst_ip"] = json!("203.0.113.8");
+        assert_ne!(projected_leaf(&value, "dmz", shape), Some(missing));
+        assert_eq!(
+            projected_leaf(&value, "dmz", HOSTS),
+            projected_leaf(&row, "dmz", HOSTS)
+        );
+        value["payload"]["dst_ip"] = json!(7);
+        assert!(projected_leaf(&value, "dmz", shape).is_none());
     }
 
     #[test]
@@ -388,8 +453,8 @@ mod tests {
     #[ignore = "requires an explicitly supplied ClickHouse local executable"]
     fn native_capture_and_current_match_across_group_boundary() {
         let engine = std::env::var_os("LOOKOUT_TEST_CLICKHOUSE").unwrap();
-        let seed = scan_sql(true, "dmz", true, "001122");
-        let current = scan_sql(true, "dmz", false, "001122");
+        let seed = scan_sql(HOSTS, "dmz", true, "001122");
+        let current = scan_sql(HOSTS, "dmz", false, "001122");
         let query = format!("CREATE DATABASE logs;
             CREATE TABLE logs.events_ice_v(id Int64,ts DateTime64(6,'UTC'),host_group String,tier String,
                 owner String,src_ip String,message String,host_id Nullable(String),host_name Nullable(String))
@@ -449,10 +514,81 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an explicitly supplied ClickHouse local executable"]
+    fn native_destination_profile_changes_only_the_losing_row_commitment() {
+        let engine = std::env::var_os("LOOKOUT_TEST_CLICKHOUSE").unwrap();
+        for hosts in [false, true] {
+            let shape = RankShape {
+                hosts,
+                destination_ip: true,
+            };
+            let capture = scan_sql(shape, "dmz", true, "001122");
+            let current = scan_sql(shape, "dmz", false, "001122");
+            let query = format!("CREATE DATABASE logs;
+                CREATE TABLE logs.events_ice_v(id Int64,ts DateTime64(6,'UTC'),host_group String,tier String,
+                    owner String,src_ip String,message String,dst_ip Nullable(String),
+                    host_id Nullable(String),host_name Nullable(String)) ENGINE=MergeTree ORDER BY id;
+                INSERT INTO logs.events_ice_v SELECT number,fromUnixTimestamp64Micro(toInt64(number)),'dmz',
+                    'hot','blue','127.0.0.1','original',NULL,NULL,'' FROM numbers(501);
+                {capture}; SELECT 'before'; {current}; SELECT 'after';
+                ALTER TABLE logs.events_ice_v UPDATE dst_ip='203.0.113.8' WHERE id=500 SETTINGS mutations_sync=2;
+                {current}");
+            let output = std::process::Command::new(&engine)
+                .args(["local", "--multiquery", "--query", &query])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let out = String::from_utf8(output.stdout).unwrap();
+            let (capture, checks) = out.split_once("before\n").unwrap();
+            let (before, after) = checks.split_once("after\n").unwrap();
+            let block = |text: &str| {
+                text.lines()
+                    .find(|line| line.starts_with("0\t"))
+                    .unwrap()
+                    .to_owned()
+            };
+            let record = block(capture);
+            let records = record.rsplit_once('\t').unwrap().1;
+            let row = json!({"hot_id":"0","event_time_us":0,"status":"available",
+                "payload":{"message":"original","owner":"blue","src_ip":"127.0.0.1","host_group":"dmz",
+                    "host_id":null,"host_name":""}});
+            assert_eq!(
+                decode::<32>(&records.as_bytes()[16..80]).unwrap(),
+                projected_leaf(&row, "dmz", shape).unwrap().1
+            );
+            assert_ne!(block(before), block(after));
+        }
+    }
+
+    #[test]
     fn unsupported_projection_never_reads_the_native_table() {
         assert!(rank_shape(&["message".into()]).is_none());
         let cols = ["message", "owner", "src_ip", "host_group"].map(String::from);
         assert_eq!(rank_shape(&cols), Some(false));
+        for hosts in [false, true] {
+            for destination_ip in [false, true] {
+                let mut fields = cols.to_vec();
+                if hosts {
+                    fields.extend(["host_id", "host_name"].map(String::from));
+                }
+                if destination_ip {
+                    fields.push("dst_ip".to_owned());
+                }
+                assert_eq!(
+                    projection(&fields),
+                    Some(RankShape {
+                        hosts,
+                        destination_ip
+                    })
+                );
+                fields.push("src_ip".to_owned());
+                assert!(projection(&fields).is_none());
+            }
+        }
         let mut partial = cols.to_vec();
         partial.push("host_id".into());
         assert_eq!(rank_shape(&partial), None);

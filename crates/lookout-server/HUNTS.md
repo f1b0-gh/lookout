@@ -162,9 +162,11 @@ forms must check the selected request and each original’s attribution. Case
 membership, native row and field checks, delivery authorization and the
 earliest active case disclosure deadline apply to both forms.
 
+For a successful POST to a hunt view, a reader can request gzip by sending a single `Accept-Encoding: gzip` field. The default is identity. Lookout uses gzip level 1 on the fully projected or compact replay JSON under the original delivery lease. At most one encoding operation per service holds the native output gate. Its bounded destination buffer adds at most 4 MiB during encoding. Encoded headers and body then pass through its guarded socket. The reader must bound both encoded and decoded bodies to 4 MiB. Lookout uses identity if the encoded representation would exceed this limit. Replay digests and checkpoint stamps always refer to the canonical uncompressed representation.
+
 To replay a ranked page, send the same scoped view and one
 `X-Lookout-Hunt-Replay` header. Its value is the 64 lowercase hex characters
-of the SHA-256 digest of the **exact prior full HTTP response body**, optionally
+of the SHA-256 digest of the **exact prior full JSON bytes after content decoding**, optionally
 followed by a semicolon and comma-separated zero-based row positions, for
 example `<digest>;0,4,19`. Send the digest alone for a page with no winners.
 Positions must use canonical decimal digits, increase strictly, and select at
@@ -183,11 +185,11 @@ socket write.
 
 ### Checkpoints for broad ranked hunts
 
-An indexed reader can request `X-Lookout-Hunt-Checkpoint: v1` with the same scoped view and optional replay header. An eligible reply carries an opaque `X-Lookout-Hunt-Checkpoint` header for the verified source page. Its ordinary body, SHA-256 and delivery lease retain their usual meaning. On a cold cache, a reader receiving `X-Lookout-Hunt-Checkpoint-Prepared: v1` can send the same request once with `capture-v1` to acquire Lookout's snapshot under a fresh grant. This keeps the publisher and Lookout captures in separate requests.
+An indexed reader can request `X-Lookout-Hunt-Checkpoint: v1` with the same scoped view and optional replay header. An eligible reply carries an opaque `X-Lookout-Hunt-Checkpoint` header for the verified source page. Its ordinary body, SHA-256 and delivery lease retain their usual meaning. On a cold cache, a reader receiving `X-Lookout-Hunt-Checkpoint-Prepared: v1` can send the same request once with `capture-v1` to acquire Lookout's snapshot under a fresh grant. Lookout accepts one authorized capture for that scope during the 30-second Prepared window. The accepted request can complete its native projection and snapshot under its original grant deadline. Eviction or expiry of its cache slot withholds the proof. Cancelling the request frees the slot for a retry within the original Prepared window. The publisher and Lookout capture in separate requests.
 
 The worker confirms the request ledger, registry and unfiltered native originals. Lookout independently checks every projected row against a bounded snapshot of native IDs and hashes under the actor's current enrolled role and data policy. A membership header is evidence about that snapshot. To finish a ranked read, send the first scoped page with `X-Lookout-Hunt-Checkpoint: current-v1`. Lookout checks its native data again before the worker checks current publisher data, release status and registry. Only a matching `X-Lookout-Hunt-Current-Checkpoint` closes the fast read. The usual catalogue, case membership and output guards still apply.
 
-Lookout retains one scoped snapshot in memory. An idle capture expires after two minutes. Ineligible profiles, ambiguous identities, resource limits or an unavailable capture leave the ordinary page available. Profiles with destination IP filtering use ordinary governed replay. Readers must recheck all source pages if any required proof is missing or changes. A refusal or a changed original withholds the result.
+Lookout retains up to 16 entries keyed by the actor, case, request, team, profile and native target. An 80 MiB budget covers retained snapshot records, checkpoint strings and their reference-counted owners. Slot metadata is separately bounded to 16 entries. The native output gate admits one in-flight capture, whose transient database buffers and unpublished map are additional to the cache budget. A full cache evicts least recently used entries. An idle captured map expires after two minutes. Ineligible profiles, ambiguous identities, resource limits or an unavailable capture leave the ordinary page available. Destination IP profiles require the enrolled `dst_ip` grant. The publisher and analyst scans commit the nullable value even when only source IP was used to select the hunt. Readers must recheck all source pages if any required proof is missing or changes. A refusal or a changed original withholds the result.
 
 The enrolled reader checks its bounded native settings before each capture or current scan. It verifies those settings and the native server and user again in the scan. A current check on one million visible originals returns 123 group hashes and one metadata row. It still reads the visible data under the enrolled role. A short grant can expire before both authorities finish. The worker checks its ledger after its final scan. That check observes releases committed up to that point. Case membership, the grant and expiry remain guarded through delivery.
 
@@ -239,7 +241,7 @@ The signed case checks their returned payloads, a case-only mismatch and
 refusal for an analyst who can read every configured field except host name.
 An ID-only hunt returns three originals, including one whose host name is null.
 
-Use `--scenario checkpoint` with a Huntr checkout that contains the 501-original fixture to exercise the signed ranked-read protocol. It uses the seven-column profile and crosses the ordinary worker eligibility threshold. The test checks every original ID across signed source pages and requires the same stamp on capture, continuation and a fresh current check. It verifies the compact winner, a narrow grant and a release.
+Use `--scenario checkpoint` with a Huntr checkout that contains the 501-original fixture to exercise the signed ranked-read protocol. It uses the seven-column profile and crosses the ordinary worker eligibility threshold. The test checks every original ID across signed source pages and requires the same stamp on capture, continuation and a fresh current check. It verifies the compact winner, a narrow grant and a release. Add `--destination-ip` to enroll an eighth nullable column with text, explicit null and absent original values. That run withholds the current checkpoint after a losing row changes destination and denies an actor who can read every other column.
 
 Pass `--scenario retention` to the joined driver for distinct signed hunts.
 It admits 16 original logs into an independent Iceberg snapshot. Alice searches
@@ -279,3 +281,7 @@ over the same sixteen original logs. Each run records the successful hot and
 lake candidate queries from Antalya's query log in `signed_candidate_reads` at
 the shared native expiry and after the broad hunt. Post-purge verification
 opens the original Iceberg snapshot directly in both runs.
+
+The opt-in `--scenario scale` uses the real signed case and independent publisher to time the analyst's cold and warm ranked pages plus a continuation. Pass `--matches 501`, `100000` or `1000000`. The `--background-rows 1000001` option independently raises physical table size. `--message-padding`, `--batch-arm` and `--encoding` select the message and transport experiment. The scale client measures encoded and decoded bytes directly on the signed HTTP socket. The supervisor withholds expired or incomplete responses and the fixture checks refusal under a narrower grant and again after release. The worker and benchmark scripts must come from a Huntr checkout that supports the scale scenario. [Joined fixture launcher](../../scripts/tests/joined_hunts.py)
+
+For 100,000 or 1,000,000 matches, the fixture polls through the worker's enrolled 600-second pending lifetime. An authorization wait uses the original signed submission to renew the request proof. Renewal preserves the original pending deadline. The receipt distinguishes a signed terminal state, an HTTP refusal and the supervisor's 630-second polling limit.

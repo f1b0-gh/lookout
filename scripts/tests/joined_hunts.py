@@ -90,6 +90,10 @@ def install_case_scope(run):
                        input='ALTER TABLE logs.events_ice_v ADD COLUMN host_id Nullable(String), '
                              'ADD COLUMN host_name Nullable(String)')
         sql += 'ALTER FOREIGN TABLE logs.events_ice_v ADD COLUMN host_id text COLLATE "C", ADD COLUMN host_name text COLLATE "C";'
+    if os.environ.get('LOOKOUT_HUNT_RANK_DESTINATION_IP') == '1':
+        subprocess.run(['docker', 'exec', '-i', ch, 'clickhouse-client'], check=True, text=True,
+                       input='ALTER TABLE logs.events_ice_v ADD COLUMN dst_ip Nullable(String)')
+        sql += 'ALTER FOREIGN TABLE logs.events_ice_v ADD COLUMN dst_ip text COLLATE "C";'
     subprocess.run(['docker', 'exec', '-i', pg, 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1',
                     '-U', 'postgres', '-d', 'lookout_native_test'], input=sql, text=True, check=True)
     os.environ['LOOKOUT_TEST_DATABASE_URL'] = url._replace(path='/lookout_slice_test').geturl()
@@ -218,6 +222,15 @@ def signed_test(run, name):
     with (run/'joined-worker.log').open('x') as log, contextlib.ExitStack() as stack:
         worker = stack.enter_context(serving(run, log, 'serve'))
         case = run_with_restart(run, log, args, stack, worker) if retention else subprocess.run(args)
+        if case.returncode and os.environ.get('HUNT_SCALE_ROWS'):
+            http = run/'hunt-http-receipt.json'
+            if http.is_file() and json.loads(http.read_bytes()).get('benchmark_error') is True:
+                # The signed test released first and then returned the oracle error.
+                # Preserve the physical purge receipt and the test's failure status.
+                with (run/'hunt-purge-receipt.json').open('x') as receipt:
+                    verified = subprocess.run(worker_command('verify', run), cwd=os.environ['HUNT_TEST_HUNTR'],
+                                              stdout=receipt)
+                return verified.returncode or case.returncode
         if case.returncode:
             observations = failure_evidence(run, name)
             if retention or not unadmitted_transient(run, observations):
@@ -231,8 +244,11 @@ def signed_test(run, name):
                 failure_evidence(run, name)
                 return case.returncode
         with (run/'hunt-purge-receipt.json').open('x') as receipt:
-            return subprocess.run(worker_command('verify', run), cwd=os.environ['HUNT_TEST_HUNTR'],
-                                  stdout=receipt).returncode
+            verified = subprocess.run(worker_command('verify', run), cwd=os.environ['HUNT_TEST_HUNTR'], stdout=receipt)
+        if verified.returncode == 0 and os.environ.get('HUNT_SCALE_ROWS'):
+            from signed_scale_receipt import correlate
+            correlate(run)
+        return verified.returncode
 
 
 def configured_fixture(run):
@@ -270,11 +286,32 @@ def main():
     parser.add_argument('--fixtures', type=Path, default=HERE.parent/'fixtures')
     for key in ('huntr', 'grants', 'search', 'pipelinr', 'worker-run'):
         parser.add_argument('--'+key, type=Path, required=True)
-    parser.add_argument('--scenario', choices=('host', 'shared', 'retention', 'checkpoint'), default='host',
-                        help='host (default), legacy shared holds, retention, or 501-match ranked reads')
+    parser.add_argument('--scenario', choices=('host', 'shared', 'retention', 'checkpoint', 'scale'), default='host',
+                        help='signed host, shared holds, retention, 501-match checkpoint or ranked scale measurement')
     parser.add_argument('--indexed', action='store_true',
                         help='use the verified source index for the retention scenario')
+    parser.add_argument('--destination-ip', action='store_true',
+                        help='enroll and mutate the nullable destination in the 501-match checkpoint case')
+    parser.add_argument('--matches', type=int, choices=(501, 100000, 1000000), default=501)
+    parser.add_argument('--background-rows', type=int, choices=(0, 1000001), default=0,
+                        help='additional physical rows outside the enrolled case')
+    parser.add_argument('--message-padding', type=int, choices=(0, 1024, 8192), default=0)
+    parser.add_argument('--encoding', choices=('identity', 'gzip', 'paired-identity-first', 'paired-gzip-first'), default='identity')
+    parser.add_argument('--batch-arm', choices=('fixed', 'adaptive'))
     args = parser.parse_args()
+    if args.destination_ip and args.scenario != 'checkpoint':
+        parser.error('--destination-ip requires --scenario checkpoint')
+    os.environ['LOOKOUT_HUNT_RANK_DESTINATION_IP'] = '1' if args.destination_ip else '0'
+    if args.scenario != 'scale' and (args.matches != 501 or args.background_rows or args.message_padding
+                                     or args.encoding != 'identity' or args.batch_arm):
+        parser.error('scale fixture options require --scenario scale')
+    if args.scenario == 'scale':
+        os.environ.update(HUNT_SCALE_ROWS=str(args.matches), HUNT_SCALE_BACKGROUND=str(args.background_rows),
+                          HUNT_SCALE_PADDING=str(args.message_padding), HUNT_SCALE_ENCODING=args.encoding,
+                          HUNT_TEST_BATCH_ARM=args.batch_arm or 'adaptive')
+    else:
+        for key in ('HUNT_SCALE_ROWS', 'HUNT_SCALE_BACKGROUND', 'HUNT_SCALE_PADDING', 'HUNT_SCALE_ENCODING'):
+            os.environ.pop(key, None)
     if args.indexed and args.scenario != 'retention':
         parser.error('--indexed requires --scenario retention')
     if args.scenario == 'host':
@@ -282,7 +319,7 @@ def main():
     os.environ['LOOKOUT_HUNT_HOST'] = '1' if args.scenario == 'host' else '0'
     os.environ['LOOKOUT_HUNT_INDEXED'] = '1' if args.indexed else '0'
     os.environ['LOOKOUT_HUNT_RETENTION'] = '1' if args.scenario == 'retention' else '0'
-    os.environ['LOOKOUT_HUNT_RANK_CHECKPOINT'] = '1' if args.scenario == 'checkpoint' else '0'
+    os.environ['LOOKOUT_HUNT_RANK_CHECKPOINT'] = '1' if args.scenario in ('checkpoint', 'scale') else '0'
     os.environ['HUNT_TEST_PYTHON'] = sys.executable
     worker_run = owned_run(args.worker_run, '/tmp/huntr')
     if not worker_run.name.startswith('joined.') or any(worker_run.iterdir()):
@@ -298,9 +335,11 @@ def main():
     (run/'case-grants').chmod(0o500)
     os.environ['LOOKOUT_HUNT_JOIN'] = '1'
     for key,value in vars(args).items():
-        if key in ('scenario', 'indexed'):
+        if key not in ('huntr', 'fixtures', 'grants', 'search', 'pipelinr', 'worker_run'):
             continue
         os.environ['HUNT_TEST_'+key.upper()] = str(value.resolve(strict=True))
+    if args.scenario == 'scale' and args.matches > 501:
+        subprocess.run(worker_command('stage-scale', run), cwd=args.huntr, check=True)
     # Container UIDs read the launchers' bind-mounted XML inside a private campaign directory.
     return subprocess.run([sys.executable, str(args.fixtures/'antalya-fixture.py'), '--framed',
                            sys.executable, str(args.fixtures/'native-extension-fixture.py'),

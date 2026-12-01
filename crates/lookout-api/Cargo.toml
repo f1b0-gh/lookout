@@ -8,6 +8,7 @@ publish.workspace = true
 lookout-generation = { path = "../lookout-generation" }
 lo-gnap-binding-host.workspace = true
 chrono = { version = "=0.4.45", default-features = false, features = ["std", "serde"] }
+flate2 = { version = "=1.1.11", default-features = false, features = ["zlib-ng"] }
 httparse = "=1.10.1"
 lookout-auth = { path = "../lookout-auth" }
 lookout-access = { path = "../lookout-access" }

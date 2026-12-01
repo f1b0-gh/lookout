@@ -17,7 +17,7 @@ use std::{
 };
 use tokio_postgres::NoTls;
 
-async fn command(container: &str, sql: &str) -> Result<String> {
+pub(super) async fn command(container: &str, sql: &str) -> Result<String> {
     let output = tokio::process::Command::new("/usr/bin/docker")
         .args([
             "--host",
