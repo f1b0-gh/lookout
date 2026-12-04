@@ -93,9 +93,10 @@ For the receiver alone, run `uv run --locked python -B check_receiver.py /path/t
 
 Run from this demo directory on a Linux host with uv, Docker, the two digest-pinned images, user and network namespaces, nftables, the pinned Rust toolchain and compatible Lookout build artifacts. Build the server and SQL guard together from the Lookout repository root in the configured native environment. Set `LOOKOUT_SERVER_FINGERPRINT` to that server build’s `bin-lookout-server.json` and `MSSP_SQL_SCOPE` to the resulting `sql-scope` executable. Use the same Rust toolchain as the server build. The optional third argument to the authority builder identifies the matching executor fingerprint when the build cache contains more than one. The transport builder fetches the pinned LO revision from a local Cargo Git cache when available.
 
-From the Lookout repository root, with `CARGO_TARGET_DIR` set to the guest’s private build directory, run the following command.
+From the Lookout repository root, with `CARGO_TARGET_DIR` set to the guest’s private build directory, build both executables under Lookout’s pinned native OpenSSL environment.
 
 ```sh
+export LOOKOUT_ROOT="$PWD"
 python3 -B scripts/native.py cargo build --locked --release -p lookout-server --bin lookout-server -p lookout-sql --bin sql-scope
 export MSSP_SQL_SCOPE="$CARGO_TARGET_DIR/release/sql-scope"
 ```
@@ -108,8 +109,8 @@ mkdir -p -m 700 /tmp/lookout
 test ! -L /tmp/lookout && test -O /tmp/lookout || exit 1
 authority_run=$(mktemp -d /tmp/lookout/fx-authority.XXXXXXXX)
 transport_run=$(mktemp -d /tmp/lookout/fx-transport.XXXXXXXX)
-python3 -B authority/build.py "$authority_run" "$LOOKOUT_SERVER_FINGERPRINT"
-python3 -B transport/build.py "$transport_run"
+python3 -B "$LOOKOUT_ROOT/scripts/native.py" python3 -B "$PWD/authority/build.py" "$authority_run" "$LOOKOUT_SERVER_FINGERPRINT"
+python3 -B "$LOOKOUT_ROOT/scripts/native.py" python3 -B "$PWD/transport/build.py" "$transport_run"
 uv run --locked python -B federation.py --authority "$authority_run/authority" \
   --transport "$transport_run/transport" --sql-scope "$MSSP_SQL_SCOPE" --ip 203.0.113.7
 ```
