@@ -23,8 +23,9 @@ The launchers pin the Docker image digests.
 
 `cold-native-fixture.py` runs on the same isolated Docker network as Antalya and
 PostgreSQL. It creates two partitioned snapshots on RustFS through an Iceberg
-REST catalog. The two Alice events occur one nanosecond apart. Two other events
-fall outside the analyst or host-group policy. The signed test uses a one-microsecond
+REST catalog. The two Alice events occur one nanosecond apart. The other three events exercise a different analyst, a different group, and a
+missing owner. The Cedar mapping declares `owner?: String` and checks
+`resource has owner` before matching Alice’s subject. The signed test uses a one-microsecond
 window on the PostgreSQL FDW. A signed HTTP POST checks the public rows and the
 snapshot recorded in the protected case receipt. A second request moves the
 catalog head, re-executes the original signed query on the retained snapshot,

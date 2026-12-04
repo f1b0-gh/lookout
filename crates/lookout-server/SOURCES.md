@@ -128,6 +128,13 @@ adoptions use `logical_logs`, the default for original documents that omit the
 field. The source loader checks the role and policy target against the original
 document before opening the participant journal.
 
+The qualified cold view exposes `owner` as `Nullable(String)`. An owner-based
+Cedar policy must declare the mapped attribute as `owner?: String`. For an
+analyst who may read their own events, use
+`resource has owner && resource.owner == principal.subject`. A row without an
+owner fails that condition. Declaring the attribute required causes schema
+qualification to refuse the query before execution.
+
 Set `source.iceberg` in the private source descriptor as shown below. Supply the
 real container names and numeric private IPv4 addresses observed by the same
 local Docker daemon as the query engine.

@@ -18,7 +18,7 @@ mod cold_query;
 
 pub(super) const COLD_BODY: &str = r#"{"sql":"SELECT event_id,owner FROM logs ORDER BY event_id","from":"2026-10-09T10:00:00.123456Z","to":"2026-10-09T10:00:00.123457Z"}"#;
 
-pub(super) fn cold() -> bool {
+pub(crate) fn cold() -> bool {
     std::env::var("LOOKOUT_NATIVE_PROFILE").as_deref() == Ok("pg_clickhouse_iceberg")
 }
 

@@ -28,7 +28,7 @@ class ColdTable {
             var spec = PartitionSpec.builderFor(schema).day("ts").build();
             Table table = catalog.buildTable(TableIdentifier.of(ns, "events_cold"), schema)
                 .withPartitionSpec(spec).withProperty("format-version", "3").create();
-            // Commit the two visible events separately; also include rows excluded by analyst and group.
+            // Commit the two visible events separately; include a different analyst, a different group, and an event without an owner.
             for (int batch = 0; batch < 2; batch++) {
                 var factory = new GenericFileWriterFactory.Builder(table).dataFileFormat(FileFormat.PARQUET).dataSchema(schema).build();
                 var files = OutputFileFactory.builderFor(table, 0, batch).format(FileFormat.PARQUET).build();
@@ -38,11 +38,15 @@ class ColdTable {
                 key.partition(new InternalRecordWrapper(schema.asStruct()).wrap(record));
                 var writer = factory.newDataWriter(files.newOutputFile(spec, key), spec, key);
                 try (writer) {
-                    for (int i = 0; i < (batch == 0 ? 1 : 3); i++) {
+                    for (int i = 0; i < (batch == 0 ? 1 : 4); i++) {
                         record.setField("event_id", 1 + batch + i);
                         record.setField("host_group", i == 2 ? "data" : "dmz");
                         record.setField("tier", "cold");
-                        record.setField("owner", i == 1 ? "reviewer" : "alice");
+                        record.setField("owner", switch (i) {
+                            case 1 -> "reviewer";
+                            case 3 -> null;
+                            default -> "alice";
+                        });
                         record.setField("src_ip", "approved");
                         record.setField("message", "fixture");
                         writer.write(record);
