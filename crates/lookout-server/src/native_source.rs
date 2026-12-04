@@ -210,17 +210,20 @@ impl Config {
             Engine::Antalya => ch::ProcessEngine::Antalya,
             Engine::Clickhouse => ch::ProcessEngine::ClickHouse,
         };
+        let (host, iceberg) = match &self.iceberg {
+            Some(config) => {
+                let (host, custody) = config.connect(loaded.docker.clone()).await?;
+                (host, Some(custody))
+            }
+            None => (loaded.docker.clone(), None),
+        };
         let process = ch::ProcessObserver::connect(
-            loaded.docker.clone(),
+            host,
             &loaded.process.container,
             engine,
             loaded.process.address,
         )
         .await?;
-        let iceberg = match &self.iceberg {
-            Some(config) => Some(config.connect(loaded.docker.clone()).await?),
-            None => None,
-        };
         let observed = observe_source(&loaded, self.profile, iceberg).await?;
         Ok((loaded, observed, process))
     }

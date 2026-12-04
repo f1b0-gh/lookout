@@ -32,6 +32,16 @@ impl lookout_api::SourceEnrollment for Enrollment {
             use lo_gnap_db::StoreClock;
             let mut state = self.state.lock().await;
             let now = self.lab.clock.now()?;
+            if native_query::cold() {
+                let parent = state
+                    .current
+                    .as_ref()
+                    .ok_or("missing original cold release")?;
+                if parent.is_closed() || parent.not_after() <= now {
+                    return Err("original cold release expired or closed".into());
+                }
+                return Ok(parent.clone());
+            }
             if let Some(parent) = &state.current
                 && !parent.is_closed()
                 && parent.not_after() > now + 120
@@ -89,7 +99,7 @@ pub async fn check(
     std::fs::create_dir(&directory)?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-    let journal = ManagedJournal::provision(&directory, "release-fixture")?;
+    let mut journal = ManagedJournal::provision(&directory, "release-fixture")?;
     for operation in &lab.operations {
         lookout_native::control_plan::release(operation.clone())?;
     }
@@ -110,6 +120,13 @@ pub async fn check(
         CompilerMapping::from_host_document(mapping.host_document())?,
         native_query::fields(),
     )?;
+    // A fixed server completes its signed source release before accepting a
+    // request. The POST still acquires its own browser and query authorization.
+    let startup_parent = if native_query::cold() {
+        Some(native_query::enroll_current(&lab, &selected, &mut journal).await?)
+    } else {
+        None
+    };
     let reopen_config = case_config.clone();
     let mut service = lookout_api::Service::new(
         auth.clone(),
@@ -127,7 +144,7 @@ pub async fn check(
             selected,
             state: Mutex::new(SourceState {
                 journal,
-                current: None,
+                current: startup_parent,
             }),
             calls: enrollments.clone(),
             share_parent: join,

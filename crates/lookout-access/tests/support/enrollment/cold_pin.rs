@@ -28,7 +28,7 @@ pub(super) async fn withdraw_before_output(lease: EnrolledLease) -> Result<()> {
     let pin = reader.observe(deadline).await?.select(None)?;
     let observer = SnapshotObserver::connect(reader.configuration(), pin, deadline)?;
     lease.bind_snapshot(observer)?;
-    lease.publish(|guard| guard.check()).await?;
+    lease.authority_evidence().await?;
     server.abort();
     let _ = server.await;
     let mut delivered = false;

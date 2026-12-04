@@ -162,8 +162,11 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
     // Provisioning is outside the test's session/proof lifetime, just as at startup.
     let started = std::time::Instant::now();
     let material = Arc::new(restart::local_material()?);
+    if !native_query && !native_api {
+        enrollment::prepare_release()?;
+    }
     eprintln!(
-        "native public trust fixture prepared in {:?}",
+        "signed fixture startup completed in {:?}",
         started.elapsed()
     );
     let clock = Arc::new(Clock {

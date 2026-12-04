@@ -116,6 +116,21 @@ fn source() -> Arc<FixtureSource> {
         },
     })
 }
+fn fixture_cohort(source: &Arc<FixtureSource>) -> Result<Arc<Cohort>> {
+    Ok(Arc::new(Cohort::new(vec![(
+        source.requirement.clone(),
+        source.clone(),
+    )])?))
+}
+
+/// Prepare the binary-bound release plan at startup, before any short-lived grant.
+pub(crate) fn prepare_release() -> Result<()> {
+    let operation =
+        lab::operation(Direction::Apply).with_participants(fixture_cohort(&source())?)?;
+    lookout_native::control_plan::release(operation)?;
+    Ok(())
+}
+
 async fn selected_lease(
     host: &Arc<Host>,
     alice: &Session,
@@ -149,18 +164,13 @@ pub async fn check(
     let disposable = crate::signin(auth, clock, "alice").await?;
     let mut disposable_grant = host.open(&disposable).await?;
     let source = source();
-    let cohort = Arc::new(Cohort::new(vec![(
-        source.requirement.clone(),
-        source.clone(),
-    )])?);
+    let cohort = fixture_cohort(&source)?;
     let lab = lab::Lab::enrolled(cohort, material, clock.clone()).await;
     let manager = lab::manager(&lab).await;
     let revision = lab::publish(&lab, &manager, 0, "permit(principal, action, resource);").await;
     lab::select_at(&manager, 0, Some(&revision), lab.base).await;
     let selected = Arc::new(manager.prepare_active("controller-a").await?);
     let operation = &lab.operations[0];
-    // Prepare the binary-bound plan before the controller's original proof clock starts.
-    lookout_native::control_plan::release(operation.clone())?;
     let token = lab.issue(operation).await;
     let proof = lab
         .proof(
@@ -198,7 +208,8 @@ pub async fn check(
     )?);
     let unbound = host
         .admit(alice, grant, "GET", "/api/alerts", vec![])
-        .await?;
+        .await
+        .map_err(|error| format!("admit unbound request: {error}"))?;
     assert!(
         unbound.enroll(parent.clone()).is_err(),
         "native execution without a business selection"
@@ -223,9 +234,14 @@ pub async fn check(
         7
     );
     let cold = selected_lease(host, alice, grant, compiler, mapping)
-        .await?
-        .enroll(parent.clone())?;
-    cold_pin::withdraw_before_output(cold).await?;
+        .await
+        .map_err(|error| format!("cold request admission: {error}"))?
+        .enroll(parent.clone())
+        .map_err(|error| format!("cold request enrollment: {error}"))?;
+    cold_pin::withdraw_before_output(cold)
+        .await
+        .map_err(|error| format!("cold publication regression: {error}"))?;
+    eprintln!("cold publication regression: unavailable catalog withheld output");
     assert!(!parent.is_closed());
     // A native signed event must remain attached through enrolled publication.
     // Fixture signing proves the receiver/lease boundary, not deployed delivery.

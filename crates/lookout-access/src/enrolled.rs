@@ -224,10 +224,15 @@ impl EnrolledLease {
         })
     }
 
-    /// Internal transport entry: the callback must check the borrowed guard
-    /// immediately before its actual I/O poll, after acquiring its socket lock.
-    /// Public publication keeps its own check above. This avoids repeating the
-    /// full native observation both before and inside that same socket callback.
+    /// Capture the original authority under the publication fences. The evidence
+    /// method checks the native participants around capture and the pinned
+    /// catalog before returning the witness.
+    pub fn authority_evidence(&self) -> impl Future<Output = Result<AuthorityEvidence>> {
+        self.with_output_guard(|guard| guard.evidence())
+    }
+
+    /// Each caller must perform its final check inside the callback, immediately
+    /// before the socket poll, publication, or evidence capture it guards.
     pub(super) fn with_output_guard<T>(
         &self,
         publish: impl FnOnce(&EnrolledGuard<'_>) -> Result<T>,

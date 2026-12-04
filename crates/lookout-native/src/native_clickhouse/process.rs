@@ -18,6 +18,7 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, process::Command, time::Instant};
 
+mod cgroup;
 mod configuration;
 mod engine;
 mod services;
@@ -107,9 +108,25 @@ impl LocalDocker {
         }
     }
 
-    async fn inspect(&self, container: &str, deadline: Instant) -> Result<Inspection, Error> {
-        if let Some(engine) = &self.engine {
-            return engine.inspect(container, deadline).await;
+    async fn inspect(
+        &self,
+        container: &str,
+        engine: ProcessEngine,
+        deadline: Instant,
+    ) -> Result<(Inspection, Option<configuration::ServiceConfiguration>), Error> {
+        let service = match engine {
+            ProcessEngine::Rustfs | ProcessEngine::IceCatalog | ProcessEngine::StorageProxy => {
+                Some((
+                    engine,
+                    self.service_root
+                        .as_deref()
+                        .ok_or("Explicit owned service configuration root required")?,
+                ))
+            }
+            _ => None,
+        };
+        if let Some(api) = &self.engine {
+            return api.inspect(container, service, deadline).await;
         }
         let value: Inspection = serde_json::from_str(
             &self
@@ -127,27 +144,7 @@ impl LocalDocker {
                 .await?,
         )?;
         value.validate()?;
-        Ok(value)
-    }
-    async fn configuration(
-        &self,
-        container: &str,
-        engine: ProcessEngine,
-        deadline: Instant,
-    ) -> Result<Option<configuration::ServiceConfiguration>, Error> {
-        if matches!(
-            engine,
-            ProcessEngine::Antalya | ProcessEngine::ClickHouse | ProcessEngine::Postgres
-        ) {
-            return Ok(None);
-        }
-        let root = self
-            .service_root
-            .as_ref()
-            .ok_or("Explicit owned service configuration root required")?;
-        let value = if let Some(api) = &self.engine {
-            api.configuration(container, deadline).await?
-        } else {
+        let configuration = if let Some((engine, root)) = service {
             let format = r#"{"Config":{{json .Config}},"Path":{{json .Path}},"Args":{{json .Args}},"Mounts":{{json .Mounts}}}"#;
             let bytes = self
                 .command(
@@ -162,9 +159,13 @@ impl LocalDocker {
                     deadline,
                 )
                 .await?;
-            serde_json::from_str(&bytes).map_err(|_| "Service metadata encoding is invalid")?
+            let metadata =
+                serde_json::from_str(&bytes).map_err(|_| "Service metadata encoding is invalid")?;
+            Some(configuration::inspect(metadata, engine, root)?)
+        } else {
+            None
         };
-        configuration::inspect(value, engine, root).map(Some)
+        Ok((value, configuration))
     }
     async fn topology(
         &self,
@@ -424,52 +425,77 @@ async fn capture(
     container: &str,
     engine: ProcessEngine,
     address: IpAddr,
-) -> Result<ProcessIdentity, Error> {
+    original: Option<&ProcessObserver>,
+) -> Result<(ProcessIdentity, Option<Arc<cgroup::Group>>), Error> {
     let deadline = Instant::now() + crate::observation_timeout(Duration::from_secs(3));
-    let before = host.inspect(container, deadline).await?;
-    let addresses = before.addresses()?;
+    let before = host.inspect(container, engine, deadline).await?;
+    let addresses = before.0.addresses()?;
     if !addresses.contains(&address) {
         return Err("Native route is not a current container address".into());
     }
-    let configuration = host.configuration(container, engine, deadline).await?;
     let boot = boot_id()?;
-    let top = host.topology(container, engine, deadline).await?;
+    let scope = match original {
+        Some(owner) => owner.scope.clone(),
+        None if host.engine.is_some() && host.service_root.is_some() => {
+            cgroup::Group::open(&before.0)?.map(Arc::new)
+        }
+        None => None,
+    };
+    let topology = || async {
+        if let Some(group) = &scope {
+            let snapshot = group.snapshot(&before.0, deadline)?;
+            Ok::<_, Error>((snapshot.select(engine)?, Some(snapshot)))
+        } else {
+            Ok((host.topology(container, engine, deadline).await?, None))
+        }
+    };
+    let (top, members) = topology().await?;
     let kernel = process(&top)?;
-    let second = host.topology(container, engine, deadline).await?;
+    let (second, closing_members) = topology().await?;
     if second != top
+        || closing_members != members
         || process(&second)? != kernel
-        || host.inspect(container, deadline).await? != before
-        || host.configuration(container, engine, deadline).await? != configuration
+        || host.inspect(container, engine, deadline).await? != before
         || boot_id()? != boot
-        || Instant::now() >= deadline
     {
         return Err("Native identity changed during observation".into());
     }
-    Ok(ProcessIdentity {
-        version: 1,
-        container: container.into(),
-        engine,
-        address,
-        id: before.id.clone(),
-        hostname: before.hostname,
-        image: before.image,
-        addresses,
-        configuration,
-        identity: Native {
-            id: before.id,
-            started_at: before.started_at,
-            process: Process {
-                version: 1,
-                host_boot_id: boot,
-                engine,
-                kernel,
+    if let Some(group) = &scope {
+        group.verify(&before.0)?;
+    }
+    if Instant::now() >= deadline {
+        return Err("Native topology expired before handoff".into());
+    }
+    let (before, configuration) = before;
+    Ok((
+        ProcessIdentity {
+            version: 1,
+            container: container.into(),
+            engine,
+            address,
+            id: before.id.clone(),
+            hostname: before.hostname,
+            image: before.image,
+            addresses,
+            configuration,
+            identity: Native {
+                id: before.id,
+                started_at: before.started_at,
+                process: Process {
+                    version: 1,
+                    host_boot_id: boot,
+                    engine,
+                    kernel,
+                },
             },
         },
-    })
+        scope,
+    ))
 }
 
 #[derive(Clone)]
 pub struct ProcessObserver {
+    scope: Option<Arc<cgroup::Group>>,
     host: LocalDocker,
     original: ProcessIdentity,
     failed: Arc<AtomicBool>,
@@ -532,8 +558,9 @@ impl ProcessObserver {
         {
             return Err("Explicit local native container and private address required".into());
         }
-        let original = capture(&host, container, engine, address).await?;
+        let (original, scope) = capture(&host, container, engine, address, None).await?;
         Ok(Self {
+            scope,
             host,
             original,
             failed: Arc::new(AtomicBool::new(false)),
@@ -554,7 +581,8 @@ impl ProcessObserver {
                 return Err("Original process observation is closed".into());
             }
             let p = &self.original;
-            let fresh = capture(&self.host, &p.container, p.engine, p.address).await?;
+            let (fresh, _) =
+                capture(&self.host, &p.container, p.engine, p.address, Some(self)).await?;
             if fresh != *p || self.failed.load(Ordering::SeqCst) {
                 return Err("Original native process changed or observation closed".into());
             }

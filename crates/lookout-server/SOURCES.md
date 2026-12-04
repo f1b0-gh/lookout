@@ -151,6 +151,12 @@ same RustFS instance and derive the catalog and proxy HTTP endpoints from their
 observed addresses (ports 5000 and 8080). Setting `metadata_transport` to
 `engine_api` loads all three service configurations from the local Docker socket.
 Both transports recheck the original mount contents on each capture.
+On Linux the cold Engine observer pins the Docker container's init process and its
+leaf cgroup v2 directory (`/system.slice/docker-<id>.scope` or `/docker/<id>`).
+It reads every member's PID, parent, command and start time twice around the
+kernel process checks. A moved member, a live or dying child cgroup, or a
+replaced init process closes the original observer. Hosts using another cgroup
+layout use the local Docker process table.
 The reader checks the native view,
 catalog route, table schema, partition specification and sort order against
 the qualified graph. The original journal must contain its matching Applied

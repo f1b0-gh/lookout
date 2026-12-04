@@ -131,7 +131,13 @@ pub(super) async fn prepare(
         .lock()
         .unwrap()
         .complete(&ticket, Terminal::Applied, terminal)?;
-    let participant = connect()?;
+    let path = directory.join("original.json");
+    let original = json!({"version":1,"operation":{"plan":plan,"generation":2,"tenant":"tenant-a","audience":"https://control.example","method":"POST","target":"https://participant.example/remote","direction":"apply","command":sql,"control_domain":"native-remote","expected_revision":0},"adoption":{"target":"iceberg_cold","command_user":"default","policy":"cap","policy_id":policy_id,"role":"team_dmz","select_filter":expected.select_filter}});
+    let bytes = serde_json::to_vec(&original)?;
+    std::fs::write(&path, &bytes)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    let participant =
+        connect().map_err(|e| format!("reopen original applied cold participant: {e}"))?;
     assert!(participant.capabilities().is_err());
     let requirement = participant.requirement("remote");
     let fence = participant.fence()?;
@@ -151,11 +157,6 @@ pub(super) async fn prepare(
     command(container, "DROP ROW POLICY unexpected ON logs.events_ice_v").await?;
     assert!(participant.fence()?.current().is_err());
     assert_eq!(connect()?.fence()?.current()?.target, requirement.target);
-    let path = directory.join("original.json");
-    let original = json!({"version":1,"operation":{"plan":plan,"generation":2,"tenant":"tenant-a","audience":"https://control.example","method":"POST","target":"https://participant.example/remote","direction":"apply","command":sql,"control_domain":"native-remote","expected_revision":0},"adoption":{"target":"iceberg_cold","command_user":"default","policy":"cap","policy_id":policy_id,"role":"team_dmz","select_filter":expected.select_filter}});
-    let bytes = serde_json::to_vec(&original)?;
-    std::fs::write(&path, &bytes)?;
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     let record = json!({"candidate":candidate,"requirement":requirement,"observed":observed,"terminal_digest":terminal,
         "original_configuration":{"path":path,"sha256":format!("{:x}",Sha256::digest(bytes))},"original_journal":directory,
         "writer_excluded_while_fenced":true,"unknown_original_refused":true,"unqualified_release_refused":true,

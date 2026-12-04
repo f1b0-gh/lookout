@@ -29,7 +29,10 @@ impl Config {
         self.service_root.starts_with(run) && self.catalog_bearer.path.starts_with(run)
     }
 
-    pub(super) async fn connect(&self, docker: ch::LocalDocker) -> Result<Custody, Error> {
+    pub(super) async fn connect(
+        &self,
+        docker: ch::LocalDocker,
+    ) -> Result<(ch::LocalDocker, Custody), Error> {
         let root = self.service_root.clone();
         let credential = self.catalog_bearer.clone();
         let (host, bytes) = tokio::task::spawn_blocking(move || {
@@ -38,10 +41,10 @@ impl Config {
         })
         .await??;
         let services =
-            ch::IcebergServices::connect(host, self.services.to_vec(), deadline()).await?;
+            ch::IcebergServices::connect(host.clone(), self.services.to_vec(), deadline()).await?;
         let bearer = std::str::from_utf8(&bytes)?.trim_end_matches(['\r', '\n']);
         let catalog = CatalogConfiguration::local_fixture(services.catalog_endpoint(), bearer)?;
-        Ok(Custody { services, catalog })
+        Ok((host, Custody { services, catalog }))
     }
 }
 

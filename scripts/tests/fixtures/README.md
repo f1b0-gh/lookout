@@ -53,7 +53,10 @@ python3 scripts/tests/fixtures/antalya-fixture.py \
 ```
 
 The host runner pins the original test application’s public KEL and controller
-checkpoint for both signed query processes. Each process obtains its own grants.
+checkpoint for both signed query processes. Before the listener starts, the
+controller signs the fixed source release with the server's 300-second
+signature window. Its original approval, token and checkpoint also cap the
+release. Each analyst request keeps its independent 30-second proof.
 
 The native qualification report and original command are in the `native-query-*`
 campaign directory. The private query receipt and byte counts are in

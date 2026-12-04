@@ -97,14 +97,17 @@ pub(super) async fn enroll_current(
         })?;
     let token = lab.issue(operation).await;
     let proof_started = std::time::Instant::now();
-    let proof = lab
-        .proof(
-            "POST",
-            &operation.endpoint(),
-            Some(token.value.expose()),
-            operation.body().to_vec(),
-        )
-        .await;
+    let endpoint = operation.endpoint();
+    let token = Some(token.value.expose());
+    let body = operation.body().to_vec();
+    let proof = if cold() {
+        // The server's PinnedClient signs its independently approved source
+        // release for 300 seconds. Analyst query.execute proofs stay at 30.
+        lab.proof_with_lifetime("POST", &endpoint, token, body, 300)
+            .await
+    } else {
+        lab.proof("POST", &endpoint, token, body).await
+    };
     eprintln!(
         "native query: controller proof prepared in {:?}",
         proof_started.elapsed()

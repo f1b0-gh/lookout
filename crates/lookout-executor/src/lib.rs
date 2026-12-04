@@ -387,7 +387,7 @@ impl Executor {
         let policy = self.policy_for(lease.data_selection()?)?;
         trace.phase("initial-authority");
         let authority = lease
-            .publish(|guard| guard.evidence())
+            .authority_evidence()
             .await
             .map_err(|error| format!("Native query initial authority: {error}"))?;
         // Closed metadata phase: all SQL below is host-owned. No caller closure,

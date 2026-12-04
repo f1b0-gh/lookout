@@ -195,7 +195,7 @@ impl Executor {
             if !policy.permits_whole_hunt_scope() || policy_digest(&policy)? != expected.policy {
                 return Err("Original hunt rank policy changed".into());
             }
-            let authority = lease.publish(|guard| guard.evidence()).await?;
+            let authority = lease.authority_evidence().await?;
             let phase = Arc::new(AtomicU8::new(socket::PREPARATION));
             let stream = socket::Socket::new(
                 TcpStream::connect(self.address).await?,
@@ -427,7 +427,7 @@ impl Executor {
             return Err("Catalogue requires its original read or generation request".into());
         }
         let policy = self.policy_for(lease.data_selection()?)?;
-        let authority = lease.publish(|guard| guard.evidence()).await?;
+        let authority = lease.authority_evidence().await?;
         let phase = Arc::new(AtomicU8::new(socket::PREPARATION));
         let stream = socket::Socket::new(
             TcpStream::connect(self.address).await?,
