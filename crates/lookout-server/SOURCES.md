@@ -154,9 +154,11 @@ Both transports recheck the original mount contents on each capture.
 On Linux the cold Engine observer pins the Docker container's init process and its
 leaf cgroup v2 directory (`/system.slice/docker-<id>.scope` or `/docker/<id>`).
 It reads every member's PID, parent, command and start time twice around the
-kernel process checks. A moved member, a live or dying child cgroup, or a
-replaced init process closes the original observer. Hosts using another cgroup
-layout use the local Docker process table.
+kernel process checks. If a process starts or exits between these reads, the
+observer closes. This includes a transient process launched by `docker exec`.
+A moved member, a live or dying child cgroup, or loss of access to the pinned
+directories also closes the observer. The local Docker process table is used
+when the initial container observation finds another cgroup layout.
 The reader checks the native view,
 catalog route, table schema, partition specification and sort order against
 the qualified graph. The original journal must contain its matching Applied
