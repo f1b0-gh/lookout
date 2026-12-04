@@ -191,7 +191,10 @@ generation API: question, preview/clarification, then Apply to the same SQL edit
 explicit. The backend verifies generation/search references and records actual
 execution provenance; expired generation references remain usable as manual SQL.
 
-Returned events have inline details, bounded UTF-8 byte previews and local pages.
+Returned events have inline details and bounded UTF-8 byte previews. Click a
+column heading to sort the returned rows before paging in groups of 25. Open
+Table columns to hide fields or pin one field while scrolling horizontally.
+Saving evidence uses each selected row’s original position in the query result.
 The optional time distribution describes only the returned rows, never a total
 over the source. Selecting a bin prepares a new interval without execution.
 Provider credentials and source/operator configuration are absent from the UI.

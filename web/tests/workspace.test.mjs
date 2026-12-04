@@ -546,7 +546,9 @@ test('returned pages preserve evidence indices and byte/timeline exploration is 
   const context=await browser.newContext(),page=await context.newPage();
   page.setDefaultTimeout(8000);
   const malicious='<script>window.byteInjected=true</script>';
-  const resultRows=Array.from({length:30},(_,index)=>({id:index+1,observed_at:`2026-11-01T00:${String(index).padStart(2,'0')}:00Z`,payload:Buffer.from(malicious).toString('hex')}));
+  const logFields = Object.fromEntries(['host.name','process.name','source.address','destination.address',
+    'event.category','service.name','observer.name','user.name'].map(field => [field, 'lab']));
+  const resultRows=Array.from({length:30},(_,index)=>({...logFields,id:index+1,observed_at:`2026-11-01T00:${String(index).padStart(2,'0')}:00Z`,payload:Buffer.from(malicious).toString('hex')}));
   let executions=0;const saves=[],unexpected=[],errors=[];
   page.on('pageerror',error=>errors.push(error.message));
   await page.route('**/auth/**',route=>route.fulfill({contentType:'application/json',body:JSON.stringify({issuer:'https://id.example',subject:'alice',csrf:'csrf-alice',expires_at:4102444800})}));
@@ -568,7 +570,38 @@ test('returned pages preserve evidence indices and byte/timeline exploration is 
     await page.getByRole('button',{name:'Next rows',exact:true}).waitFor();
     assert.equal(await page.getByRole('checkbox',{name:'Select result row 26',exact:true}).count(),0);
     await page.getByRole('button',{name:'Next rows',exact:true}).click();
-    await page.getByRole('checkbox',{name:'Select result row 26',exact:true}).check();
+    const grid=page.getByRole('region',{name:'Result rows',exact:true});
+    const selectedRow=grid.getByRole('checkbox',{name:'Select result row 26',exact:true});
+    await selectedRow.check();
+    await page.getByText('Table columns',{exact:true}).click();
+    await page.getByRole('combobox',{name:'Pinned column',exact:true}).selectOption({label:'observed_at'});
+    await page.getByRole('checkbox',{name:'Show payload',exact:true}).uncheck();
+    assert.equal(await grid.getByRole('columnheader',{name:'Sort by payload',exact:true}).count(),0);
+    const pinned=grid.getByRole('columnheader',{name:'Sort by observed_at',exact:true});
+    await page.setViewportSize({width:390,height:844});
+    const left = await grid.evaluate(region => {
+      region.scrollLeft = region.scrollWidth;
+      const header = region.querySelector('th.pinned-field');
+      const value = region.querySelector('td.pinned-field');
+      const edge = region.getBoundingClientRect().left + region.clientLeft;
+      return {scroll:region.scrollLeft, header:header.getBoundingClientRect().left-edge,
+        cell:value.getBoundingClientRect().left-edge};
+    });
+    assert.ok(left.scroll > 0 && Math.abs(left.header) < 2 && Math.abs(left.cell) < 2,
+      'the pinned timestamp header and value stay at the start of the scrolled region');
+    assert.equal(await pinned.isVisible(),true);
+    await page.setViewportSize({width:1280,height:800});
+    const sort=grid.getByRole('button',{name:'Sort by id',exact:true});
+    await sort.click();
+    await sort.click();
+    await grid.getByRole('columnheader',{name:'Sort by id'}).and(page.locator('[aria-sort="descending"]')).waitFor();
+    assert.equal(await grid.locator('tbody tr').count(),25);
+    assert.equal(await grid.locator('tbody tr').first().getByRole('button',{name:'Explore id: 30',exact:true}).isVisible(),true);
+    assert.equal(await selectedRow.isChecked(),true);
+    await page.getByRole('button',{name:'Next rows',exact:true}).click();
+    assert.equal(await selectedRow.count(),0);
+    await page.getByRole('button',{name:'Previous rows',exact:true}).click();
+    assert.equal(await selectedRow.isChecked(),true);
     await page.getByRole('button',{name:'Inspect result row 26',exact:true}).click();
     const detail=page.getByRole('region',{name:'Event detail',exact:true});
     await detail.getByText('Decode a byte field',{exact:true}).click();
