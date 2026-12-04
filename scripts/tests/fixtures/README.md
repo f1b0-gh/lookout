@@ -27,10 +27,11 @@ REST catalog. The two Alice events occur one nanosecond apart. The other three e
 missing owner. The Cedar mapping declares `owner?: String` and checks
 `resource has owner` before matching Alice’s subject. The signed test uses a one-microsecond
 window on the PostgreSQL FDW. A signed HTTP POST checks the public rows and the
-snapshot recorded in the protected case receipt. A second request moves the
-catalog head, re-executes the original signed query on the retained snapshot,
-sends those rows over guarded TCP, expires
-their snapshot, and checks that the socket delivers zero additional bytes.
+snapshot recorded in the protected case receipt. A second signed request binds the original head in a
+read-only native transaction. The test then moves the catalog head, runs the
+analyst query on the retained snapshot, sends the rows over guarded TCP,
+expires their snapshot, and checks that the same socket delivers zero
+additional bytes before the original proof expires.
 
 Use JDK 21, the existing native Rust build prerequisites and the digest-pinned
 images named by the three launchers. `LOOKOUT_ICEBERG_CLASSPATH` supplies the

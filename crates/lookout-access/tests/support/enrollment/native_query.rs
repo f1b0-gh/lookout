@@ -209,7 +209,7 @@ pub async fn check(
     if cold() {
         let body = COLD_BODY.as_bytes();
         let lease = admitted(host, alice, grant, compiler, mapping, parent, body).await?;
-        cold_query::check(&executor, lease, body, &directory).await?;
+        cold_query::check(&executor, lease, body, &directory, &config, &target).await?;
         return Ok(());
     }
     let body = br#"{"sql":"SELECT id,owner FROM logs ORDER BY id LIMIT 5","from":"2026-11-27T10:00:00Z","to":"2026-11-27T10:01:00Z"}"#;
