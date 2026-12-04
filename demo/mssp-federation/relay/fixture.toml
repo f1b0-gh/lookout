@@ -1,0 +1,32 @@
+[package]
+name = "mssp-wic-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[test]]
+name = "mssp_wic"
+path = "../lo-hop/tests/wic_rendezvous_process.rs"
+
+[features]
+default = ["tls"]
+tls = ["lo-hop/tls"]
+
+[dev-dependencies]
+getrandom.workspace = true
+lo-crypto-profiles = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+lo-did = { path = "../lo-did" }
+lo-hop = { path = "../lo-hop", default-features = false }
+lo-hsm = { path = "../lo-hsm" }
+lo-hsm-vault = { path = "../lo-hsm-vault" }
+lo-kernel = { path = "../lo-kernel" }
+lo-proxy = { path = "../lo-proxy", default-features = false, features = ["experimental-hqc"] }
+lo-routing = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4", features = ["host"] }
+lo-storage = { path = "../lo-storage", default-features = false }
+lo-temp = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+lo-x509 = { path = "../lo-x509" }
+serde_json = { workspace = true, default-features = true }
+tokio = { workspace = true, features = ["io-util", "net", "macros", "rt-multi-thread", "sync", "time"] }
+
+[lints]
+workspace = true
