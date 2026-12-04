@@ -146,7 +146,7 @@ GRANT EXECUTE ON FUNCTION public.clickhouse_query(text,text) TO team_dmz,team_co
     (run/'native-extension-fixture.json').write_text(json.dumps({'postgres':versions,'antalya':os.environ['ANTALYA_TEST_VERSION'],
         'postgres_image':image,'profile':'quiescent MergeTree, restricted team role, readonly=1, compiled-policy type guard; no caller/enrollment qualification'},indent=2))
     env = dict(os.environ, LOOKOUT_NATIVE_TEST_DATABASE_URL=f'postgresql://soc_api:fixture-only@127.0.0.1:{port}/lookout_native_test?sslmode=disable',
-        LOOKOUT_NATIVE_TEST_ADDRESS=address,
+        LOOKOUT_NATIVE_TEST_ADDRESS=address, LOOKOUT_NATIVE_TEST_PG_CONTAINER=pg,
         LOOKOUT_NATIVE_TEST_ADMIN_URL=f'postgresql://postgres:fixture-only@127.0.0.1:{port}/lookout_native_test?sslmode=disable',
         LOOKOUT_NATIVE_TEST_RECEIPT=str(run/'native-extension-receipt.json'))
     if os.environ.get('LOOKOUT_NATIVE_ACTIVITY') == '1':

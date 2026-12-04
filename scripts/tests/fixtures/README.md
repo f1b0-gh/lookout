@@ -15,6 +15,48 @@ The launchers pin the Docker image digests.
 | --- | --- | --- |
 | antalya-fixture.py | `f72e787b7b85f2a8fc664cb2828b87a6609abc57440d46f4357019e213017070` | `d3777e83f11679d2f86e6d49010f33b867264f49616806ff3979d6703f00a3c7` |
 | antalya-fixture.LICENSE | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
-| native-extension-fixture.py | `42b2c0e5ba3409ba2a815bcf4aacaf9fdde5ad02f8f36fad1eb5a8a4d826daaa` | `979b55e3edf12f5674082caa714778d788896a7e96430b97416a6910f8f0c33c` |
-| native-query-fixture.py | `5e094464e2061ae49ddeec35b9debcc1db70f9d5b66a778a0875447d721b623a` | `eba886d66ffffaf6bd6dc91e1d1e16d6b807680ef8101064e63aeccbff052885` |
+| native-extension-fixture.py | `42b2c0e5ba3409ba2a815bcf4aacaf9fdde5ad02f8f36fad1eb5a8a4d826daaa` | `5afdbfa54294e523ff62d95bb6c6959e3eec87ed2594875e780a51d0f70a414d` |
+| native-query-fixture.py | `5e094464e2061ae49ddeec35b9debcc1db70f9d5b66a778a0875447d721b623a` | `4a21d7c637708eec8f1f07ace4da8f1160c3e9604b18e9460235f6ec94c99e46` |
 | native-readonly.sql | `cc8d79337ba18748eb25cbaf10f36d20a0ae4f4a5894ec1d6517619cff0a77ec` | `cc8d79337ba18748eb25cbaf10f36d20a0ae4f4a5894ec1d6517619cff0a77ec` |
+
+## Signed Iceberg v3 query
+
+`cold-native-fixture.py` runs on the same isolated Docker network as Antalya and
+PostgreSQL. It creates two partitioned snapshots on RustFS through an Iceberg
+REST catalog. The two Alice events occur one nanosecond apart. Two other events
+fall outside the analyst or host-group policy. The signed test uses a one-microsecond
+window on the PostgreSQL FDW. A signed HTTP POST checks the public rows and the
+snapshot recorded in the protected case receipt. A second request moves the
+catalog head, re-executes the original signed query on the retained snapshot,
+sends those rows over guarded TCP, expires
+their snapshot, and checks that the socket delivers zero additional bytes.
+
+Use JDK 21, the existing native Rust build prerequisites and the digest-pinned
+images named by the three launchers. `LOOKOUT_ICEBERG_CLASSPATH` supplies the
+Apache Iceberg Java fixture writer. For example, with Coursier available:
+
+```sh
+export LOOKOUT_RUN=$(mktemp -d /tmp/lookout/cold-test.XXXXXXXX)
+export CARGO_TARGET_DIR="$LOOKOUT_RUN/target" TMPDIR="$LOOKOUT_RUN/tmp"
+mkdir -m 700 "$TMPDIR"
+export LOOKOUT_ICEBERG_CLASSPATH="$(cs fetch --classpath \
+  org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.12.0 \
+  org.apache.iceberg:iceberg-aws-bundle:1.12.0 \
+  org.apache.hadoop:hadoop-client-api:3.4.2 org.apache.hadoop:hadoop-client-runtime:3.4.2 \
+  com.github.luben:zstd-jni:1.5.7-6 org.slf4j:slf4j-api:2.0.17 commons-logging:commons-logging:1.2)"
+python3 scripts/native.py cargo test --locked --release -p lookout-access --test grants --no-run
+python3 scripts/tests/fixtures/antalya-fixture.py \
+  python3 scripts/tests/fixtures/native-extension-fixture.py \
+  python3 scripts/tests/fixtures/cold-native-fixture.py \
+  python3 scripts/tests/fixtures/native-query-fixture.py \
+  python3 scripts/native.py cargo test --locked --release -p lookout-access --test grants
+```
+
+The host runner pins the original test application’s public KEL and controller
+checkpoint for both signed query processes. Each process obtains its own grants.
+
+The native qualification report and original command are in the `native-query-*`
+campaign directory. The private query receipt and byte counts are in
+`$TMPDIR/native-query-*/cold-query.json`. The HTTP response and its protected
+receipt are in `$TMPDIR/native-api-*/cold-api.json`. The launchers remove their Docker
+containers, volumes, and networks after the campaign.

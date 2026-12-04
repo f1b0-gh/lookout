@@ -1,7 +1,8 @@
 //! Pinned original ClickHouse controller input, never current read authority.
 //! Fresh observations must still match the original settled journal receipt.
 use super::{
-    ClickHouseParticipant, ExpectedAdoption, PolicyTarget, ProcessObserver, TableObservation,
+    ClickHouseParticipant, ExpectedAdoption, ObservedSource, PolicyTarget, ProcessObserver,
+    TableObservation,
 };
 use crate::control_plan::qualification::Artifact;
 use lo_control::{
@@ -38,6 +39,8 @@ struct Command {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Adoption {
+    #[serde(default)]
+    target: PolicyTarget,
     command_user: String,
     policy: String,
     policy_id: String,
@@ -118,7 +121,7 @@ impl Original {
             query_id: self.operation.id(),
             query: std::str::from_utf8(self.operation.body())?,
             command_user: &self.adoption.command_user,
-            target: PolicyTarget::LogicalLogs,
+            target: self.adoption.target,
             policy: &self.adoption.policy,
             policy_id: &self.adoption.policy_id,
             role: &self.adoption.role,
@@ -141,22 +144,40 @@ impl Original {
         journal: Arc<Mutex<ManagedJournal>>,
         qualification: &Artifact,
     ) -> Result<ClickHouseParticipant, Error> {
+        self.observe_participant(
+            config,
+            ObservedSource::Table(Box::new(table)),
+            process,
+            journal,
+        )?
+        .with_qualification(qualification)
+    }
+
+    /// Reopen the original settled command against a fresh observed source.
+    /// This observer requires independent qualification before release.
+    pub fn observe_participant(
+        &self,
+        config: tokio_postgres::Config,
+        source: ObservedSource,
+        process: ProcessObserver,
+        journal: Arc<Mutex<ManagedJournal>>,
+    ) -> Result<ClickHouseParticipant, Error> {
+        source.verify_policy_target(self.adoption.target)?;
         let binding = {
             let guard = journal
                 .try_lock()
                 .map_err(|_| "Original ClickHouse controller is busy or unavailable")?;
             self.original_binding(&guard)?
         };
-        ClickHouseParticipant::connect(
+        ClickHouseParticipant::connect_source(
             config,
             &self.expected()?,
-            table,
+            source,
             process,
             journal,
             self.operation.clone(),
             &binding,
-        )?
-        .with_qualification(qualification)
+        )
     }
 }
 fn uuid(value: &str) -> bool {
@@ -204,6 +225,17 @@ mod tests {
         assert_eq!(expected.policy, "retained_filter");
         assert_eq!(expected.role, "team_dmz");
         assert_eq!(expected.target, super::super::PolicyTarget::LogicalLogs);
+    }
+    #[test]
+    fn cold_target_must_be_named_in_the_pinned_original_adoption() {
+        let mut value = document();
+        value["operation"]["command"] =
+            json!(COMMAND.replace("logs.events_ice_v", "ice.`logs.events_cold`"));
+        value["adoption"]["target"] = json!("iceberg_cold");
+        let cold = read(&value).unwrap();
+        assert_eq!(cold.expected().unwrap().target, PolicyTarget::IcebergCold);
+        value["adoption"]["target"] = json!("ice.logs.events_cold");
+        assert!(read(&value).is_err());
     }
     #[test]
     fn pin_bounds_duplicates_and_serialized_observations_are_refused() {

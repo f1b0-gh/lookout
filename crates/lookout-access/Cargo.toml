@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+lookout-native = { path = "../lookout-native" }
 lo-gnap-jwt.workspace = true
 lo-control.workspace = true
 lo-pdp.workspace = true
@@ -35,7 +36,6 @@ lookout-policy-fields = { path = "../lookout-policy-fields" }
 lookout-query = { path = "../lookout-query" }
 lookout-policy-sql = { path = "../lookout-policy-sql" }
 tokio-postgres.workspace = true
-lookout-native = { path = "../lookout-native" }
 lo-policy-journal.workspace = true
 lo-storage-slatedb.workspace = true
 lo-gnap-host.workspace = true

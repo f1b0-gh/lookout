@@ -1,7 +1,8 @@
 //! Bounded Docker Engine metadata over the operator-selected local Unix socket.
 use super::{Error, Inspection, Network, ProcessEngine, Topology, select};
 use reqwest::{Client, redirect::Policy};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 use tokio::time::Instant;
 
@@ -16,6 +17,16 @@ struct Container {
     config: Config,
     state: State,
     network_settings: Networks,
+}
+/// The same four Docker fields selected by the CLI inspection template.
+/// Keep their complete JSON values for the existing canonical configuration digest.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ServiceFields {
+    config: Value,
+    path: Value,
+    args: Value,
+    mounts: Value,
 }
 #[derive(Deserialize)]
 struct Config {
@@ -104,6 +115,15 @@ impl Engine {
         Ok(observed)
     }
 
+    pub(super) async fn configuration(
+        &self,
+        name: &str,
+        deadline: Instant,
+    ) -> Result<Value, Error> {
+        let fields: ServiceFields = self.get(name, "json", deadline).await?;
+        Ok(serde_json::to_value(fields)?)
+    }
+
     pub(super) async fn topology(
         &self,
         name: &str,
@@ -134,6 +154,21 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_preserves_exact_cli_fields_and_refuses_incomplete_inspection() {
+        let cli = serde_json::json!({"Config":{"Env":["K=V"],"Cmd":null},"Args":[],
+            "Path":"java","Mounts":[{"Type":"bind","RW":false,"Driver":""}]});
+        let mut engine = cli.clone();
+        engine["State"] = serde_json::json!({"Running":true});
+        let fields: ServiceFields = serde_json::from_value(engine.clone()).unwrap();
+        assert_eq!(serde_json::to_value(fields).unwrap(), cli);
+        for key in ["Config", "Path", "Args", "Mounts"] {
+            let mut missing = engine.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<ServiceFields>(missing).is_err());
+        }
+    }
 
     #[test]
     #[ignore = "uses the host's explicitly selected local Docker socket"]

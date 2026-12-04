@@ -1,6 +1,7 @@
 //! A catalogue is projected from the same qualified native schema as execution.
 use super::*;
 use serde::Serialize;
+use tokio::time::Instant;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CatalogueColumn {
@@ -212,13 +213,7 @@ impl Executor {
                 })),
             };
             let prepared = self
-                .prepare(
-                    &mut conn.client,
-                    &authority,
-                    &policy,
-                    lease.work_deadline(),
-                    projection,
-                )
+                .prepare(&mut conn.client, &authority, &policy, lease, projection)
                 .await?;
             if prepared.target.hunt_table_identity() != expected.hunt_target()
                 || prepared.target.admitted_hot_group() != Some(group)
@@ -455,7 +450,7 @@ impl Executor {
                     &mut connection.client,
                     &authority,
                     &policy,
-                    lease.work_deadline(),
+                    &lease,
                     projection,
                 )
                 .await?;

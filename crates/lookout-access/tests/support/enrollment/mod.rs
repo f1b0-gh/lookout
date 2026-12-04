@@ -1,5 +1,6 @@
 //! Signed configuration/resource composition with a synthetic fenced source.
 //! This proves lifecycle binding, not native PostgreSQL/ClickHouse qualification.
+mod cold_pin;
 #[allow(dead_code)]
 mod lab;
 pub mod native_api;
@@ -158,6 +159,8 @@ pub async fn check(
     lab::select_at(&manager, 0, Some(&revision), lab.base).await;
     let selected = Arc::new(manager.prepare_active("controller-a").await?);
     let operation = &lab.operations[0];
+    // Prepare the binary-bound plan before the controller's original proof clock starts.
+    lookout_native::control_plan::release(operation.clone())?;
     let token = lab.issue(operation).await;
     let proof = lab
         .proof(
@@ -219,6 +222,11 @@ pub async fn check(
             .await?,
         7
     );
+    let cold = selected_lease(host, alice, grant, compiler, mapping)
+        .await?
+        .enroll(parent.clone())?;
+    cold_pin::withdraw_before_output(cold).await?;
+    assert!(!parent.is_closed());
     // A native signed event must remain attached through enrolled publication.
     // Fixture signing proves the receiver/lease boundary, not deployed delivery.
     let watched = selected_lease(host, alice, grant, compiler, mapping)

@@ -28,7 +28,7 @@ const MAX_SNAPSHOTS: usize = 1024;
 /// Trusted host configuration, without connection tasks or observed authority.
 /// Transfer this into a worker and connect there. Credentials are deliberately
 /// neither Debug nor Serialize; historical evidence cannot restore this value.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CatalogConfiguration {
     endpoint: SocketAddr,
     url: reqwest::Url,
@@ -202,7 +202,7 @@ fn iceberg_v2(version: &u64) -> bool {
 
 /// A selected snapshot, including its original metadata observation for receipts.
 /// Private fields prevent construction from a caller-supplied snapshot number.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SnapshotPin {
     source: Identity,
     snapshot_id: i64,

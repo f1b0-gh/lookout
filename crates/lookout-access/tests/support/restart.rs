@@ -80,11 +80,27 @@ pub fn clock_epoch() -> Result<Option<std::time::SystemTime>> {
     ))
 }
 pub fn material() -> Result<Option<native::Fixture>> {
-    let Some(context) = context()? else {
-        return Ok(None);
+    let (directory, pinned) = match context()? {
+        Some(context) => (context.directory, false),
+        None => match std::env::var_os("LOOKOUT_TEST_TRUST_DIRECTORY") {
+            Some(path) => (PathBuf::from(path), true),
+            None => return Ok(None),
+        },
     };
-    let bytes = read_json(&context.directory.join("application.json"))?;
-    let checkpoint = read_json(&context.directory.join("trusted-checkpoint.json"))?;
+    assert!(directory.starts_with("/tmp/lookout/") && directory.canonicalize()? == directory);
+    let read = |name, pin| -> Result<Value> {
+        let path = directory.join(name);
+        if !pinned {
+            return read_json(&path);
+        }
+        use sha2::{Digest, Sha256};
+        assert!(std::fs::metadata(&path)?.len() <= 1024 * 1024);
+        let bytes = std::fs::read(path)?;
+        assert_eq!(format!("{:x}", Sha256::digest(&bytes)), std::env::var(pin)?);
+        Ok(serde_json::from_slice(&bytes)?)
+    };
+    let bytes = read("application.json", "LOOKOUT_TEST_APPLICATION_SHA256")?;
+    let checkpoint = read("trusted-checkpoint.json", "LOOKOUT_TEST_CHECKPOINT_SHA256")?;
     // The checkpoint is retained by the parent, independently of query receipts.
     // Do not derive a new current head or lifetime from the historical KEL.
     Ok(Some(native::Fixture {
@@ -114,6 +130,29 @@ pub fn material() -> Result<Option<native::Fixture>> {
                 .ok_or("checkpoint expiry")?,
         },
     }))
+}
+pub fn local_material() -> Result<native::Fixture> {
+    match material()? {
+        Some(material) => Ok(material),
+        None => Ok(native::Fixture::new()?),
+    }
+}
+pub fn save_material(directory: &Path, material: &native::Fixture) -> Result<()> {
+    write(
+        &directory.join("application.json"),
+        &serde_json::to_vec(&json!({
+            "keyset":material.set.encode(), "binding":material.binding.encode(), "events":material.kel,
+        }))?,
+    )?;
+    write(
+        &directory.join("trusted-checkpoint.json"),
+        &serde_json::to_vec(&json!({
+            "aid":material.checkpoint.aid.0, "sequence":material.checkpoint.head.0.0,
+            "head":material.checkpoint.head.1, "observed_at":material.checkpoint.observed_at,
+            "valid_until":material.checkpoint.valid_until,
+        }))?,
+    )?;
+    Ok(())
 }
 pub fn save_session(session: &lookout_auth::Session) -> Result<()> {
     if let Some(context) = context()? {
@@ -192,20 +231,7 @@ pub async fn check() -> Result<()> {
     std::fs::create_dir(&directory)?;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
     let material = native::Fixture::new()?;
-    write(
-        &directory.join("application.json"),
-        &serde_json::to_vec(&json!({
-            "keyset":material.set.encode(), "binding":material.binding.encode(), "events":material.kel,
-        }))?,
-    )?;
-    write(
-        &directory.join("trusted-checkpoint.json"),
-        &serde_json::to_vec(&json!({
-            "aid":material.checkpoint.aid.0, "sequence":material.checkpoint.head.0.0,
-            "head":material.checkpoint.head.1, "observed_at":material.checkpoint.observed_at,
-            "valid_until":material.checkpoint.valid_until,
-        }))?,
-    )?;
+    save_material(&directory, &material)?;
     drop(material);
     let clock = Arc::new(Clock {
         started: std::time::Instant::now(),

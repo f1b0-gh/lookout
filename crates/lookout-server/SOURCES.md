@@ -120,6 +120,58 @@ does not qualify arbitrary schemas, transports or FDWs. The current loopback
 transport, schema/field proofs, full-pushdown plan validation and terminal result
 checks remain mandatory. Unsupported profiles fail startup.
 
+The **`pg_clickhouse_iceberg` profile** binds the restricted pg_clickhouse
+connection to the cold-only `logs.events_ice_v` view over the `logs.events_cold`
+table in the `ice` database. The independently pinned participant configuration
+must set `adoption.target` to `iceberg_cold`. Existing MergeTree and wildcard
+adoptions use `logical_logs`, the default for original documents that omit the
+field. The source loader checks the role and policy target against the original
+document before opening the participant journal.
+
+Set `source.iceberg` in the private source descriptor as shown below. Supply the
+real container names and numeric private IPv4 addresses observed by the same
+local Docker daemon as the query engine.
+
+```json
+{
+  "service_root": "/absolute/private/services",
+  "catalog_bearer": {"path": "/absolute/private/catalog-token", "sha256": "<approved SHA-256>"},
+  "services": [
+    {"kind": "rustfs", "container": "rustfs", "address": "172.20.0.2"},
+    {"kind": "ice-catalog", "container": "ice-rest", "address": "172.20.0.3"},
+    {"kind": "storage-proxy", "container": "storage-proxy", "address": "172.20.0.4"}
+  ]
+}
+```
+
+The service root is a private canonical directory containing the catalog's
+read-only YAML mount and the storage proxy's read-only script. The bearer file
+contains the catalog token. The observers bind both service upstreams to the
+same RustFS instance and derive the catalog and proxy HTTP endpoints from their
+observed addresses (ports 5000 and 8080). Setting `metadata_transport` to
+`engine_api` loads all three service configurations from the local Docker socket.
+Both transports recheck the original mount contents on each capture.
+The reader checks the native view,
+catalog route, table schema, partition specification and sort order against
+the qualified graph. The original journal must contain its matching Applied
+terminal. To check the current observer twice with the actual server executable,
+export the private `source` section on its own and run the following command.
+
+```sh
+printf 'current\nquit\n' | lookout-server probe-native /absolute/private/native-source.json
+```
+
+The first response gives the qualification candidate, original requirement,
+observed participant state and writer-exclusion result. The second reports
+whether that same observer remains current. Serving also requires an independently
+pinned qualification artifact for that binary and target, an approved release
+and current analyst authority.
+
+At request admission the catalog reader selects a private snapshot. The query
+transaction must install that exact snapshot and verify it against the native
+graph. The supported private local service deployment requires Antalya
+26.6.8.20004.altinityantalya for its nanosecond v3 graph.
+
 The explicit **`pg_wildcard` profile** uses pg_wildcard 0.2.3 and the framed
 Antalya 26.8.34.20001 build. It retains the original ClickHouse participant,
 journal, current analyst policy and release authority. It is a separate FDW
@@ -193,9 +245,16 @@ dialect in `sql-scope` and supply signed `Int64` Unix nanoseconds for the
 `scope_from_ns` and `scope_to_ns` parameters. The window includes its lower bound and
 excludes its upper bound. Pinned file-index consumers use
 `compile_with_pinned_search_index_nanos` for file exclusions and evaluate
-the full time predicate on the remaining files. The server requires its cold
-snapshot observer to join the original publication authority before it can
-serve a cold query. [Compiler](../lookout-sql/src/main.rs) · [Server execution guard](../lookout-executor/src/lib.rs)
+the full time predicate on the remaining files. The PostgreSQL executor accepts
+microsecond-aligned bounds. It sets the chosen Iceberg snapshot in the restricted
+FDW transaction before planning. Its protected receipt includes the table identity,
+snapshot ID, manifest location and original metadata digest under `iceberg_snapshot`.
+
+The original GNAP request keeps the catalog observer through case storage and
+response delivery. Each guarded write checks that the original snapshot is still
+retained alongside the current analyst and native source authority. A newer head
+may coexist with the original snapshot. Loss of the pin closes that request.
+[Compiler](../lookout-sql/src/main.rs) · [Executor](../lookout-executor/src/lib.rs) · [Publication guard](../lookout-access/src/enrolled.rs)
 
 ## Text-to-SQL configuration
 

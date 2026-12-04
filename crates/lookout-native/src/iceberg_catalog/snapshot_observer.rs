@@ -28,6 +28,7 @@ pub struct SnapshotObserver {
     sender: SyncSender<Request>,
     closed: Arc<AtomicBool>,
     pin: Arc<SnapshotPin>,
+    catalog: Arc<CatalogConfiguration>,
 }
 impl SnapshotObserver {
     pub fn connect(
@@ -43,6 +44,8 @@ impl SnapshotObserver {
         let pin = Arc::new(pin);
         let worker_closed = closed.clone();
         let worker_pin = pin.clone();
+        let catalog = Arc::new(configuration);
+        let worker_catalog = catalog.clone();
         std::thread::Builder::new()
             .name("sqlcoord-snapshot-observer".into())
             .spawn(move || {
@@ -51,7 +54,7 @@ impl SnapshotObserver {
                         .enable_all()
                         .build()
                         .map_err(|_| Error::Transport)?;
-                    let reader = runtime.block_on(async { configuration.connect() })?;
+                    let reader = runtime.block_on(async { worker_catalog.connect() })?;
                     while let Ok(Request::Check(check)) = receiver.recv() {
                         if worker_closed.load(Ordering::Acquire) {
                             break;
@@ -84,6 +87,7 @@ impl SnapshotObserver {
             sender,
             closed,
             pin,
+            catalog,
         };
         observer.current(deadline)?;
         Ok(observer)
@@ -91,6 +95,10 @@ impl SnapshotObserver {
 
     pub fn pin(&self) -> &SnapshotPin {
         &self.pin
+    }
+
+    pub fn observes_same_pin(&self, other: &Self) -> bool {
+        self.catalog == other.catalog && self.pin == other.pin
     }
 
     pub fn close(&self) {

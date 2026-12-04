@@ -13,6 +13,15 @@ use lookout_policy_fields::FieldDefinition;
 use serde_json::json;
 use std::sync::Arc;
 
+#[path = "cold_query.rs"]
+mod cold_query;
+
+pub(super) const COLD_BODY: &str = r#"{"sql":"SELECT event_id,owner FROM logs ORDER BY event_id","from":"2026-10-09T10:00:00.123456Z","to":"2026-10-09T10:00:00.123457Z"}"#;
+
+pub(super) fn cold() -> bool {
+    std::env::var("LOOKOUT_NATIVE_PROFILE").as_deref() == Ok("pg_clickhouse_iceberg")
+}
+
 pub fn fields() -> FieldDefinition {
     let host = std::env::var("LOOKOUT_HUNT_HOST").as_deref() == Ok("1");
     let destination = std::env::var("LOOKOUT_HUNT_RANK_DESTINATION_IP").as_deref() == Ok("1");
@@ -26,6 +35,10 @@ pub fn fields() -> FieldDefinition {
         "permit(principal,action,resource) when {resource.classification == \"public\"};"
     };
     let mut columns = json!({"id":"public","owner":"public","src_ip":"public","message":"sensitive","host_group":"public","tier":"public","ts":"public"});
+    if cold() {
+        columns.as_object_mut().unwrap().remove("id");
+        columns["event_id"] = json!("public");
+    }
     if destination {
         columns["dst_ip"] = json!("sensitive");
     }
@@ -190,6 +203,12 @@ pub async fn check(
         mapping_copy()?,
         fields(),
     )?;
+    if cold() {
+        let body = COLD_BODY.as_bytes();
+        let lease = admitted(host, alice, grant, compiler, mapping, parent, body).await?;
+        cold_query::check(&executor, lease, body, &directory).await?;
+        return Ok(());
+    }
     let body = br#"{"sql":"SELECT id,owner FROM logs ORDER BY id LIMIT 5","from":"2026-11-27T10:00:00Z","to":"2026-11-27T10:01:00Z"}"#;
     let lease = admitted(host, alice, grant, compiler, mapping, parent.clone(), body).await?;
     eprintln!(

@@ -83,7 +83,7 @@ impl ClickHouseParticipant {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn connect_source(
+    pub(super) fn connect_source(
         config: Config,
         expected: &ExpectedAdoption<'_>,
         source: NativeSource,

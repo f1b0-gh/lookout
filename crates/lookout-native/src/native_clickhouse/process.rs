@@ -56,7 +56,7 @@ impl LocalDocker {
         })
     }
 
-    /// Read inspect and top from the same local daemon through its bounded Engine API.
+    /// Read process identity, topology and service configuration through the bounded local Engine API.
     pub fn with_engine_metadata(mut self) -> Result<Self, Error> {
         self.engine = Some(engine::Engine::new(&self.socket)?);
         Ok(self)
@@ -145,22 +145,25 @@ impl LocalDocker {
             .service_root
             .as_ref()
             .ok_or("Explicit owned service configuration root required")?;
-        let format = r#"{"Config":{{json .Config}},"Path":{{json .Path}},"Args":{{json .Args}},"Mounts":{{json .Mounts}}}"#;
-        let bytes = self
-            .command(
-                &[
-                    "inspect",
-                    "--type",
-                    "container",
-                    "--format",
-                    format,
-                    container,
-                ],
-                deadline,
-            )
-            .await?;
-        let value =
-            serde_json::from_str(&bytes).map_err(|_| "Service metadata encoding is invalid")?;
+        let value = if let Some(api) = &self.engine {
+            api.configuration(container, deadline).await?
+        } else {
+            let format = r#"{"Config":{{json .Config}},"Path":{{json .Path}},"Args":{{json .Args}},"Mounts":{{json .Mounts}}}"#;
+            let bytes = self
+                .command(
+                    &[
+                        "inspect",
+                        "--type",
+                        "container",
+                        "--format",
+                        format,
+                        container,
+                    ],
+                    deadline,
+                )
+                .await?;
+            serde_json::from_str(&bytes).map_err(|_| "Service metadata encoding is invalid")?
+        };
         configuration::inspect(value, engine, root).map(Some)
     }
     async fn topology(
