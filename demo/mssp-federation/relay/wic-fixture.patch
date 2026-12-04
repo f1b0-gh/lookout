@@ -1,0 +1,122 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 5da34145..4dfe64dd 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4013,6 +4013,26 @@ dependencies = [
+  "zeroize",
+ ]
+ 
++[[package]]
++name = "mssp-wic-fixture"
++version = "0.1.0"
++dependencies = [
++ "getrandom 0.4.3",
++ "lo-crypto-profiles",
++ "lo-did",
++ "lo-hop",
++ "lo-hsm",
++ "lo-hsm-vault",
++ "lo-kernel",
++ "lo-proxy",
++ "lo-routing",
++ "lo-storage",
++ "lo-temp",
++ "lo-x509",
++ "serde_json",
++ "tokio",
++]
++
+ [[package]]
+ name = "new_debug_unreachable"
+ version = "1.0.6"
+diff --git a/Cargo.toml b/Cargo.toml
+index 399f28c5..754ec98a 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -85,7 +85,7 @@
+ 
+ [workspace]
+ "resolver" = "2"
+-"members" = ["crates/lo-acme", "crates/lo-acme-http", "crates/lo-appkey", "crates/lo-attestation", "crates/lo-attestation-host", "crates/lo-bom", "crates/lo-certmanager", "crates/lo-consensus", "crates/lo-did", "crates/lo-did-web", "crates/lo-durable", "crates/lo-events", "crates/lo-hop", "crates/lo-hsm", "crates/lo-hsm-vault", "crates/lo-kernel", "crates/lo-keyset", "crates/lo-mtc", "crates/lo-proxy", "crates/lo-registry", "crates/lo-sdk-rust", "crates/lo-sig-appkey", "crates/lo-spiffe", "crates/lo-storage", "crates/lo-storage-fs", "crates/lo-storage-s2", "crates/lo-storage-slatedb", "crates/lo-x509", "crates/lo-x509-lifecycle"]
++"members" = ["crates/mssp-wic-fixture", "crates/lo-acme", "crates/lo-acme-http", "crates/lo-appkey", "crates/lo-attestation", "crates/lo-attestation-host", "crates/lo-bom", "crates/lo-certmanager", "crates/lo-consensus", "crates/lo-did", "crates/lo-did-web", "crates/lo-durable", "crates/lo-events", "crates/lo-hop", "crates/lo-hsm", "crates/lo-hsm-vault", "crates/lo-kernel", "crates/lo-keyset", "crates/lo-mtc", "crates/lo-proxy", "crates/lo-registry", "crates/lo-sdk-rust", "crates/lo-sig-appkey", "crates/lo-spiffe", "crates/lo-storage", "crates/lo-storage-fs", "crates/lo-storage-s2", "crates/lo-storage-slatedb", "crates/lo-x509", "crates/lo-x509-lifecycle"]
+ "exclude" = ["vendor/mysticeti", "vendor/slh-dsa", "vendor/pingora-proxy-0.9.0"]
+ 
+ [workspace.package]
+diff --git a/crates/lo-hop/tests/wic_rendezvous_process.rs b/crates/lo-hop/tests/wic_rendezvous_process.rs
+index e484a962..d78d9461 100644
+--- a/crates/lo-hop/tests/wic_rendezvous_process.rs
++++ b/crates/lo-hop/tests/wic_rendezvous_process.rs
+@@ -13,6 +13,8 @@ mod network;
+ mod observations;
+ #[path = "wic_rendezvous_process/peer.rs"]
+ mod peer;
++#[path = "wic_rendezvous_process/pivot.rs"]
++mod pivot;
+ #[path = "wic_rendezvous_process/protection.rs"]
+ mod protection;
+ #[path = "wic_rendezvous_process/relay.rs"]
+@@ -86,6 +88,10 @@ impl Process {
+             .env("TMPDIR", &directory)
+             .stdout(output.try_clone().unwrap())
+             .stderr(output);
++        command.env_remove("MSSP_RELAY_TRANSCRIPT");
++        if role != "service" {
++            command.env_remove("MSSP_RELAY_BACKEND");
++        }
+         if let Some(previous) = previous {
+             command.env(protection::ROLE_PREVIOUS, previous);
+         }
+@@ -223,6 +229,14 @@ fn independent_wic_processes_refuse_substitution_and_preserve_half_close() {
+     );
+     let client = read_json(root.join("client/result.json"));
+     let service = read_json(root.join("service/result.json"));
++    if !crashing {
++        let transcript = &client["application"];
++        assert_eq!(transcript, &service["application"]);
++        pivot::verify(transcript);
++        if let Some(path) = std::env::var_os("MSSP_RELAY_TRANSCRIPT") {
++            write_json(path, transcript.clone());
++        }
++    }
+     assert_eq!(client["owner_refused"], true);
+     assert_eq!(client["wrong_workload_refused"], true);
+     assert_eq!(client["failed_admissions"], 1);
+diff --git a/crates/lo-hop/tests/wic_rendezvous_process/peer.rs b/crates/lo-hop/tests/wic_rendezvous_process/peer.rs
+index 31194b1c..5ea3dc87 100644
+--- a/crates/lo-hop/tests/wic_rendezvous_process/peer.rs
++++ b/crates/lo-hop/tests/wic_rendezvous_process/peer.rs
+@@ -53,7 +53,8 @@ pub async fn run(directory: &Path, role: &str, identity: &Identity, pins: &Value
+         );
+         owner_refused = true;
+     }
+-    let service = StreamService::new(b"collector/upload").unwrap();
++    let service = StreamService::new(b"mssp/pivot").unwrap();
++    let mut application = Value::Null;
+     let mut retries = Vec::new();
+     let mut peer = Value::Null;
+     let mut failed_admissions = 0;
+@@ -133,6 +134,7 @@ pub async fn run(directory: &Path, role: &str, identity: &Identity, pins: &Value
+                 crashed = crash::exchange(directory, role, stream, &budget).await;
+                 continue;
+             }
++            application = super::pivot::client(&mut stream).await;
+             stream.write_all(&vec![5; 65536]).await.unwrap();
+             stream.shutdown().await.unwrap();
+             stream.read_to_end(&mut reply).await.unwrap();
+@@ -175,6 +177,7 @@ pub async fn run(directory: &Path, role: &str, identity: &Identity, pins: &Value
+                 crashed = crash::exchange(directory, role, stream, &budget).await;
+                 continue;
+             }
++            application = super::pivot::service(&mut stream).await;
+             let mut bytes = Vec::new();
+             stream.read_to_end(&mut bytes).await.unwrap();
+             assert_eq!(bytes, vec![5; 65536]);
+@@ -188,7 +191,7 @@ pub async fn run(directory: &Path, role: &str, identity: &Identity, pins: &Value
+         directory.join("result.json"),
+         json!({
+             "owner_refused": owner_refused, "wrong_workload_refused": wrong_workload_refused,
+-            "failed_admissions": failed_admissions, "received":received, "reply":String::from_utf8(reply).unwrap(),
++            "application":application, "failed_admissions": failed_admissions, "received":received, "reply":String::from_utf8(reply).unwrap(),
+             "peer":peer, "remaining":budget.available(), "setup_retries":retries, "cut":interrupted, "crash":crashed
+         }),
+     );

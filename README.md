@@ -34,6 +34,10 @@ configuration.** Missing integrations remain unavailable; demo setup never inven
 approvals or silently substitutes query results. The source contract, policy checks
 and original authority journals remain in force when those services are connected.
 
+For a headless MSSP demonstration, follow a 15-minute alert count from two customer
+databases into the triage queue, then trace a signed IP search through the
+rendezvous relay. [Run and present the MSSP federation demo](demo/mssp-federation/README.md)
+
 ## Configuration tools
 
 | Task | Tool / documentation |
