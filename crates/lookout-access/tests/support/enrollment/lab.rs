@@ -290,16 +290,23 @@ impl Lab {
         token: Option<&str>,
         body: Vec<u8>,
     ) -> AuthenticatedRequest {
-        self.proof_by(&self.fixture, method, uri, token, body).await
+        let seconds = if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
+            240
+        } else {
+            30
+        };
+        self.proof_with_lifetime(method, uri, token, body, seconds)
+            .await
     }
-    async fn proof_by(
+    pub(super) async fn proof_with_lifetime(
         &self,
-        fixture: &support::Fixture,
         method: &str,
         uri: &str,
         token: Option<&str>,
         body: Vec<u8>,
+        seconds: i64,
     ) -> AuthenticatedRequest {
+        let fixture = &self.fixture;
         let mut headers = vec![];
         if !body.is_empty() {
             headers.push(("content-type".into(), b"application/json".to_vec()));
@@ -313,11 +320,7 @@ impl Lab {
             RequestEnvelope::new(method, uri, headers, body).unwrap(),
             &signer,
             now,
-            now + if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
-                240
-            } else {
-                30
-            },
+            now + seconds,
             &format!("control-{}", self.nonce.fetch_add(1, Ordering::SeqCst)),
         )
         .unwrap();

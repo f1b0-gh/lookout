@@ -310,11 +310,23 @@ async fn second_analyst_receives_the_saved_evidence_and_note() {
     };
     // The native executor supplies the verified issuer/subject pair. A local
     // subject collision at another issuer must not select Alice's actor row.
+    let membership = store
+        .case_membership_for_identity("https://id.example", "alice", &case)
+        .await
+        .unwrap();
+    assert_eq!(membership.team_id, "00000000-0000-0000-0000-000000000020");
+    assert_eq!(membership.actor_id, alice);
     for (issuer, subject) in [
         ("https://other.example", "alice"),
         ("https://id.example", "eve"),
         ("https://id.example", "unknown"),
     ] {
+        assert!(matches!(
+            store
+                .case_membership_for_identity(issuer, subject, &case)
+                .await,
+            Err(Error::Denied)
+        ));
         assert!(matches!(
             store
                 .record_query_for_identity(issuer, subject, &case, &query)

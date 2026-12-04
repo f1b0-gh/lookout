@@ -10,6 +10,8 @@ let original_identity = std.array.generate (fun _ => 0) 32 in
   source = {
     # Select pg_wildcard only with its separately provisioned and qualified
     # metadata, native type guards and bounded scan contract (SOURCES.md).
+    # For pg_clickhouse_iceberg also set source.iceberg with the service root,
+    # three service specs and pinned catalog bearer shown in SOURCES.md.
     profile = "pg_clickhouse",
     database = pin "/absolute/private/read-database.txt",
     role = "team_dmz",

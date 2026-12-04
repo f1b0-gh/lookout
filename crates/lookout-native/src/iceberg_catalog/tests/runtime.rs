@@ -320,6 +320,13 @@ async fn independent_snapshot_owners_do_not_share_pins_or_failure_latches() {
     let second = SnapshotObserver::connect(reader.configuration(), second, deadline()).unwrap();
     assert_eq!(first.pin().snapshot_id(), 71);
     assert_eq!(second.pin().snapshot_id(), 73);
+    let resumed =
+        SnapshotObserver::connect(reader.configuration(), first.pin().clone(), deadline()).unwrap();
+    assert!(first.observes_same_pin(&resumed));
+    assert!(!first.observes_same_pin(&second));
+    let mirror = Server::start().observer().await;
+    assert_eq!(first.pin(), mirror.pin());
+    assert!(!first.observes_same_pin(&mirror));
     server.retain_first.store(false, Ordering::Release);
     assert_eq!(first.current(deadline()), Err(Error::SnapshotMissing));
     second.current(deadline()).unwrap();

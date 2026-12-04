@@ -29,6 +29,26 @@ fn grouped_reads_require_explicit_snapshot_contract() {
     assert_ne!(opt.status, "row_group_ranges");
 }
 #[test]
+fn nanosecond_read_applies_exact_window_without_microsecond_group_pruning() {
+    let (query, info) = lookout_sql::compile_with_pinned_search_index_nanos(
+        "SELECT message FROM logs WHERE wc_match(message,'*powershell*')",
+        &scopes(),
+        &access(),
+        &Requirements::none(),
+        Some(&index()),
+    )
+    .unwrap();
+    assert!(
+        query
+            .sql
+            .contains("toUnixTimestamp64Nano(ts) >= {scope_from_ns: Int64}")
+    );
+    assert!(query.sql.contains("host_group = 'dmz'") && query.sql.contains("tier = 'cold'"));
+    assert!(!query.sql.contains("fromUnixTimestamp64Micro"));
+    assert_ne!(info.status, "row_group_ranges");
+}
+
+#[test]
 fn each_disjoint_branch_contains_policy_time_and_exact_query_remains_outside() {
     let mut req = Requirements::none();
     req.rows.push(RowRequirement::Equal {

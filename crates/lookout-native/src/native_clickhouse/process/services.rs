@@ -47,26 +47,6 @@ pub struct ServiceSpec {
     pub address: IpAddr,
 }
 
-pub(super) fn validate_specifications(specs: &[ServiceSpec]) -> Result<(), Error> {
-    let mut kinds = BTreeSet::new();
-    let mut names = BTreeSet::new();
-    let mut addresses = BTreeSet::new();
-    if specs.len() != 3 {
-        return Err("Exactly three Iceberg host services required".into());
-    }
-    for spec in specs {
-        let private = matches!(spec.address, IpAddr::V4(ip) if ip.is_private() || ip.is_loopback());
-        if !private
-            || !kinds.insert(spec.kind)
-            || !names.insert(&spec.container)
-            || !addresses.insert(spec.address)
-        {
-            return Err("Distinct closed Iceberg host service profile required".into());
-        }
-    }
-    Ok(())
-}
-
 /// Historical identities only; no Deserialize or authority conversion.
 #[derive(Clone, Serialize)]
 pub struct ServiceIdentity {
@@ -84,12 +64,33 @@ pub struct IcebergServices {
     failed: Arc<AtomicBool>,
 }
 impl IcebergServices {
+    pub fn validate_specifications(specs: &[ServiceSpec]) -> Result<(), Error> {
+        let mut kinds = BTreeSet::new();
+        let mut names = BTreeSet::new();
+        let mut addresses = BTreeSet::new();
+        if specs.len() != 3 {
+            return Err("Exactly three Iceberg host services required".into());
+        }
+        for spec in specs {
+            let private =
+                matches!(spec.address, IpAddr::V4(ip) if ip.is_private() || ip.is_loopback());
+            if !private
+                || !kinds.insert(spec.kind)
+                || !names.insert(&spec.container)
+                || !addresses.insert(spec.address)
+            {
+                return Err("Distinct closed Iceberg host service profile required".into());
+            }
+        }
+        Ok(())
+    }
+
     pub async fn connect(
         host: LocalDocker,
         mut specs: Vec<ServiceSpec>,
         deadline: Instant,
     ) -> Result<Self, Error> {
-        validate_specifications(&specs)?;
+        Self::validate_specifications(&specs)?;
         specs.sort_by_key(|spec| spec.kind);
         let mut specs = specs.into_iter();
         let storage = specs.next().ok_or("Missing storage service")?;

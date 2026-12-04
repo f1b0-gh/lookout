@@ -47,7 +47,22 @@ pub async fn check(
     native_browser: bool,
 ) -> Result<()> {
     let now = clock.now()?;
-    let schema = "entity User { issuer: String, subject: String }; entity Item { owner: String }; action read appliesTo {principal: User, resource: Item, context: {}};";
+    let cold = super::enrollment::native_query::cold();
+    let owner = if cold {
+        "owner?: String"
+    } else {
+        "owner: String"
+    };
+    let schema = format!(
+        "entity User {{ issuer: String, subject: String }}; entity Item {{ {owner} }}; action read appliesTo {{principal: User, resource: Item, context: {{}}}};"
+    );
+    let matches_owner = |value: &str| {
+        if cold {
+            format!("(resource has owner && resource.owner == {value})")
+        } else {
+            format!("resource.owner == {value}")
+        }
+    };
     let mut mapping_value = json!({"version":1,"schema":schema,"resource_type":"Item","host_binding":{
         "version":1,"relation":"logs.events_ice_v","semantics":"soc-log-text-v1","attributes":{"owner":"owner"}
     }});
@@ -65,13 +80,22 @@ pub async fn check(
         || std::env::var("LOOKOUT_HUNT_RANK_DESTINATION_IP").as_deref() == Ok("1")
     {
         // Isolate the missing field grant for Bob in each enrolled profile.
-        "permit(principal, action, resource) when { principal.subject == \"alice\" || principal.subject == \"charlie\" || principal.subject == \"bob\" };"
+        "permit(principal, action, resource) when { principal.subject == \"alice\" || principal.subject == \"charlie\" || principal.subject == \"bob\" };".to_owned()
     } else if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
-        "permit(principal, action, resource) when { principal.subject == \"alice\" || principal.subject == \"charlie\" }; permit(principal, action, resource) when { principal.subject == \"bob\" && resource.owner == \"reviewer\" };"
+        format!(
+            "permit(principal, action, resource) when {{ principal.subject == \"alice\" || principal.subject == \"charlie\" }}; permit(principal, action, resource) when {{ principal.subject == \"bob\" && {} }};",
+            matches_owner("\"reviewer\"")
+        )
     } else if native_api {
-        "permit(principal, action, resource) when { resource.owner == principal.subject || principal.subject == \"bob\" };"
+        format!(
+            "permit(principal, action, resource) when {{ {} || principal.subject == \"bob\" }};",
+            matches_owner("principal.subject")
+        )
     } else {
-        "permit(principal, action, resource) when { resource.owner == principal.subject };"
+        format!(
+            "permit(principal, action, resource) when {{ {} }};",
+            matches_owner("principal.subject")
+        )
     };
     let (valid, activate) = if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
         (now + 900, now + 900)

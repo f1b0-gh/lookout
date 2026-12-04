@@ -11,9 +11,10 @@ mod tests;
 
 /// Closed demo-owned policy locations. Analysts cannot supply identifiers here.
 /// Cold adoption alone never qualifies an external source graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PolicyTarget {
+    #[default]
     LogicalLogs,
     IcebergCold,
 }

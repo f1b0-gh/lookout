@@ -176,3 +176,24 @@ fn clickhouse_nested_sets_keep_their_own_limits() {
     );
     assert!(compiled.sql.ends_with("ORDER BY event_id LIMIT 1"));
 }
+
+#[test]
+fn compile_cold_nanosecond_window_through_cli() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sql-scope"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(br#"{"sql":"SELECT event_id, ts FROM logs","scopes":[{"host_group":"dmz","tier":"cold"}],"engine":"clickhouse-nanos"}"#).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    let row: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let sql = row["sql"].as_str().unwrap();
+    assert!(sql.contains("toUnixTimestamp64Nano(ts) >= {scope_from_ns: Int64}"));
+    assert!(sql.contains("toUnixTimestamp64Nano(ts) < {scope_to_ns: Int64}"));
+    assert!(sql.contains("host_group = 'dmz'") && sql.contains("tier = 'cold'"));
+}

@@ -17,6 +17,9 @@ use std::{
 };
 use tokio_postgres::NoTls;
 
+#[path = "cold_participant.rs"]
+mod cold;
+
 pub(super) async fn command(container: &str, sql: &str) -> Result<String> {
     let output = tokio::process::Command::new("/usr/bin/docker")
         .args([
@@ -78,6 +81,12 @@ pub async fn prepare(
         PathBuf::from("/usr/bin/docker"),
         PathBuf::from("/run/docker.sock"),
     )?;
+    if super::native_query::cold() {
+        return cold::prepare(
+            host, material, clock, config, &container, &directory, release,
+        )
+        .await;
+    }
     let host = if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
         host.with_engine_metadata()?
     } else {
@@ -136,72 +145,13 @@ pub async fn prepare(
         plan = Sha256::digest(serde_json::to_vec(&("observer-qualification-v1", plan))?).into();
     }
     let sql = "ALTER ROW POLICY cap ON logs.events_ice_v USING host_group='dmz' AND tier='hot'";
-    let operation = Operation::new(
-        plan,
-        2,
-        "tenant-a",
-        "https://control.example",
-        "POST",
-        "https://participant.example/remote",
-        Direction::Apply,
-        sql.as_bytes().to_vec(),
-    )?
-    .with_control_revision("native-remote", 0)?;
-    let lab = lab::Lab::for_operations(vec![operation.clone()], material, clock).await;
-    let manager = lab::manager(&lab).await;
-    let first = lab::publish(&lab, &manager, 0, "permit(principal,action,resource);").await;
-    lab::select_at(&manager, 0, Some(&first), lab.base).await;
-    let adopted = lab::publish(&lab, &manager, 1, "permit(principal,action,resource);").await;
-    lab::select_at(&manager, 1, Some(&adopted), lab.base).await;
-    let selected = manager.prepare_active("controller-a").await?;
-    lab.policy.replace(
-        lo_gnap_policy::PolicySnapshot::from_document(selected.control_document()?)?,
-        lab.clock.now()?,
-    )?;
-    let token = lab.issue(&operation).await;
-    let proof = lab
-        .proof(
-            "POST",
-            &operation.endpoint(),
-            Some(token.value.expose()),
-            operation.body().to_vec(),
-        )
-        .await;
-    let mut journal = ManagedJournal::provision(&directory, "native-remote")?;
-    let started = journal
-        .dispatch(
-            &operation,
-            Authority {
-                server: &lab.server,
-                proof: &proof,
-                clock: lab.clock.as_ref(),
-                selected: &selected,
-                provider: &lab.authority,
-            },
-            |_, _| Ok(()),
-            |checked| {
-                std::process::Command::new("/usr/bin/docker")
-                    .args([
-                        "--host",
-                        "unix:///run/docker.sock",
-                        "exec",
-                        &container,
-                        "clickhouse-client",
-                        "--query_id",
-                        checked.id(),
-                        "--query",
-                        std::str::from_utf8(checked.body()).unwrap(),
-                    ])
-                    .spawn()
-                    .unwrap()
-            },
-        )
-        .await?;
-    let binding = started.effect.binding;
-    let ticket = started.effect.ticket;
-    assert!(started.effect.value.wait_with_output()?.status.success());
-    command(&container, "SYSTEM FLUSH LOGS").await?;
-    let journal = Arc::new(Mutex::new(journal));
+    let Dispatch {
+        operation,
+        binding,
+        ticket,
+        journal,
+        lab,
+    } = dispatch(plan, sql, &directory, &container, material, clock).await?;
     let expected = ch::ExpectedAdoption {
         query_id: operation.id(),
         query: sql,
@@ -474,17 +424,6 @@ async fn reopen_wildcard(
     config: tokio_postgres::Config,
     process: ch::ProcessObserver,
 ) -> Result<Arc<ch::ClickHouseParticipant>> {
-    fn pin(name: &str) -> Result<[u8; 32]> {
-        let text = std::env::var(name)?;
-        if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err("Invalid independent native fixture pin".into());
-        }
-        Ok((0..32)
-            .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16))
-            .collect::<std::result::Result<Vec<_>, _>>()?
-            .try_into()
-            .map_err(|_| "pin length")?)
-    }
     let original_path = PathBuf::from(std::env::var("LOOKOUT_NATIVE_ORIGINAL_FILE")?);
     let original = ch::retained::Original::from_document(
         &std::fs::read(&original_path)?,
@@ -520,4 +459,106 @@ async fn reopen_wildcard(
     drop(client);
     driver.await??;
     Ok(Arc::new(participant))
+}
+
+struct Dispatch {
+    operation: Operation,
+    binding: lo_control::journal::Binding,
+    ticket: lo_control::cas::Ticket,
+    journal: Arc<Mutex<ManagedJournal>>,
+    lab: lab::Lab,
+}
+
+async fn dispatch(
+    plan: [u8; 32],
+    sql: &str,
+    directory: &std::path::Path,
+    container: &str,
+    material: Arc<native::Fixture>,
+    clock: Arc<Clock>,
+) -> Result<Dispatch> {
+    let operation = Operation::new(
+        plan,
+        2,
+        "tenant-a",
+        "https://control.example",
+        "POST",
+        "https://participant.example/remote",
+        Direction::Apply,
+        sql.as_bytes().to_vec(),
+    )?
+    .with_control_revision("native-remote", 0)?;
+    let lab = lab::Lab::for_operations(vec![operation.clone()], material, clock).await;
+    let manager = lab::manager(&lab).await;
+    let first = lab::publish(&lab, &manager, 0, "permit(principal,action,resource);").await;
+    lab::select_at(&manager, 0, Some(&first), lab.base).await;
+    let adopted = lab::publish(&lab, &manager, 1, "permit(principal,action,resource);").await;
+    lab::select_at(&manager, 1, Some(&adopted), lab.base).await;
+    let selected = manager.prepare_active("controller-a").await?;
+    lab.policy.replace(
+        lo_gnap_policy::PolicySnapshot::from_document(selected.control_document()?)?,
+        lab.clock.now()?,
+    )?;
+    let token = lab.issue(&operation).await;
+    let proof = lab
+        .proof(
+            "POST",
+            &operation.endpoint(),
+            Some(token.value.expose()),
+            operation.body().to_vec(),
+        )
+        .await;
+    let mut journal = ManagedJournal::provision(directory, "native-remote")?;
+    let started = journal
+        .dispatch(
+            &operation,
+            Authority {
+                server: &lab.server,
+                proof: &proof,
+                clock: lab.clock.as_ref(),
+                selected: &selected,
+                provider: &lab.authority,
+            },
+            |_, _| Ok(()),
+            |checked| {
+                std::process::Command::new("/usr/bin/docker")
+                    .args([
+                        "--host",
+                        "unix:///run/docker.sock",
+                        "exec",
+                        container,
+                        "clickhouse-client",
+                        "--query_id",
+                        checked.id(),
+                        "--query",
+                        std::str::from_utf8(checked.body()).unwrap(),
+                    ])
+                    .spawn()
+                    .unwrap()
+            },
+        )
+        .await?;
+    let binding = started.effect.binding;
+    let ticket = started.effect.ticket;
+    assert!(started.effect.value.wait_with_output()?.status.success());
+    command(container, "SYSTEM FLUSH LOGS").await?;
+    Ok(Dispatch {
+        operation,
+        binding,
+        ticket,
+        journal: Arc::new(Mutex::new(journal)),
+        lab,
+    })
+}
+
+fn pin(name: &str) -> Result<[u8; 32]> {
+    let text = std::env::var(name)?;
+    if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Invalid independent native fixture pin".into());
+    }
+    Ok((0..32)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16))
+        .collect::<std::result::Result<Vec<_>, _>>()?
+        .try_into()
+        .map_err(|_| "pin length")?)
 }

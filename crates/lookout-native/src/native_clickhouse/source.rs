@@ -36,8 +36,9 @@ impl IcebergSource {
     }
 }
 
+/// Native source observed through the restricted PostgreSQL transaction.
 #[derive(Clone)]
-pub(super) enum Source {
+pub enum Source {
     Table(Box<TableObservation>),
     Iceberg(Box<IcebergSource>),
 }

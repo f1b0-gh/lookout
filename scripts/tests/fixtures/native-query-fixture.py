@@ -42,6 +42,10 @@ checks = ['unknown_original_refused', 'unqualified_release_refused',
           'restoration_did_not_revive_owner']
 if env.get('LOOKOUT_NATIVE_PROFILE') == 'pg_wildcard':
     checks.extend(['shadow_collation_refused', 'matcher_drift_refused'])
+cold = env.get('LOOKOUT_NATIVE_PROFILE') == 'pg_clickhouse_iceberg'
+if cold:
+    checks = ['unknown_original_refused','unqualified_release_refused','writer_excluded_while_fenced',
+              'policy_drift_refused','restoration_did_not_revive_owner']
 assert all(record[name] is True for name in checks)
 required, observed = record['requirement'], record['observed']
 assert required['target'] == observed['target']
@@ -63,7 +67,7 @@ observations = {
     'local_exclusion': {'writer_excluded_while_fenced': record['writer_excluded_while_fenced']},
     'correlated_adoption': {'observed': observed, 'terminal_digest': record['terminal_digest'],
         'unknown_original_refused': record['unknown_original_refused'],
-        'unqualified_release_refused': record['unqualified_cohort_release_refused']},
+        'unqualified_release_refused': record['unqualified_release_refused' if cold else 'unqualified_cohort_release_refused']},
 }
 report['results'] = []
 for capability in ['conditional_write','exact_recovery','target_generation','local_exclusion',
@@ -80,10 +84,15 @@ pin = hashlib.sha256(path.read_bytes()).hexdigest()
 (root / 'host-pin.json').write_text(json.dumps({'path':str(path),'sha256':pin,
     'scope':'owned live fixture contract only','campaign':reference}, indent=2)+'\n')
 env.update(LOOKOUT_NATIVE_QUALIFICATION_FILE=str(path), LOOKOUT_NATIVE_QUALIFICATION_SHA256=pin)
-if env.get('LOOKOUT_NATIVE_PROFILE') == 'pg_wildcard':
+if cold or env.get('LOOKOUT_NATIVE_PROFILE') == 'pg_wildcard':
     original = record['original_configuration']
     assert hashlib.sha256(Path(original['path']).read_bytes()).hexdigest() == original['sha256']
     env.update(LOOKOUT_NATIVE_ORIGINAL_FILE=original['path'], LOOKOUT_NATIVE_ORIGINAL_SHA256=original['sha256'], LOOKOUT_NATIVE_ORIGINAL_JOURNAL=record['original_journal'])
+if cold:
+    trust = Path(record['original_journal'])
+    env.update(LOOKOUT_TEST_TRUST_DIRECTORY=str(trust),
+               LOOKOUT_TEST_APPLICATION_SHA256=hashlib.sha256((trust / 'application.json').read_bytes()).hexdigest(),
+               LOOKOUT_TEST_CHECKPOINT_SHA256=hashlib.sha256((trust / 'trusted-checkpoint.json').read_bytes()).hexdigest())
 case = env.get('LOOKOUT_NATIVE_QUERY_CASE', 'both')
 assert case in {'both', 'core', 'api', 'browser', 'browser-core', 'api-browser', 'all', 'restart'}
 if case in {'both', 'api', 'api-browser', 'all'}:

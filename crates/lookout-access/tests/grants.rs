@@ -96,7 +96,7 @@ fn native_participant_binds_original_signed_command() -> Result<()> {
     assert!(std::env::var_os("LOOKOUT_NATIVE_TEST_DATABASE_URL").is_some());
     let runtime = lookout_access::runtime()?;
     runtime.block_on(runtime.spawn(async {
-        let material = Arc::new(native::Fixture::new()?);
+        let material = Arc::new(restart::local_material()?);
         let clock = Arc::new(Clock {
             started: std::time::Instant::now(),
             epoch: None,
@@ -161,12 +161,12 @@ fn native_restart_child() -> Result<()> {
 async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> Result<()> {
     // Provisioning is outside the test's session/proof lifetime, just as at startup.
     let started = std::time::Instant::now();
-    let material = Arc::new(match restart::material()? {
-        Some(material) => material,
-        None => native::Fixture::new()?,
-    });
+    let material = Arc::new(restart::local_material()?);
+    if !native_query && !native_api {
+        enrollment::prepare_release()?;
+    }
     eprintln!(
-        "native public trust fixture prepared in {:?}",
+        "signed fixture startup completed in {:?}",
         started.elapsed()
     );
     let clock = Arc::new(Clock {

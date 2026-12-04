@@ -1,4 +1,5 @@
 //! Operator-owned original native sources. Observation is not release authority.
+mod iceberg;
 use crate::native::files::{PinnedFile, directory};
 use lo_control::{
     cas::Error,
@@ -21,10 +22,28 @@ use std::{
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
-    profile: String,
+    profile: Profile,
+    iceberg: Option<iceberg::Config>,
     database: PinnedFile,
     role: String,
     clickhouse: ClickHouse,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+enum Profile {
+    #[serde(rename = "pg_clickhouse")]
+    MergeTree,
+    #[serde(rename = "pg_wildcard")]
+    Wildcard,
+    #[serde(rename = "pg_clickhouse_iceberg")]
+    Iceberg,
+}
+impl Profile {
+    fn policy_target(self) -> ch::PolicyTarget {
+        match self {
+            Self::MergeTree | Self::Wildcard => ch::PolicyTarget::LogicalLogs,
+            Self::Iceberg => ch::PolicyTarget::IcebergCold,
+        }
+    }
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,7 +102,11 @@ impl Config {
     }
     pub(crate) fn check_demo_source(&self, run: &Path) -> Result<(), Error> {
         let participant = &self.clickhouse.participant;
-        if self.profile != "pg_wildcard"
+        if !matches!(self.profile, Profile::Wildcard | Profile::Iceberg)
+            || self
+                .iceberg
+                .as_ref()
+                .is_some_and(|iceberg| !iceberg.in_run(run))
             || !self.clickhouse.process.container.starts_with("antalya-rs-")
             || !matches!(self.clickhouse.process.engine, Engine::Antalya)
             || [
@@ -95,7 +118,7 @@ impl Config {
             .iter()
             .any(|path| !path.starts_with(run))
         {
-            return Err("Local demo release requires original private pg_wildcard source custody within the same run".into());
+            return Err("Local demo release requires original private native source custody within the same run".into());
         }
         self.validate()
     }
@@ -106,7 +129,10 @@ impl Config {
             IpAddr::V4(address) => address.is_private() || address.is_loopback(),
             IpAddr::V6(address) => address.is_unique_local() || address.is_loopback(),
         };
-        if !matches!(self.profile.as_str(), "pg_clickhouse" | "pg_wildcard")
+        if let Some(iceberg) = &self.iceberg {
+            iceberg.validate()?;
+        }
+        if (self.profile == Profile::Iceberg) != self.iceberg.is_some()
             || !text(&self.role, 63)
             || !text(&participant.id, 128)
             || !text(&participant.journal.domain, 256)
@@ -139,7 +165,7 @@ impl Config {
     /// participant's bounded setup run outside the async scheduler; no listener
     /// or current release authority is created here.
     pub(crate) async fn open(&self) -> Result<Prepared, Error> {
-        let (loaded, table, process) = self.observe_original().await?;
+        let (loaded, source, process) = self.observe_original().await?;
         let database = loaded.database.clone();
         let role = loaded.role.clone();
         let id = loaded.id.clone();
@@ -156,7 +182,8 @@ impl Config {
             )?;
             loaded
                 .original
-                .connect(loaded.database, table, process, loaded.journal, &artifact)
+                .observe_participant(loaded.database, source, process, loaded.journal)?
+                .with_qualification(&artifact)
         })
         .await??;
         let participant = Arc::new(participant);
@@ -175,7 +202,7 @@ impl Config {
     }
     async fn observe_original(
         &self,
-    ) -> Result<(Loaded, ch::TableObservation, ch::ProcessObserver), Error> {
+    ) -> Result<(Loaded, ch::ObservedSource, ch::ProcessObserver), Error> {
         self.validate()?;
         let configuration = self.clone();
         let loaded = tokio::task::spawn_blocking(move || configuration.load()).await??;
@@ -183,21 +210,22 @@ impl Config {
             Engine::Antalya => ch::ProcessEngine::Antalya,
             Engine::Clickhouse => ch::ProcessEngine::ClickHouse,
         };
+        let (host, iceberg) = match &self.iceberg {
+            Some(config) => {
+                let (host, custody) = config.connect(loaded.docker.clone()).await?;
+                (host, Some(custody))
+            }
+            None => (loaded.docker.clone(), None),
+        };
         let process = ch::ProcessObserver::connect(
-            loaded.docker.clone(),
+            host,
             &loaded.process.container,
             engine,
             loaded.process.address,
         )
         .await?;
-        let table = observe_table(
-            &loaded.database,
-            &loaded.role,
-            &loaded.profile,
-            &loaded.original,
-        )
-        .await?;
-        Ok((loaded, table, process))
+        let observed = observe_source(&loaded, self.profile, iceberg).await?;
+        Ok((loaded, observed, process))
     }
 
     /// Open the original terminal receipt and a read-only native observer. This
@@ -205,25 +233,12 @@ impl Config {
     pub(crate) async fn probe(
         &self,
     ) -> Result<(ch::ClickHouseParticipant, Arc<Mutex<ManagedJournal>>), Error> {
-        let (loaded, table, process) = self.observe_original().await?;
+        let (loaded, source, process) = self.observe_original().await?;
         let journal = loaded.journal.clone();
         let observer = tokio::task::spawn_blocking(move || {
-            let binding = {
-                let guard = loaded
-                    .journal
-                    .try_lock()
-                    .map_err(|_| "Original journal is busy")?;
-                loaded.original.original_binding(&guard)?
-            };
-            ch::ClickHouseParticipant::connect(
-                loaded.database,
-                &loaded.original.expected()?,
-                table,
-                process,
-                loaded.journal,
-                loaded.original.operation().clone(),
-                &binding,
-            )
+            loaded
+                .original
+                .observe_participant(loaded.database, source, process, loaded.journal)
         })
         .await??;
         Ok((observer, journal))
@@ -242,8 +257,12 @@ impl Config {
             &participant.configuration.read(65536)?,
             participant.configuration.sha256,
         )?;
-        if original.expected()?.role != self.role {
-            return Err("Configured source role differs from original ClickHouse adoption".into());
+        let expected = original.expected()?;
+        if expected.role != self.role || expected.target != self.profile.policy_target() {
+            return Err(
+                "Configured role or source profile differs from original ClickHouse adoption"
+                    .into(),
+            );
         }
         directory(&participant.journal.path)?;
         let journal = ManagedJournal::open(&participant.journal.path, &participant.journal.domain)?;
@@ -261,7 +280,6 @@ impl Config {
         Ok(Loaded {
             database,
             role: self.role,
-            profile: self.profile,
             id: participant.id,
             original,
             qualification: participant.qualification,
@@ -272,7 +290,6 @@ impl Config {
     }
 }
 struct Loaded {
-    profile: String,
     database: tokio_postgres::Config,
     role: String,
     id: String,
@@ -307,13 +324,13 @@ impl Drop for Driver {
         self.0.abort();
     }
 }
-async fn observe_table(
-    database: &tokio_postgres::Config,
-    role: &str,
-    profile: &str,
-    original: &ch::retained::Original,
-) -> Result<ch::TableObservation, Error> {
-    let (mut client, connection) = database.connect(tokio_postgres::NoTls).await?;
+async fn observe_source(
+    loaded: &Loaded,
+    profile: Profile,
+    iceberg: Option<iceberg::Custody>,
+) -> Result<ch::ObservedSource, Error> {
+    let role = &loaded.role;
+    let (mut client, connection) = loaded.database.connect(tokio_postgres::NoTls).await?;
     let mut driver = Driver(tokio::spawn(async move {
         let _ = connection.await;
     }));
@@ -327,14 +344,21 @@ async fn observe_table(
         ))
         .await?;
         let pg = native_postgres::observe(&tx, "soc_api", role).await?;
-        let remote = if profile == "pg_wildcard" {
-            lookout_native::native_wildcard::observe(&tx, &pg, &original.expected()?).await?
+        let remote = if profile == Profile::Wildcard {
+            lookout_native::native_wildcard::observe(&tx, &pg, &loaded.original.expected()?).await?
         } else {
             ch::observe(&tx, &pg, role).await?
         };
-        let table = ch::observe_table(&tx, &pg, &remote).await?;
+        let source = match iceberg {
+            Some(custody) => {
+                ch::ObservedSource::Iceberg(Box::new(custody.observe(&tx, &pg, &remote).await?))
+            }
+            None => {
+                ch::ObservedSource::Table(Box::new(ch::observe_table(&tx, &pg, &remote).await?))
+            }
+        };
         tx.rollback().await?;
-        Ok(table)
+        Ok(source)
     }
     .await;
     driver.0.abort();
@@ -373,12 +397,7 @@ mod tests {
         );
         let mut changed = value.clone();
         changed["profile"] = "unknown_fdw".into();
-        assert!(
-            serde_json::from_value::<Config>(changed)
-                .unwrap()
-                .validate()
-                .is_err()
-        );
+        assert!(serde_json::from_value::<Config>(changed).is_err());
         let mut changed = value.clone();
         changed["role"] = "bad\nrole".into();
         assert!(
@@ -409,6 +428,60 @@ mod tests {
         let mut changed = value;
         changed["allow_unqualified"] = true.into();
         assert!(serde_json::from_value::<Config>(changed).is_err());
+    }
+    fn cold_configuration() -> Value {
+        let mut value = configuration();
+        value["profile"] = json!("pg_clickhouse_iceberg");
+        value["clickhouse"]["process"]["container"] = json!("antalya-rs-cold");
+        value["iceberg"] = json!({
+            "service_root": "/tmp/lookout/operator/services",
+            "services": [
+                {"kind":"rustfs", "container":"storage", "address":"172.18.0.2"},
+                {"kind":"ice-catalog", "container":"catalog", "address":"172.18.0.3"},
+                {"kind":"storage-proxy", "container":"proxy", "address":"172.18.0.4"}],
+            "catalog_bearer": {"path":"/tmp/lookout/operator/bearer","sha256":vec![5;32]}
+        });
+        value
+    }
+
+    #[test]
+    fn cold_profile_requires_its_service_owners_and_private_catalog_custody() {
+        let cold = cold_configuration();
+        let config: Config = serde_json::from_value(cold.clone()).unwrap();
+        assert!(config.validate().is_ok());
+        let run = Path::new("/tmp/lookout/operator");
+        assert!(config.check_demo_source(run).is_ok());
+        let refused = |v| {
+            crate::native::files::decode::<Config>(&serde_json::to_vec(&v).unwrap())
+                .and_then(|c| c.validate())
+                .is_err()
+        };
+        let mut bad = cold.clone();
+        bad["profile"] = json!("pg_clickhouse");
+        assert!(refused(bad));
+        let mut bad = cold.clone();
+        bad.as_object_mut().unwrap().remove("iceberg");
+        assert!(refused(bad));
+        let mut bad = cold.clone();
+        bad["iceberg"]["services"][2]["kind"] = json!("ice-catalog");
+        assert!(refused(bad));
+        let mut bad = cold.clone();
+        bad["iceberg"]["services"][2]["address"] = json!("203.0.113.1");
+        assert!(refused(bad));
+        let mut bad = cold.clone();
+        bad["iceberg"]["snapshot_id"] = json!(17);
+        assert!(refused(bad));
+        for field in ["service_root", "catalog_bearer"] {
+            let mut bad = cold.clone();
+            let path = if field == "service_root" {
+                &mut bad["iceberg"][field]
+            } else {
+                &mut bad["iceberg"][field]["path"]
+            };
+            *path = json!("/tmp/lookout/other/file");
+            let config: Config = serde_json::from_value(bad).unwrap();
+            assert!(config.check_demo_source(run).is_err());
+        }
     }
     #[test]
     fn process_metadata_transport_defaults_to_cli_and_allows_only_the_local_engine_api() {

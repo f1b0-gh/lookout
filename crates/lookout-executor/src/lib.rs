@@ -32,7 +32,7 @@ use std::{
     },
     time::SystemTime,
 };
-use tokio::{net::TcpStream, task::JoinHandle, time::Instant};
+use tokio::{net::TcpStream, task::JoinHandle};
 use tokio_postgres::{
     Client, Transaction,
     types::{ToSql, Type},
@@ -160,6 +160,11 @@ impl Input {
             return Err(
                 "Query requires bounded SQL and an increasing window of at most 31 days".into(),
             );
+        }
+        if !input.from.timestamp_subsec_nanos().is_multiple_of(1000)
+            || !input.to.timestamp_subsec_nanos().is_multiple_of(1000)
+        {
+            return Err("PostgreSQL TIMESTAMPTZ requires microsecond-aligned bounds".into());
         }
         lookout_sql::validate(&input.sql, Engine::PostgresWildcard)?;
         Ok(input)
@@ -382,7 +387,7 @@ impl Executor {
         let policy = self.policy_for(lease.data_selection()?)?;
         trace.phase("initial-authority");
         let authority = lease
-            .publish(|guard| guard.evidence())
+            .authority_evidence()
             .await
             .map_err(|error| format!("Native query initial authority: {error}"))?;
         // Closed metadata phase: all SQL below is host-owned. No caller closure,
@@ -408,7 +413,7 @@ impl Executor {
                     &mut connection.client,
                     &authority,
                     &policy,
-                    lease.work_deadline(),
+                    &lease,
                     hunt_projection,
                 )
                 .await?;
@@ -558,7 +563,7 @@ impl Executor {
             .await
             .map_err(|error| format!("Native query closing authority: {error}"))?;
         trace.phase("receipt");
-        let receipt = json!({"version":1,"completion":"complete","request":lease.request_evidence(),"operation_id":input.operation_id,
+        let mut receipt = json!({"version":1,"completion":"complete","request":lease.request_evidence(),"operation_id":input.operation_id,
             "sql":input.sql,"executed_sql":statement,"from":input.from,"to":input.to,
             "native_target":native_target,"postgres":postgres,"schema":schema,
             "scopes":scopes,"plan":plan,"remote_sql":remote,
@@ -566,6 +571,9 @@ impl Executor {
             "authority":serde_json::to_value(authority)?,"authority_phase":"before_query",
             "completion_checks":{"native_target":"verified","original_authority":"checked"},"rows":rows.len(),
             "limits":{"rows":201,"bytes":2*1024*1024}});
+        if let Some(pin) = lease.snapshot_pin() {
+            receipt["iceberg_snapshot"] = serde_json::to_value(pin)?;
+        }
         // This is a private staged result, not publication. The closing check
         // freshly verified the original owners after terminal metadata; storage
         // and public delivery must use the same lease at their own point of use.
@@ -580,7 +588,7 @@ impl Executor {
         client: &'a mut Client,
         authority: &lo_control::journal::AuthorityEvidence,
         policy: &ManagedQueryPolicy,
-        deadline: Instant,
+        lease: &EnrolledLease,
         hunt_projection: HuntProjection<'_>,
     ) -> Result<Prepared<'a>> {
         let tx = client.transaction().await?;
@@ -604,17 +612,13 @@ impl Executor {
             authority,
             Some(&self.target),
             kind == "f",
-            None,
-            deadline,
+            lease.snapshot_pin(),
+            lease.work_deadline(),
         )
         .await?
         .ok_or("Native query requires its enrolled target")?;
         if let Some(snapshot) = target.snapshot() {
-            snapshot.close();
-            return Err(
-                "Cold execution requires a snapshot observer joined to publication authority"
-                    .into(),
-            );
+            lease.bind_snapshot(snapshot)?;
         }
         let (fields, catalogue_inventory) = catalogue::inventory(&tx).await?;
         if fields.is_empty() || fields.iter().any(|field| !field.get::<_, bool>(2)) {
@@ -725,6 +729,22 @@ mod recovery_input_tests {
         body["operation_id"] = "00000000-0000-4000-8000-000000000001".into();
         body["rows"] = json!([]);
         assert!(Executor::validate_request(body.to_string().as_bytes()).is_err());
+    }
+    #[test]
+    fn postgres_query_refuses_bounds_that_its_timestamptz_wire_would_round() {
+        let start = "2026-10-09T10:00:00.123456789Z";
+        let end = "2026-10-09T10:00:00.123456790Z";
+        for (from, to) in [
+            (start, end),
+            ("2026-10-09T10:00:00.123456Z", end),
+            (start, "2026-10-09T10:00:00.123457Z"),
+        ] {
+            let body = json!({"sql":"SELECT id FROM logs","from":from,"to":to});
+            assert!(Executor::validate_request(body.to_string().as_bytes()).is_err());
+        }
+        let body = json!({"sql":"SELECT id FROM logs","from":"2026-10-09T10:00:00.123456000Z",
+                         "to":"2026-10-09T10:00:00.123457000Z"});
+        Executor::validate_request(body.to_string().as_bytes()).unwrap();
     }
     #[test]
     fn origin_references_are_bounded_and_cannot_supply_an_attribution() {

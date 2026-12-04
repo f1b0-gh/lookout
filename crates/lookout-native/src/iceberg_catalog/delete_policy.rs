@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Conservative gate for the direct indexed adapter, whose delete execution is
-//! not qualified. This is not a general Iceberg-engine capability statement.
+//! The indexed adapter and v3 cold graph require explicit zero live delete counts.
 pub(super) fn verify(snapshot: &serde_json::Value) -> Result<(), &'static str> {
     for name in [
         "total-delete-files",
@@ -8,9 +7,7 @@ pub(super) fn verify(snapshot: &serde_json::Value) -> Result<(), &'static str> {
         "total-equality-deletes",
     ] {
         if snapshot["summary"][name].as_str() != Some("0") {
-            return Err(
-                "Indexed snapshot requires qualified delete execution; missing or nonzero delete totals",
-            );
+            return Err("Snapshot requires explicit zero live delete totals");
         }
     }
     Ok(())

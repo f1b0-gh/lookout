@@ -32,6 +32,16 @@ impl lookout_api::SourceEnrollment for Enrollment {
             use lo_gnap_db::StoreClock;
             let mut state = self.state.lock().await;
             let now = self.lab.clock.now()?;
+            if native_query::cold() {
+                let parent = state
+                    .current
+                    .as_ref()
+                    .ok_or("missing original cold release")?;
+                if parent.is_closed() || parent.not_after() <= now {
+                    return Err("original cold release expired or closed".into());
+                }
+                return Ok(parent.clone());
+            }
             if let Some(parent) = &state.current
                 && !parent.is_closed()
                 && parent.not_after() > now + 120
@@ -89,7 +99,7 @@ pub async fn check(
     std::fs::create_dir(&directory)?;
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
-    let journal = ManagedJournal::provision(&directory, "release-fixture")?;
+    let mut journal = ManagedJournal::provision(&directory, "release-fixture")?;
     for operation in &lab.operations {
         lookout_native::control_plan::release(operation.clone())?;
     }
@@ -110,6 +120,13 @@ pub async fn check(
         CompilerMapping::from_host_document(mapping.host_document())?,
         native_query::fields(),
     )?;
+    // A fixed server completes its signed source release before accepting a
+    // request. The POST still acquires its own browser and query authorization.
+    let startup_parent = if native_query::cold() {
+        Some(native_query::enroll_current(&lab, &selected, &mut journal).await?)
+    } else {
+        None
+    };
     let reopen_config = case_config.clone();
     let mut service = lookout_api::Service::new(
         auth.clone(),
@@ -127,7 +144,7 @@ pub async fn check(
             selected,
             state: Mutex::new(SourceState {
                 journal,
-                current: None,
+                current: startup_parent,
             }),
             calls: enrollments.clone(),
             share_parent: join,
@@ -155,7 +172,9 @@ pub async fn check(
     }));
     let mut stop = Some(stop);
     let mut server = Some(server);
-    let body = if std::env::var("LOOKOUT_NATIVE_PROFILE").as_deref() == Ok("pg_wildcard") {
+    let body = if native_query::cold() {
+        native_query::COLD_BODY
+    } else if std::env::var("LOOKOUT_NATIVE_PROFILE").as_deref() == Ok("pg_wildcard") {
         r#"{"sql":"SELECT id,owner FROM logs WHERE wc_match(src_ip,'*ed*') ORDER BY id LIMIT 5","from":"2026-11-27T10:00:00Z","to":"2026-11-27T10:01:00Z"}"#
     } else {
         r#"{"sql":"SELECT id,owner FROM logs ORDER BY id LIMIT 5","from":"2026-11-27T10:00:00Z","to":"2026-11-27T10:01:00Z"}"#
@@ -187,6 +206,9 @@ pub async fn check(
       }?;
       let public: Value = serde_json::from_slice(&response.1)?;
       assert_eq!(response.0, reqwest::StatusCode::OK, "native query failed before evidence save");
+      if native_query::cold() {
+          return Ok(response);
+      }
       let command = json!({"query_id":public["id"], "request_key":"native-api-save-1", "label":"Alice source rows", "note":"Observed three rows; investigate their context.", "row_indices":[0,2]});
       let mut saved = None;
       for _ in 0..2 {
@@ -307,12 +329,12 @@ pub async fn check(
     );
     assert_eq!(public["completion"], "complete");
     assert_eq!(public["query"], serde_json::from_str::<Value>(body)?);
-    assert_eq!(
-        public["rows"],
-        json!([
-            {"id":1,"owner":"alice"}, {"id":4,"owner":"alice"}, {"id":5,"owner":"alice"}
-        ])
-    );
+    let expected = if native_query::cold() {
+        json!([{"event_id":"1","owner":"alice"},{"event_id":"2","owner":"alice"}])
+    } else {
+        json!([{"id":1,"owner":"alice"},{"id":4,"owner":"alice"},{"id":5,"owner":"alice"}])
+    };
+    assert_eq!(public["rows"], expected);
     let id = public["id"].as_str().ok_or("execution id")?;
     let stored = cases.client.query_one(
         "SELECT actor_id::text,investigation_id::text,rows,source,policy,scope,completion FROM lookout.query_execution WHERE id=$1::text::uuid", &[&id]
@@ -327,6 +349,18 @@ pub async fn check(
     );
     assert_eq!(stored.get::<_, Value>(2), public["rows"]);
     let source: Value = stored.get(3);
+    if native_query::cold() {
+        let snapshot: i64 = std::env::var("LOOKOUT_COLD_SNAPSHOT")?.parse()?;
+        assert_eq!(source["iceberg_snapshot"]["snapshot_id"], snapshot);
+        assert_eq!(source["iceberg_snapshot"]["source"]["format_version"], 3);
+        assert_eq!(enrollments.load(std::sync::atomic::Ordering::SeqCst), 1);
+        std::fs::write(
+            directory.join("cold-api.json"),
+            serde_json::to_vec_pretty(
+                &json!({"status":status.as_u16(),"public":public,"receipt":source}),
+            )?,
+        )?;
+    }
     let layers = source["policy"]["layers"]
         .as_array()
         .ok_or("protected policy layers")?

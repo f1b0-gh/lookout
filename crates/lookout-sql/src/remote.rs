@@ -394,7 +394,11 @@ fn bound(e: &Expr, expected: &str, wildcard: bool) -> bool {
             expr,
             data_type,
             format: None,
-        } if data_type.to_string() == "DateTime64(6, 'UTC')" => {
+        } if data_type.to_string() == "DateTime64(6, 'UTC')"
+            && timestamp(expected)
+                .split_once('.')
+                .is_none_or(|(_, digits)| digits.len() <= 6) =>
+        {
             matches!(unwrap(expr),Expr::Value(v) if matches!(&v.value,Value::SingleQuotedString(s) if timestamp(s)==timestamp(expected)))
         }
         // A generic plan's p1/p2 names do not certify their binding to PG $1/$2.

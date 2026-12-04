@@ -27,7 +27,7 @@ pub fn compile(
         mapping,
         match engine {
             Engine::Postgres | Engine::PostgresWildcard => Dialect::Postgres,
-            Engine::ClickHouse => Dialect::ClickHouse,
+            Engine::ClickHouse | Engine::ClickHouseNanos => Dialect::ClickHouse,
         },
     )?;
     compile_plan(sql, scopes, engine, native, forbidden, mapping, policy)
@@ -47,7 +47,7 @@ pub fn compile_managed(
 ) -> Result<PolicyQuery, String> {
     let dialect = match engine {
         Engine::Postgres | Engine::PostgresWildcard => Dialect::Postgres,
-        Engine::ClickHouse => Dialect::ClickHouse,
+        Engine::ClickHouse | Engine::ClickHouseNanos => Dialect::ClickHouse,
     };
     compile_plan(
         sql,

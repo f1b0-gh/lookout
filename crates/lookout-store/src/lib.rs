@@ -154,6 +154,10 @@ pub struct Saved {
 pub struct Store {
     client: Client,
 }
+pub struct CaseMembership {
+    pub team_id: String,
+    pub actor_id: String,
+}
 impl Store {
     pub fn new(client: Client) -> Self {
         Self { client }
@@ -268,6 +272,17 @@ impl Store {
         subject: &str,
         case: &str,
     ) -> Result<String> {
+        self.case_membership_for_identity(issuer, subject, case)
+            .await
+            .map(|membership| membership.team_id)
+    }
+    /// Resolve the case team and its active actor from the verified issuer and subject.
+    pub async fn case_membership_for_identity(
+        &self,
+        issuer: &str,
+        subject: &str,
+        case: &str,
+    ) -> Result<CaseMembership> {
         let params: [(&(dyn ToSql + Sync), Type); 3] = [
             (&issuer, Type::TEXT),
             (&subject, Type::TEXT),
@@ -276,7 +291,7 @@ impl Store {
         let rows = self
             .client
             .query_typed(
-                "SELECT i.team_id::text FROM lookout.investigation i
+                "SELECT i.team_id::text, a.id::text FROM lookout.investigation i
              JOIN lookout.membership m ON m.team_id=i.team_id
              JOIN lookout.actor a ON a.id=m.actor_id
              WHERE i.id=$3::text::uuid AND a.issuer=$1 AND a.subject=$2
@@ -284,10 +299,11 @@ impl Store {
                 &params,
             )
             .await?;
-        rows.first()
-            .ok_or(Error::Denied)?
-            .try_get(0)
-            .map_err(Into::into)
+        let row = rows.first().ok_or(Error::Denied)?;
+        Ok(CaseMembership {
+            team_id: row.try_get(0)?,
+            actor_id: row.try_get(1)?,
+        })
     }
     /// Trusted service input: the issuer and subject come from the original
     /// authenticated query, never from a browser-supplied actor identifier.

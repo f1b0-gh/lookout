@@ -11,8 +11,8 @@ use std::{net::SocketAddr, time::Duration};
 use tokio::time::Instant;
 use tokio_postgres::{Transaction, types::Type};
 
-const COLUMNS: &str = "`host_group` Nullable(String), `tier` Nullable(String), `owner` Nullable(String), `src_ip` Nullable(String), `message` String, `ts` DateTime64(6, 'UTC')";
-const PROJECTION: &str = "SQL SECURITY INVOKER AS SELECT toString(event_id) AS event_id, CAST(host_group, 'Nullable(String)') AS host_group, CAST('cold', 'Nullable(String)') AS tier, CAST(owner, 'Nullable(String)') AS owner, CAST(src_ip, 'Nullable(String)') AS src_ip, toString(message) AS message, toDateTime64(ts, 6, 'UTC') AS ts FROM ice.`logs.events_cold`";
+const COLUMNS: &str = "`host_group` Nullable(String), `tier` Nullable(String), `owner` Nullable(String), `src_ip` Nullable(String), `message` String";
+const PROJECTION: &str = "SQL SECURITY INVOKER AS SELECT toString(event_id) AS event_id, CAST(host_group, 'Nullable(String)') AS host_group, CAST('cold', 'Nullable(String)') AS tier, CAST(owner, 'Nullable(String)') AS owner, CAST(src_ip, 'Nullable(String)') AS src_ip, toString(message) AS message";
 const QUERY: &str = "(SELECT toInt32(0) AS section,toJSONString(tuple(toString(uuid),engine,if(length(create_table_query)<=16384,create_table_query,''))) AS document FROM system.tables WHERE database='logs' AND name='events_ice_v' LIMIT 2) UNION ALL \
     (SELECT toInt32(1) AS section,toJSONString(tuple(toString(uuid),engine,if(length(create_table_query)<=16384,create_table_query,''))) AS document FROM system.tables WHERE database='ice' AND name='logs.events_cold' LIMIT 2) UNION ALL \
     (SELECT toInt32(2) AS section,toJSONString(tuple(engine,if(length(engine_full)<=16384,engine_full,''))) AS document FROM system.databases WHERE name='ice' LIMIT 2) UNION ALL \
@@ -99,22 +99,18 @@ impl NativeGraph {
         // projection must agree; accepting an arbitrary extra expression would
         // let a view manufacture the alert pivot key. Both complete definitions
         // remain part of the original graph digest and qualification identity.
-        let host_projection =
-            PROJECTION.replace(" AS ts FROM", " AS ts, toString(host) AS host FROM");
-        let host = value.view.2
-            == format!(
-                "CREATE VIEW logs.events_ice_v (`event_id` String, {COLUMNS}, `host` String) {host_projection}"
-            );
-        let columns = if host {
-            format!("{COLUMNS}, `host` String")
-        } else {
-            COLUMNS.to_owned()
-        };
-        let projection = if host {
-            host_projection.as_str()
-        } else {
-            PROJECTION
-        };
+        let nanos = value.nanosecond_ts();
+        if nanos && version != "26.6.8.20004.altinityantalya" {
+            return Err("Unqualified native nanosecond Iceberg version".into());
+        }
+        let scale = if nanos { 9 } else { 6 };
+        let mut columns = format!("{COLUMNS}, `ts` DateTime64({scale}, 'UTC')");
+        let mut projection = format!("{PROJECTION}, toDateTime64(ts, {scale}, 'UTC') AS ts");
+        if value.has_host() {
+            columns.push_str(", `host` String");
+            projection.push_str(", toString(host) AS host");
+        }
+        projection.push_str(" FROM ice.`logs.events_cold`");
         if uuid.len() != 36
             || uuid == "00000000-0000-0000-0000-000000000000"
             || !uuid.bytes().enumerate().all(|(i, b)| {
@@ -151,8 +147,11 @@ impl NativeGraph {
         Ok(value)
     }
 
+    fn nanosecond_ts(&self) -> bool {
+        self.cold.2.contains("`ts` DateTime64(9, 'UTC')")
+    }
+
     fn has_host(&self) -> bool {
-        // This is only called on a fully decoded exact profile above.
         self.view.2.contains("`host` String")
     }
 }
@@ -268,7 +267,22 @@ impl IcebergGraphObservation {
     }
 }
 
-fn catalog_profile(value: &iceberg_catalog::Observation, host: bool) -> Result<(), Error> {
+pub(super) fn catalog_profile(
+    value: &iceberg_catalog::Observation,
+    graph: &NativeGraph,
+    version: &str,
+) -> Result<(), Error> {
+    if value.format_version() == 3 && version != "26.6.8.20004.altinityantalya" {
+        return Err("Iceberg v3 requires a qualified native reader".into());
+    }
+    let time_type = if graph.nanosecond_ts() {
+        if value.format_version() != 3 {
+            return Err("Nanosecond timestamp requires an Iceberg v3 catalog".into());
+        }
+        "timestamptz_ns"
+    } else {
+        "timestamptz"
+    };
     let mut fields: Vec<_> = [
         ("event_id", true, "int"),
         ("host_group", false, "string"),
@@ -276,13 +290,13 @@ fn catalog_profile(value: &iceberg_catalog::Observation, host: bool) -> Result<(
         ("owner", false, "string"),
         ("src_ip", false, "string"),
         ("message", true, "string"),
-        ("ts", true, "timestamptz"),
+        ("ts", true, time_type),
     ]
     .into_iter()
     .enumerate()
     .map(|(i, (name, required, ty))| json!({"id":i+1,"name":name,"required":required,"type":ty}))
     .collect();
-    if host {
+    if graph.has_host() {
         fields.push(json!({"id":8,"name":"host","required":true,"type":"string"}));
     }
     value.verify_profile(
@@ -353,13 +367,13 @@ async fn observe_graph(
         let origin = original.refresh(tx, pg).await?;
         let before = native(tx, &origin, reader.endpoint(), storage, pin).await?;
         let catalog_before = reader.observe(bound).await?;
-        catalog_profile(&catalog_before, before.has_host())?;
+        catalog_profile(&catalog_before, &before, &origin.native_version)?;
         if let Some(pin) = pin {
             catalog_before.verify(pin)?;
         }
         let after = native(tx, &origin, reader.endpoint(), storage, pin).await?;
         let catalog_after = reader.observe(bound).await?;
-        catalog_profile(&catalog_after, after.has_host())?;
+        catalog_profile(&catalog_after, &after, &origin.native_version)?;
         if let Some(pin) = pin {
             catalog_after.verify(pin)?;
         }

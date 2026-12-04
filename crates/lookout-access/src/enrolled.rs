@@ -6,6 +6,7 @@ use lo_control::journal::{
 };
 use lo_pdp_sdk::ActivePolicyFence;
 use lookout_auth::Session;
+use lookout_native::iceberg_catalog::{SnapshotObserver, SnapshotPin};
 use serde_json::Value;
 use std::{future::Future, sync::Arc, time::Duration};
 use tokio::time::Instant;
@@ -20,6 +21,7 @@ pub struct EnrolledLease {
     resource: ResourceObservation<'static>,
     request_evidence: Value,
     events: std::sync::OnceLock<crate::security_events::Watch>,
+    snapshot: std::sync::OnceLock<SnapshotObserver>,
 }
 
 /// Borrowed final checks while the browser session and original source fences
@@ -40,6 +42,14 @@ impl EnrolledGuard<'_> {
     pub fn check(&self) -> Result<()> {
         self.check_host()?;
         self.native.check().map_err(|_| Error::Denied)?;
+        self.check_snapshot_and_host()
+    }
+    fn check_snapshot_and_host(&self) -> Result<()> {
+        if let Some(observer) = self.owner.snapshot.get() {
+            observer
+                .current(self.owner.work_deadline())
+                .map_err(|_| Error::Denied)?;
+        }
         self.check_host()
     }
     /// Historical native/configuration/resource witness; not transferable authority.
@@ -50,7 +60,7 @@ impl EnrolledGuard<'_> {
         // participants before and after capture/encoding. Bracket it with our
         // independent host/business checks, without duplicating native scans.
         let evidence = self.native.evidence().map_err(|_| Error::Unavailable)?;
-        self.check_host()?;
+        self.check_snapshot_and_host()?;
         Ok(evidence)
     }
 }
@@ -92,6 +102,7 @@ impl Lease {
             resource,
             request_evidence,
             events: std::sync::OnceLock::new(),
+            snapshot: std::sync::OnceLock::new(),
         };
         bound.check_context()?;
         Ok(bound)
@@ -99,7 +110,7 @@ impl Lease {
 }
 
 struct Attempt<'a> {
-    resource: &'a ResourceObservation<'static>,
+    lease: &'a EnrolledLease,
     complete: bool,
 }
 impl Attempt<'_> {
@@ -110,7 +121,7 @@ impl Attempt<'_> {
 impl Drop for Attempt<'_> {
     fn drop(&mut self) {
         if !self.complete {
-            self.resource.close();
+            self.lease.close();
         }
     }
 }
@@ -138,6 +149,20 @@ impl EnrolledLease {
     pub fn watch_events(&self, watch: crate::security_events::Watch) -> Result<()> {
         self.events.set(watch).map_err(|_| Error::Denied)?;
         self.check_context()
+    }
+    /// Keep the original private catalog observer through delivery. If this
+    /// request prepares another transaction it must qualify the same catalog
+    /// and exact pin. A changed observer cannot replace the original owner.
+    pub fn bind_snapshot(&self, observer: SnapshotObserver) -> Result<()> {
+        let original = self.snapshot.get_or_init(|| observer.clone());
+        if !original.observes_same_pin(&observer) {
+            self.close();
+            return Err(Error::Denied);
+        }
+        self.check_context().inspect_err(|_| self.close())
+    }
+    pub fn snapshot_pin(&self) -> Option<&SnapshotPin> {
+        self.snapshot.get().map(SnapshotObserver::pin)
     }
     /// Local supervision only. Actual publication still uses all native fences.
     pub fn check_local(&self) -> Result<()> {
@@ -175,6 +200,9 @@ impl EnrolledLease {
     }
     pub fn close(&self) {
         self.resource.close();
+        if let Some(snapshot) = self.snapshot.get() {
+            snapshot.close();
+        }
     }
     pub fn is_closed(&self) -> bool {
         self.resource.is_closed()
@@ -196,16 +224,21 @@ impl EnrolledLease {
         })
     }
 
-    /// Internal transport entry: the callback must check the borrowed guard
-    /// immediately before its actual I/O poll, after acquiring its socket lock.
-    /// Public publication keeps its own check above. This avoids repeating the
-    /// full native observation both before and inside that same socket callback.
+    /// Capture the original authority under the publication fences. The evidence
+    /// method checks the native participants around capture and the pinned
+    /// catalog before returning the witness.
+    pub fn authority_evidence(&self) -> impl Future<Output = Result<AuthorityEvidence>> {
+        self.with_output_guard(|guard| guard.evidence())
+    }
+
+    /// Each caller must perform its final check inside the callback, immediately
+    /// before the socket poll, publication, or evidence capture it guards.
     pub(super) fn with_output_guard<T>(
         &self,
         publish: impl FnOnce(&EnrolledGuard<'_>) -> Result<T>,
     ) -> impl Future<Output = Result<T>> {
         let attempt = Attempt {
-            resource: &self.resource,
+            lease: self,
             complete: false,
         };
         async move {

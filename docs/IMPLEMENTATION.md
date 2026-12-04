@@ -365,10 +365,12 @@ The query API delivers that execution ID under its original enrolled authority;
 a later evidence save or another analyst's read requires its own current
 authority and data/field checks.
 
-Cold snapshot
-execution explicitly refuses until its snapshot observer joins publication
-authority. Standalone provisioning, deployment load and timing qualification
-remain outstanding.
+Cold queries pin the snapshot in the PostgreSQL transaction before planning.
+The original enrolled request retains its observer through result storage and
+public delivery. Reopening the case or reading evidence requires fresh analyst
+authority. The operator provisions the native cold graph and its retained
+adoption through the [Iceberg source profile](../crates/lookout-server/SOURCES.md#cold-iceberg-timestamps).
+Deployment load and timing qualification remain outstanding.
 The baseline local release-profile campaign passed all four selected tests:
 participant qualification, native HTTP with service reconstruction, the browser
 handoff with two contributions, and native query controls. The latter verifies

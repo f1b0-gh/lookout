@@ -58,7 +58,7 @@ fn document() -> Value {
             "manifest-list":"s3://warehouse/logs/events_cold/metadata/snap-71.avro"}]}})
 }
 
-fn decode(value: &Value) -> Result<Observation, Error> {
+pub(crate) fn decode(value: &Value) -> Result<Observation, Error> {
     Observation::decode(&serde_json::to_vec(value).unwrap())
 }
 
@@ -96,6 +96,39 @@ fn indexed_delete_gate_uses_selected_snapshot_and_rejects_unknown_support()
     let changed = decode(&data)?;
     assert!(changed.verify_indexed_deletes(&pin).is_err());
     Ok(())
+}
+
+#[test]
+fn format_upgrade_requires_new_source_and_v3_selection_checks_live_deletes() {
+    let mut doc = document();
+    let v2 = decode(&doc).unwrap().select(None).unwrap();
+    doc["metadata"]["format-version"] = json!(3);
+    doc["metadata"]["next-row-id"] = json!(2);
+    doc["metadata"]["snapshots"][0]["summary"] = json!({
+        "total-delete-files":"0", "total-position-deletes":"0", "total-equality-deletes":"0"
+    });
+    let observed = decode(&doc).unwrap();
+    let pinned = observed.select(None).unwrap();
+    assert!(observed.verify(&v2).is_err());
+    let mut dv = doc["metadata"]["snapshots"][0].clone();
+    dv["snapshot-id"] = json!(72);
+    dv["sequence-number"] = json!(2);
+    dv["summary"]["total-delete-files"] = json!("1");
+    dv["summary"]["added-dvs"] = json!("1");
+    doc["metadata"]["snapshots"]
+        .as_array_mut()
+        .unwrap()
+        .push(dv);
+    doc["metadata"]["current-snapshot-id"] = json!(72);
+    let advanced = decode(&doc).unwrap();
+    advanced.verify(&pinned).unwrap();
+    assert!(advanced.select(None).is_err());
+    doc["metadata"]["snapshots"][1]["summary"] = json!({});
+    assert!(decode(&doc).unwrap().select(None).is_err());
+    for version in [json!(1), json!(4), json!("3"), json!(null)] {
+        doc["metadata"]["format-version"] = version;
+        assert!(decode(&doc).is_err());
+    }
 }
 
 #[test]
@@ -276,16 +309,26 @@ async fn server(
 
 #[tokio::test]
 async fn reader_fetches_exact_configured_table_with_sensitive_authorization() {
-    let (address, task) = server("200 OK", serde_json::to_vec(&document()).unwrap(), false).await;
-    let reader = CatalogReader::local_fixture(address, "fixture-token").unwrap();
-    let observed = reader
-        .observe(tokio::time::Instant::now() + std::time::Duration::from_secs(1))
-        .await
-        .unwrap();
-    assert_eq!(observed.select(None).unwrap().snapshot_id(), 71);
-    let request = task.await.unwrap().to_lowercase();
-    assert!(request.starts_with("get /v1/namespaces/logs/tables/events_cold http/1.1\r\n"));
-    assert!(request.contains("authorization: bearer fixture-token\r\n"));
+    for version in [2, 3] {
+        let mut metadata = document();
+        metadata["metadata"]["format-version"] = json!(version);
+        if version == 3 {
+            metadata["metadata"]["next-row-id"] = json!(2);
+            metadata["metadata"]["snapshots"][0]["summary"] = json!({
+                "total-delete-files":"0", "total-position-deletes":"0", "total-equality-deletes":"0"
+            });
+        }
+        let (address, task) = server("200 OK", serde_json::to_vec(&metadata).unwrap(), false).await;
+        let reader = CatalogReader::local_fixture(address, "fixture-token").unwrap();
+        let observed = reader
+            .observe(tokio::time::Instant::now() + std::time::Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(observed.select(None).unwrap().snapshot_id(), 71);
+        let request = task.await.unwrap().to_lowercase();
+        assert!(request.starts_with("get /v1/namespaces/logs/tables/events_cold http/1.1\r\n"));
+        assert!(request.contains("authorization: bearer fixture-token\r\n"));
+    }
 }
 
 #[tokio::test]

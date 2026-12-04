@@ -1,7 +1,8 @@
 //! Bounded Docker Engine metadata over the operator-selected local Unix socket.
-use super::{Error, Inspection, Network, ProcessEngine, Topology, select};
+use super::{Error, Inspection, Network, ProcessEngine, Topology, configuration, select};
 use reqwest::{Client, redirect::Policy};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 use tokio::time::Instant;
 
@@ -16,6 +17,16 @@ struct Container {
     config: Config,
     state: State,
     network_settings: Networks,
+}
+/// The same four Docker fields selected by the CLI inspection template.
+/// Keep their complete JSON values for the existing canonical configuration digest.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct ServiceFields {
+    config: Value,
+    path: Value,
+    args: Value,
+    mounts: Value,
 }
 #[derive(Deserialize)]
 struct Config {
@@ -59,12 +70,7 @@ impl Engine {
         ))
     }
 
-    async fn get<T: DeserializeOwned>(
-        &self,
-        container: &str,
-        route: &str,
-        deadline: Instant,
-    ) -> Result<T, Error> {
+    async fn get(&self, container: &str, route: &str, deadline: Instant) -> Result<Vec<u8>, Error> {
         // The caller validated a single container name before starting capture.
         let endpoint = format!("http://localhost/v1.44/containers/{container}/{route}");
         tokio::time::timeout_at(deadline, async {
@@ -79,7 +85,7 @@ impl Engine {
                 }
                 bytes.extend_from_slice(&chunk);
             }
-            serde_json::from_slice(&bytes).map_err(|_| ())
+            Ok(bytes)
         })
         .await
         .ok()
@@ -87,8 +93,15 @@ impl Engine {
         .ok_or_else(|| "Local Docker metadata unavailable or exceeded its deadline".into())
     }
 
-    pub(super) async fn inspect(&self, name: &str, deadline: Instant) -> Result<Inspection, Error> {
-        let c: Container = self.get(name, "json", deadline).await?;
+    pub(super) async fn inspect(
+        &self,
+        name: &str,
+        service: Option<(ProcessEngine, &Path)>,
+        deadline: Instant,
+    ) -> Result<(Inspection, Option<configuration::ServiceConfiguration>), Error> {
+        let bytes = self.get(name, "json", deadline).await?;
+        let c: Container = serde_json::from_slice(&bytes)
+            .map_err(|_| "Local Docker identity metadata is invalid")?;
         let observed = Inspection {
             id: c.id,
             image: c.image,
@@ -101,7 +114,21 @@ impl Engine {
             networks: c.network_settings.networks,
         };
         observed.validate()?;
-        Ok(observed)
+        let configuration = match service {
+            Some((engine, root)) => {
+                // Decode both projections from one daemon snapshot. Re-read the
+                // mounted files here on each side of the process topology checks.
+                let fields: ServiceFields = serde_json::from_slice(&bytes)
+                    .map_err(|_| "Service metadata encoding is invalid")?;
+                Some(configuration::inspect(
+                    serde_json::to_value(fields)?,
+                    engine,
+                    root,
+                )?)
+            }
+            None => None,
+        };
+        Ok((observed, configuration))
     }
 
     pub(super) async fn topology(
@@ -110,9 +137,11 @@ impl Engine {
         engine: ProcessEngine,
         deadline: Instant,
     ) -> Result<Topology, Error> {
-        let table: Processes = self
+        let bytes = self
             .get(name, "top?ps_args=-eo%20pid%2Cppid%2Ccomm", deadline)
             .await?;
+        let table: Processes = serde_json::from_slice(&bytes)
+            .map_err(|_| "Local Docker process topology metadata is invalid")?;
         if table.titles != ["PID", "PPID", "COMMAND"] {
             return Err("Unexpected Docker process table columns".into());
         }
@@ -134,6 +163,21 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_preserves_exact_cli_fields_and_refuses_incomplete_inspection() {
+        let cli = serde_json::json!({"Config":{"Env":["K=V"],"Cmd":null},"Args":[],
+            "Path":"java","Mounts":[{"Type":"bind","RW":false,"Driver":""}]});
+        let mut engine = cli.clone();
+        engine["State"] = serde_json::json!({"Running":true});
+        let fields: ServiceFields = serde_json::from_value(engine.clone()).unwrap();
+        assert_eq!(serde_json::to_value(fields).unwrap(), cli);
+        for key in ["Config", "Path", "Args", "Mounts"] {
+            let mut missing = engine.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<ServiceFields>(missing).is_err());
+        }
+    }
 
     #[test]
     #[ignore = "uses the host's explicitly selected local Docker socket"]

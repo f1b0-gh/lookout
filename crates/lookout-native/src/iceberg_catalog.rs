@@ -28,7 +28,7 @@ const MAX_SNAPSHOTS: usize = 1024;
 /// Trusted host configuration, without connection tasks or observed authority.
 /// Transfer this into a worker and connect there. Credentials are deliberately
 /// neither Debug nor Serialize; historical evidence cannot restore this value.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct CatalogConfiguration {
     endpoint: SocketAddr,
     url: reqwest::Url,
@@ -172,6 +172,7 @@ pub enum Error {
     Metadata,
     Changed,
     SnapshotMissing,
+    UnsupportedDeletes,
     Closed,
 }
 impl std::fmt::Display for Error {
@@ -184,6 +185,9 @@ impl std::error::Error for Error {}
 /// Stable source semantics, excluding the head snapshot and metadata file path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Identity {
+    // Preserve the serialized identity and graph digest of enrolled v2 sources.
+    #[serde(skip_serializing_if = "iceberg_v2")]
+    format_version: u64,
     table_uuid: String,
     location: String,
     schema_id: i64,
@@ -192,9 +196,13 @@ pub struct Identity {
     read_configuration_sha256: [u8; 32],
 }
 
+fn iceberg_v2(version: &u64) -> bool {
+    *version == 2
+}
+
 /// A selected snapshot, including its original metadata observation for receipts.
 /// Private fields prevent construction from a caller-supplied snapshot number.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SnapshotPin {
     source: Identity,
     snapshot_id: i64,
@@ -325,9 +333,14 @@ impl Observation {
             return Err(Error::Metadata);
         }
         let metadata = &value["metadata"];
-        if metadata["format-version"] != json!(2) {
-            return Err(Error::Metadata);
-        }
+        let format_version = match metadata["format-version"].as_u64() {
+            Some(2) => 2,
+            Some(3) => {
+                integer(&metadata["next-row-id"])?;
+                3
+            }
+            _ => return Err(Error::Metadata),
+        };
         let table_uuid = string(&metadata["table-uuid"])?;
         let location = string(&metadata["location"])?;
         // This first adapter profile is the measured S3 catalog table. Do not
@@ -379,6 +392,7 @@ impl Observation {
             return Err(Error::Metadata);
         }
         let identity = Identity {
+            format_version,
             table_uuid: table_uuid.to_owned(),
             location: location.to_owned(),
             schema_id,
@@ -425,6 +439,10 @@ impl Observation {
         &self.identity.table_uuid
     }
 
+    pub(crate) fn format_version(&self) -> u64 {
+        self.identity.format_version
+    }
+
     pub fn identity(&self) -> &Identity {
         &self.identity
     }
@@ -460,6 +478,11 @@ impl Observation {
         // Cross-schema historical replay requires separate native qualification.
         if snapshot["schema-id"].as_i64() != Some(self.identity.schema_id) {
             return Err(Error::Changed);
+        }
+        // The qualified v3 view reads data-only snapshots. Live delete files
+        // include deletion vectors in the Iceberg total-delete-files count.
+        if self.format_version() == 3 {
+            delete_policy::verify(snapshot).map_err(|_| Error::UnsupportedDeletes)?;
         }
         Ok(SnapshotPin {
             source: self.identity.clone(),

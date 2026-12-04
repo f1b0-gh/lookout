@@ -1,6 +1,7 @@
 //! A catalogue is projected from the same qualified native schema as execution.
 use super::*;
 use serde::Serialize;
+use tokio::time::Instant;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct CatalogueColumn {
@@ -194,7 +195,7 @@ impl Executor {
             if !policy.permits_whole_hunt_scope() || policy_digest(&policy)? != expected.policy {
                 return Err("Original hunt rank policy changed".into());
             }
-            let authority = lease.publish(|guard| guard.evidence()).await?;
+            let authority = lease.authority_evidence().await?;
             let phase = Arc::new(AtomicU8::new(socket::PREPARATION));
             let stream = socket::Socket::new(
                 TcpStream::connect(self.address).await?,
@@ -212,13 +213,7 @@ impl Executor {
                 })),
             };
             let prepared = self
-                .prepare(
-                    &mut conn.client,
-                    &authority,
-                    &policy,
-                    lease.work_deadline(),
-                    projection,
-                )
+                .prepare(&mut conn.client, &authority, &policy, lease, projection)
                 .await?;
             if prepared.target.hunt_table_identity() != expected.hunt_target()
                 || prepared.target.admitted_hot_group() != Some(group)
@@ -432,7 +427,7 @@ impl Executor {
             return Err("Catalogue requires its original read or generation request".into());
         }
         let policy = self.policy_for(lease.data_selection()?)?;
-        let authority = lease.publish(|guard| guard.evidence()).await?;
+        let authority = lease.authority_evidence().await?;
         let phase = Arc::new(AtomicU8::new(socket::PREPARATION));
         let stream = socket::Socket::new(
             TcpStream::connect(self.address).await?,
@@ -455,7 +450,7 @@ impl Executor {
                     &mut connection.client,
                     &authority,
                     &policy,
-                    lease.work_deadline(),
+                    &lease,
                     projection,
                 )
                 .await?;

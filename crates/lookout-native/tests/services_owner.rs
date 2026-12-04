@@ -26,6 +26,18 @@ async fn service_group_checks_configuration_and_closes_on_cancellation() {
     let group = IcebergServices::connect(host.clone(), specs.clone(), deadline())
         .await
         .unwrap();
+    let via_api = IcebergServices::connect(
+        host.clone().with_engine_metadata().unwrap(),
+        specs.clone(),
+        deadline(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(group.identity()).unwrap(),
+        serde_json::to_value(via_api.identity()).unwrap(),
+        "transport changed a service identity or mounted configuration digest"
+    );
     group.current(deadline()).await.unwrap();
     let cancelled = IcebergServices::connect(host.clone(), specs.clone(), deadline())
         .await
@@ -40,11 +52,11 @@ async fn service_group_checks_configuration_and_closes_on_cancellation() {
     let mut changed = original.clone();
     changed.extend_from_slice(b"# changed configuration\n");
     std::fs::write(root.join("catalog.yaml"), &changed).unwrap();
-    assert!(
-        group.current(deadline()).await.is_err(),
-        "configuration changed without invalidating original service owner"
-    );
+    let cli = group.current(deadline()).await;
+    let api = via_api.current(deadline()).await;
     std::fs::write(root.join("catalog.yaml"), &original).unwrap();
+    assert!(cli.is_err(), "CLI missed the changed mount");
+    assert!(api.is_err(), "Engine API missed the changed mount");
     assert!(
         group.current(deadline()).await.is_err(),
         "restored bytes reopened refused original owner"

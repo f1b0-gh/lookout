@@ -30,7 +30,7 @@ mod iceberg_graph;
 pub use iceberg_graph::{IcebergGraphObservation, observe_iceberg_graph};
 mod evidence;
 mod source;
-pub use source::IcebergSource;
+pub use source::{IcebergSource, Source as ObservedSource};
 #[cfg(test)]
 #[path = "native_clickhouse/iceberg_graph/tests.rs"]
 mod iceberg_graph_tests;

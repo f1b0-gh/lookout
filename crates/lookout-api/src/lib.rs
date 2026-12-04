@@ -327,7 +327,7 @@ impl Service {
             let started = std::time::Instant::now();
             query::trace_preflight("preflight_start", started, None);
             content_type(&request)?;
-            lookout_executor::Executor::validate_request(request.body())
+            let input = lookout_executor::Input::parse(request.body())
                 .map_err(|_| error(400, "invalid_request"))?;
             query::trace_preflight("request_validated", started, None);
             let lease = self.authorize(&session, &request).await?;
@@ -343,20 +343,15 @@ impl Service {
                 Some(Arc::strong_count(&lease)),
             );
             let principal = session.identity().principal();
-            let team = connection
+            let lookout_store::CaseMembership {
+                team_id: team,
+                actor_id: actor,
+            } = connection
                 .store
-                .case_team_for_identity(&principal.issuer, &principal.subject, case)
+                .case_membership_for_identity(&principal.issuer, &principal.subject, case)
                 .await
                 .map_err(|e| storage_error(e, false))?;
             query::trace_preflight("membership_complete", started, None);
-            let input = lookout_executor::Input::parse(request.body())
-                .map_err(|_| error(400, "invalid_request"))?;
-            let actor = connection
-                .store
-                .actor_for_identity(&principal.issuer, &principal.subject)
-                .await
-                .map_err(|e| storage_error(e, false))?;
-            query::trace_preflight("actor_complete", started, None);
             let mut origin = lookout_executor::QueryOrigin::manual(
                 input.search_id.is_some() || input.proposal_id.is_some(),
             );
@@ -384,9 +379,7 @@ impl Service {
                     origin = lookout_executor::QueryOrigin::generated(metadata);
                 }
             }
-            if let Some(id) = lookout_executor::Executor::operation_id(request.body())
-                .map_err(|_| error(400, "invalid_request"))?
-            {
+            if let Some(id) = input.operation_id {
                 let digest = format!("{:x}", Sha256::digest(request.body()));
                 if !connection
                     .store
