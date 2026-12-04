@@ -37,6 +37,45 @@ fn graph_decoder_accepts_both_qualified_representations_and_row_order() {
 }
 
 #[test]
+fn nanosecond_storage_requires_an_exact_utc_projection() {
+    let (base, version, endpoint) = fixture("antalya");
+    let mut rows = base.clone();
+    for (_, sql) in &mut rows[..2] {
+        *sql = sql
+            .replace("DateTime64(6", "DateTime64(9")
+            .replace("toDateTime64(ts, 6", "toDateTime64(ts, 9");
+    }
+    let nanos = NativeGraph::decode(rows.clone(), &version, endpoint, storage()).unwrap();
+    let micros = NativeGraph::decode(base.clone(), &version, endpoint, storage()).unwrap();
+    let mut data: Value = serde_json::from_slice(include_bytes!(
+        "../../../tests/fixtures/iceberg-catalog-before.json"
+    ))
+    .unwrap();
+    let verify = |data: &Value, graph, version: &str| {
+        let catalog = crate::iceberg_catalog::tests::decode(data).unwrap();
+        super::iceberg_graph::catalog_profile(&catalog, graph, version)
+    };
+    assert!(verify(&data, &micros, &version).is_ok());
+    assert!(verify(&data, &nanos, &version).is_err());
+    data["metadata"]["format-version"] = json!(3);
+    data["metadata"]["next-row-id"] = json!(2);
+    data["metadata"]["schemas"][0]["fields"][6]["type"] = json!("timestamptz_ns");
+    assert!(verify(&data, &nanos, &version).is_ok());
+    assert!(verify(&data, &micros, &version).is_err());
+    assert!(verify(&data, &nanos, "26.6.8.7").is_err());
+    let mut lossy = rows.clone();
+    lossy[0].1 = lossy[0]
+        .1
+        .replace("toDateTime64(ts, 9", "toDateTime64(ts, 6");
+    assert!(NativeGraph::decode(lossy, &version, endpoint, storage()).is_err());
+    for section in [0, 1] {
+        let mut mixed = rows.clone();
+        mixed[section] = base[section].clone();
+        assert!(NativeGraph::decode(mixed, &version, endpoint, storage()).is_err());
+    }
+}
+
+#[test]
 fn host_pivot_profile_requires_the_exact_stored_column_and_projection() {
     for engine in ["antalya", "clickhouse"] {
         let (base, version, endpoint) = fixture(engine);

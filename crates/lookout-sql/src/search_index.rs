@@ -184,10 +184,39 @@ pub fn compile_with_search_index(
     requirements: &Requirements,
     index: Option<&SearchIndex>,
 ) -> Result<(Compiled, SearchOptimization)> {
+    compile_file_index(sql, scopes, native, requirements, index, Engine::ClickHouse)
+}
+
+/// File pruning for a pinned nanosecond source. Existing timestamp group sidecars
+/// describe microseconds, so every retained file uses the exact scope predicate.
+pub fn compile_with_pinned_search_index_nanos(
+    sql: &str,
+    scopes: &[Scope],
+    native: &ColumnAccess,
+    requirements: &Requirements,
+    index: Option<&SearchIndex>,
+) -> Result<(Compiled, SearchOptimization)> {
+    compile_file_index(
+        sql,
+        scopes,
+        native,
+        requirements,
+        index,
+        Engine::ClickHouseNanos,
+    )
+}
+
+fn compile_file_index(
+    sql: &str,
+    scopes: &[Scope],
+    native: &ColumnAccess,
+    requirements: &Requirements,
+    index: Option<&SearchIndex>,
+    engine: Engine,
+) -> Result<(Compiled, SearchOptimization)> {
     // Compile/admit the complete query before optimization. Unsupported SQL is
     // still rejected, and callers never supply a free-form physical predicate.
-    let baseline =
-        compile_with_requirements(sql, scopes, Engine::ClickHouse, native, requirements)?;
+    let baseline = compile_with_requirements(sql, scopes, engine, native, requirements)?;
     let mut info = SearchOptimization {
         indexed_files: 0,
         excluded_files: 0,
@@ -201,7 +230,7 @@ pub fn compile_with_search_index(
     info.indexed_files = index.file_count();
     info.snapshot_id = Some(index.snapshot_id);
     info.status = "no_safe_exclusion";
-    let query = input_query(sql, Engine::ClickHouse)?;
+    let query = input_query(sql, engine)?;
     let excluded = file_exclusions(index, &query)?;
     if excluded.is_empty() {
         return Ok((baseline, info));
@@ -230,7 +259,7 @@ pub fn compile_with_search_index(
     let compiled = compile_scoped_source(
         sql,
         &rights,
-        Engine::ClickHouse,
+        engine,
         &access,
         "logs.events_search_v",
         Some(extra),

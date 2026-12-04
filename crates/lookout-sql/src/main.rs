@@ -49,6 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let engine = match input.engine.as_str() {
         "postgres" => Engine::Postgres,
         "clickhouse" => Engine::ClickHouse,
+        "clickhouse-nanos" => Engine::ClickHouseNanos,
         _ => return Err("unknown dialect".into()),
     };
     let result = match (&input.columns, &input.requirements) {

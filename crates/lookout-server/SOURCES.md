@@ -178,6 +178,25 @@ Iceberg, automatic partition/corpus resolution and wildcard index candidates
 remain separate profiles. Detector partition contracts stay in Detectr and
 RSigma-Antalya; they are not replaced with a time-based hot/cold UI distinction.
 
+## Cold Iceberg timestamps
+
+The cold catalog accepts Iceberg formats 2 and 3. On the qualified Antalya
+26.6.8.20004 graph, a v3 `timestamptz_ns` field requires
+`DateTime64(9, 'UTC')` in both the physical table and the invoker view, with
+`toDateTime64(ts, 9, 'UTC')` as the view expression. Both ends of the graph
+must match the catalog schema. Format upgrades change the enrolled source
+identity. A v3 snapshot must report zero live delete files, position deletes
+and equality deletes before the reader selects it. [Graph and catalog checks](../lookout-native/src/native_clickhouse/iceberg_graph.rs)
+
+For direct ClickHouse SQL on that source, select the `clickhouse-nanos`
+dialect in `sql-scope` and supply signed `Int64` Unix nanoseconds for the
+`scope_from_ns` and `scope_to_ns` parameters. The window includes its lower bound and
+excludes its upper bound. Pinned file-index consumers use
+`compile_with_pinned_search_index_nanos` for file exclusions and evaluate
+the full time predicate on the remaining files. The server requires its cold
+snapshot observer to join the original publication authority before it can
+serve a cold query. [Compiler](../lookout-sql/src/main.rs) · [Server execution guard](../lookout-executor/src/lib.rs)
+
 ## Text-to-SQL configuration
 
 `generation_file` contains the explicit `GenerationConfig` described by

@@ -18,8 +18,8 @@ pub use remote::{validate_remote_with_policy, validate_remote_with_policy_under_
 pub use requirements::{Requirements, RowField, RowRequirement};
 #[cfg(feature = "wildcard-search")]
 pub use search_index::{
-    SearchIndex, SearchOptimization, compile_with_pinned_search_index, compile_with_search_index,
-    segment_limits,
+    SearchIndex, SearchOptimization, compile_with_pinned_search_index,
+    compile_with_pinned_search_index_nanos, compile_with_search_index, segment_limits,
 };
 use serde::{Deserialize, Serialize};
 use sqlparser::{
@@ -41,6 +41,13 @@ pub enum Engine {
     /// PostgreSQL with the separately qualified pg_wildcard extension.
     PostgresWildcard,
     ClickHouse,
+    /// Direct ClickHouse execution over a qualified nanosecond UTC source.
+    ClickHouseNanos,
+}
+impl Engine {
+    fn is_clickhouse(self) -> bool {
+        matches!(self, Self::ClickHouse | Self::ClickHouseNanos)
+    }
 }
 #[derive(Debug, Serialize)]
 pub struct Compiled {
@@ -75,7 +82,7 @@ pub fn predicate(scopes: &[Scope]) -> Result<String> {
 fn parse(sql: &str, engine: Engine) -> Result<Box<Query>> {
     let dialect: &dyn Dialect = match engine {
         Engine::Postgres | Engine::PostgresWildcard => &PostgreSqlDialect {},
-        Engine::ClickHouse => &ClickHouseDialect {},
+        Engine::ClickHouse | Engine::ClickHouseNanos => &ClickHouseDialect {},
     };
     let mut statements = Parser::new(dialect)
         .with_recursion_limit(32)
@@ -104,13 +111,11 @@ fn ident(id: &Ident, engine: Engine) -> Result<String> {
     {
         return Err("Unsupported identifier".into());
     }
-    Ok(
-        if id.quote_style.is_some() || matches!(engine, Engine::ClickHouse) {
-            id.value.clone()
-        } else {
-            id.value.to_ascii_lowercase()
-        },
-    )
+    Ok(if id.quote_style.is_some() || engine.is_clickhouse() {
+        id.value.clone()
+    } else {
+        id.value.to_ascii_lowercase()
+    })
 }
 fn name(value: &ObjectName, engine: Engine) -> Result<String> {
     if value.0.len() != 1 {
@@ -134,7 +139,7 @@ fn alias(value: &Option<TableAlias>, engine: Engine) -> Result<()> {
 }
 
 pub fn compile(sql: &str, scopes: &[Scope], engine: Engine) -> Result<Compiled> {
-    // Compatibility entry point for the fixed prototype schema. The API uses
+    // Compatibility entry point for the fixed demo schema. The API uses
     // compile_with_columns with the actual server schema and native privileges.
     let available: Vec<String> = [
         "ts",
@@ -165,7 +170,7 @@ fn input_query(sql: &str, engine: Engine) -> Result<Box<Query>> {
     }
     // sqlparser's generic formatter does not restore ClickHouse backslash
     // escapes. Keep this profile closed until a dialect serializer is qualified.
-    if matches!(engine, Engine::ClickHouse) && sql.contains('\\') {
+    if engine.is_clickhouse() && sql.contains('\\') {
         return Err("Backslash escapes are not supported by the ClickHouse SQL profile".into());
     }
     let query = parse(sql, engine)?;
@@ -236,6 +241,9 @@ fn time_bounds(engine: Engine) -> &'static str {
         Engine::Postgres | Engine::PostgresWildcard => "ts >= $1 AND ts < $2",
         Engine::ClickHouse => {
             "ts >= {scope_from:DateTime64(6, 'UTC')} AND ts < {scope_to:DateTime64(6, 'UTC')}"
+        }
+        Engine::ClickHouseNanos => {
+            "toUnixTimestamp64Nano(ts) >= {scope_from_ns:Int64} AND toUnixTimestamp64Nano(ts) < {scope_to_ns:Int64}"
         }
     }
 }
@@ -349,7 +357,7 @@ fn compile_scoped_branches(
     // literals have already been parsed into values; restore their backslashes
     // exactly once on this final rendering copy. Analyst backslash input remains
     // outside its existing qualified profile.
-    if matches!(engine, Engine::ClickHouse) {
+    if engine.is_clickhouse() {
         struct Escape;
         impl VisitorMut for Escape {
             type Break = ();
@@ -379,7 +387,7 @@ fn compile_scoped_branches(
 /// give the set body its own derived table before rendering either clause.
 fn global_set_clauses(query: &mut Query, engine: Engine) -> Result<()> {
     if matches!(query.body.as_ref(), SetExpr::Query(_))
-        || (matches!(engine, Engine::ClickHouse)
+        || (engine.is_clickhouse()
             && matches!(query.body.as_ref(), SetExpr::SetOperation { .. })
             && (query.order_by.is_some() || query.limit_clause.is_some()))
     {
@@ -718,7 +726,7 @@ fn expression(expr: &Expr, engine: Engine) -> Result<()> {
                         // These eight native built-ins are case insensitive
                         // (verified in Antalya's system.functions). Keep table
                         // and column name handling case sensitive in this dialect.
-                        let n = if matches!(self.engine, Engine::ClickHouse) {
+                        let n = if self.engine.is_clickhouse() {
                             n.to_ascii_lowercase()
                         } else {
                             n

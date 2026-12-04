@@ -105,3 +105,13 @@ fn time_bounds_source_and_cap_are_checked_structurally() {
 fn unqualified_clickhouse_string_decoding_cannot_prove_an_empty_result() {
     assert!(validate_remote(&sql(r"'dmz'='\x64mz'"), &[], FROM, TO).is_err());
 }
+
+#[test]
+fn microsecond_fdw_cast_cannot_prove_nanosecond_bounds() {
+    let lower = "2026-11-01 00:00:00.123456789";
+    let upper = "2026-11-01 00:00:00.123456790";
+    let query = sql(&format!("host_group='dmz' AND tier='hot' AND {TIME}"))
+        .replace(FROM, lower)
+        .replace(TO, upper);
+    assert!(validate_remote(&query, &scopes(), lower, upper).is_err());
+}

@@ -161,6 +161,11 @@ impl Input {
                 "Query requires bounded SQL and an increasing window of at most 31 days".into(),
             );
         }
+        if !input.from.timestamp_subsec_nanos().is_multiple_of(1000)
+            || !input.to.timestamp_subsec_nanos().is_multiple_of(1000)
+        {
+            return Err("PostgreSQL TIMESTAMPTZ requires microsecond-aligned bounds".into());
+        }
         lookout_sql::validate(&input.sql, Engine::PostgresWildcard)?;
         Ok(input)
     }
@@ -725,6 +730,22 @@ mod recovery_input_tests {
         body["operation_id"] = "00000000-0000-4000-8000-000000000001".into();
         body["rows"] = json!([]);
         assert!(Executor::validate_request(body.to_string().as_bytes()).is_err());
+    }
+    #[test]
+    fn postgres_query_refuses_bounds_that_its_timestamptz_wire_would_round() {
+        let start = "2026-10-09T10:00:00.123456789Z";
+        let end = "2026-10-09T10:00:00.123456790Z";
+        for (from, to) in [
+            (start, end),
+            ("2026-10-09T10:00:00.123456Z", end),
+            (start, "2026-10-09T10:00:00.123457Z"),
+        ] {
+            let body = json!({"sql":"SELECT id FROM logs","from":from,"to":to});
+            assert!(Executor::validate_request(body.to_string().as_bytes()).is_err());
+        }
+        let body = json!({"sql":"SELECT id FROM logs","from":"2026-10-09T10:00:00.123456000Z",
+                         "to":"2026-10-09T10:00:00.123457000Z"});
+        Executor::validate_request(body.to_string().as_bytes()).unwrap();
     }
     #[test]
     fn origin_references_are_bounded_and_cannot_supply_an_attribution() {
