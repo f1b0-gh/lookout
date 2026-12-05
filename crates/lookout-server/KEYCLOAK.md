@@ -25,6 +25,10 @@ This is deployment tooling, not an assertion that the running demo has switched.
 Physical enrollment and deployment-specific session retirement remain operator work. A virtual authenticator qualifies protocol behavior, not a physical
 YubiKey or the strength of administrator identity verification.
 
+The optional profile requires an authenticator that implements ES384 for its WebAuthn/FIDO2 application (COSE algorithm `-35`, curve P-384), discoverable credentials and user verification. Check the FIDO application's algorithm support on the specific device and firmware. Support for P-384 in another application on the same token does not establish FIDO2 support. A device offering only ES256 cannot enroll. Hardware support is independent of the default password realm.
+
+For the hardware deployment commands and their tests, install `cbor2==6.3.0` and Python `cryptography` in the operator's Python environment. Preparation and binding validate the stored public keys of every passwordless credential on the hardware realm, including previously registered credentials. Retire incompatible credentials under the existing recovery procedure before preparing this profile. Direct and broker resets can still inventory and remove old credentials. [Keycloak WebAuthn credential storage](https://github.com/keycloak/keycloak/blob/26.8.2/services/src/main/java/org/keycloak/credential/CredentialPublicKeyConverter.java)
+
 ## Origin and policy
 
 Choose the stable Keycloak DNS hostname before enrollment. Production uses HTTPS
@@ -266,10 +270,12 @@ those accounts and the recovery procedure is part of the security model.
 
 `LOOKOUT_RUN=/tmp/lookout/<run> PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_keycloak -v` checks deployment refusals and
 file handling. `web/tests/keycloak-passwordless.mjs` exercises native Keycloak
-registration and authentication with headless Chromium virtual CTAP2 authenticators
-in a disposable realm. It must never run against the live analyst realm. See the
+registration and authentication on a compatible ES384 test authenticator in a disposable realm.
+For Chromium 156’s incompatible virtual device, use the explicit ES384 refusal test. It must never run against the live analyst realm. See the
 [fixture runner instructions](../../scripts/tests/KEYCLOAK.md). Neither suite replaces physical
 key enrollment and a deployment-specific cutover/recovery rehearsal.
+
+A separate Keycloak 26.8.2 qualification registered a software P-384 authenticator, verified its stored COSE key during binding and completed the S256 PKCE exchange and subject check after an ES384 assertion. A SHA-256 assertion on the same key was refused. Physical YubiKey enrollment requires qualification on the intended device and firmware.
 
 References: [Keycloak 26.8 administration](https://www.keycloak.org/docs/26.8.0/server_admin/),
 [native administrator API](https://www.keycloak.org/docs-api/26.8.2/rest-api/index.html),
