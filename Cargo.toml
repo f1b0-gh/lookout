@@ -9,40 +9,41 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-lo-control = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
-lo-pdp = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4", features = ["compiler"] }
-lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", features = ["compiler"] }
-lo-policy-journal = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
-lo-storage-slatedb = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c", features = ["policy", "record-protection"] }
+lo-control = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
+lo-pdp = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451", features = ["compiler"] }
+lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", features = ["compiler"] }
+lo-policy-journal = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451" }
+lo-storage-slatedb = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68", features = ["policy", "record-protection"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread"] }
 tokio-postgres = { version = "=0.7.18", features = ["with-serde_json-1"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
-lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
-lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
-lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
-lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
-lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", default-features = false, features = ["lo-identity"] }
-lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", default-features = false }
-lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", default-features = false, features = ["lo-identity"] }
-lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8" }
-lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "8391239c2f5a58763d593aebb5c0f14df38940a8", default-features = false }
-lo-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
-lo-kernel = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
-lo-sig-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
-lo-sig = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
+lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
+lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
+lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
+lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", default-features = false, features = ["lo-identity"] }
+lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", default-features = false }
+lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", default-features = false, features = ["lo-identity"] }
+lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
+lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", default-features = false }
+lo-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }
+lo-kernel = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }
+lo-sig-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }
+lo-sig = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451" }
 url = "=2.5.9"
+rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 
 # Match the pinned GNAP host's reviewed dependency graph.
 [patch.crates-io]
-object_store = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
-rustls = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
-pingora-proxy = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
-slh-dsa = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
+object_store = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451" }
+rustls = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451" }
+pingora-proxy = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }
+slh-dsa = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }
 
 [patch."https://github.com/asonnino/mysticeti"]
-dag = { git = "https://github.com/f1b0-gh/lo.git", rev = "311f085e122cdc758fa74010bd89c87f38cd739c" }
+dag = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }
 
 # Exact pinned sources plus the bounded worker inspection timeout extension.
 # See vendor/lo-executor/LOOKOUT.md for provenance and removal criteria.

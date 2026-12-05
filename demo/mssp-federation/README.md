@@ -47,7 +47,7 @@ sequenceDiagram
     X-->>Y: Outcome, execution ID and permitted event rows
 ```
 
-The relay runs `lo-routing`’s `Rendezvous` behind `lo-hop`’s `WicRelay`. On the authenticated relay leg, the encoded request for `Open X2` is `4c 52 52 31 02 00 02 58 32` (LRR1, open, two-byte alias length, “X2”). The relay refuses X1’s attempt to register X2’s alias. The fixture records four accepted legs for the two pairs, one refused registration and nine blocked direct-path probes. [Pinned rendezvous encoding](https://github.com/f1b0-gh/lo-commons/blob/0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4/crates/lo-routing/src/rendezvous/wire.rs) · [Pinned WIC relay](https://github.com/f1b0-gh/lo/blob/311f085e122cdc758fa74010bd89c87f38cd739c/crates/lo-hop/src/routing/wic.rs)
+The relay runs `lo-routing`’s `Rendezvous` behind `lo-hop`’s `WicRelay`. On the authenticated relay leg, the encoded request for `Open X2` is `4c 52 52 31 02 00 02 58 32` (LRR1, open, two-byte alias length, “X2”). The relay refuses X1’s attempt to register X2’s alias. The fixture records four accepted legs for the two pairs, one refused registration and nine blocked direct-path probes. [Pinned rendezvous encoding](https://github.com/f1b0-gh/lo-commons/blob/ae60f1c18631195598861f74a7d40c25f472a451/crates/lo-routing/src/rendezvous/wire.rs) · [Pinned WIC relay](https://github.com/f1b0-gh/lo/blob/701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68/crates/lo-hop/src/routing/wic.rs)
 
 Inside that stream the fixture carries one HTTP/1.1 request or reply per frame, prefixed with its four-byte big-endian length. Y signs each request for its intended recipient. Both customers get this query body, with different case URLs and tokens.
 

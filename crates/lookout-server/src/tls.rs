@@ -6,18 +6,29 @@ use crate::{
 use rustls::pki_types::pem::PemObject;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinSet};
+mod certificates;
+
 pub fn acceptor(config: &Config) -> Result<tokio_rustls::TlsAcceptor> {
     let certs =
         rustls::pki_types::CertificateDer::pem_slice_iter(&private_read(&config.certificate)?)
             .collect::<std::result::Result<Vec<_>, _>>()?;
+    certificates::check_certificate_chain(&certs)?;
     let key =
         rustls::pki_types::PrivateKeyDer::from_pem_slice(&private_read(&config.private_key)?)?;
-    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(certs, key)?;
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![rustls::crypto::ring::kx_group::SECP384R1];
+    let certified = rustls::sign::CertifiedKey::from_der(certs, key, &provider)?;
+    if certified
+        .key
+        .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP384_SHA384])
+        .is_none()
+    {
+        return Err("Lookout HTTPS requires an ECDSA P-384 key".into());
+    }
+    let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
     tls.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(tls)))
 }

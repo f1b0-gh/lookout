@@ -19,9 +19,9 @@ are selected through optional private deployment references in Nickel;
 [source configuration](../crates/lookout-server/SOURCES.md) specifies the supported
 profile and retained approvals. [GNAP security events](../config/security-events.md)
 describes SET invalidation, generation supervision and producer coverage limits.
-[Passwordless authentication](../crates/lookout-server/KEYCLOAK.md) provides staged
-Keycloak FIDO2 configuration and administrator recovery guidance. It requires
-physical key enrollment and a controlled identity-provider cutover before deployment.
+The [Keycloak realm](../crates/lookout-server/KEYCLOAK.md) authenticates debug users
+with separate generated passwords. Its optional FIDO2 profile requires physical
+key enrollment and an explicit identity-provider cutover.
 Deployment qualification remains in progress.
 
 The current local host has been checked against a dedicated Keycloak realm and

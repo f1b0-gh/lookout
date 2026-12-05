@@ -136,6 +136,26 @@ def docker(*args, data=None, timeout=120):
     return command(['docker', *args], data=data, timeout=timeout)
 
 
+def debug_realm(origin, users):
+    return {'realm': 'lookout', 'enabled': True, 'sslRequired': 'none',
+             'browserFlow': 'lookout-debug-password-v1',
+             'authenticationFlows': [{
+                 'alias': 'lookout-debug-password-v1', 'providerId': 'basic-flow',
+                 'topLevel': True, 'builtIn': False,
+                 'authenticationExecutions': [{'authenticator': 'auth-username-password-form',
+                     'requirement': 'REQUIRED', 'priority': 10, 'authenticatorFlow': False}]}],
+             'registrationAllowed': False, 'resetPasswordAllowed': False,
+             'clients': [{'clientId': 'lookout', 'enabled': True, 'publicClient': True,
+                          'standardFlowEnabled': True, 'directAccessGrantsEnabled': False,
+                          'redirectUris': [origin + '/auth/callback'], 'webOrigins': [origin],
+                          'attributes': {'pkce.code.challenge.method': 'S256'}}],
+             'users': [{'id': u['id'], 'username': u['name'], 'firstName': u['display_name'],
+                        'lastName': 'Demonstration', 'email': u['name'] + '@lookout.invalid',
+                        'emailVerified': True, 'enabled': True, 'requiredActions': [],
+                        'credentials': [{'type': 'password', 'value': u['password'], 'temporary': False}]}
+                       for u in users]}
+
+
 def resource_policy(issuer, users, now):
     subjects = ' || '.join('principal.subject == ' + json.dumps(u['id']) for u in users if u['member'])
     return {'version': 1, 'generation': 1, 'expires_at': now + 7 * 86400,
@@ -374,18 +394,7 @@ def init(args):
         write_new(run / 'keycloak.env', ('KC_BOOTSTRAP_ADMIN_USERNAME=lookout-bootstrap\n'
                   'KC_BOOTSTRAP_ADMIN_PASSWORD=' + admin_password + '\n'
                   'JAVA_OPTS_APPEND=-XX:ActiveProcessorCount=2 -Xms64m -Xmx384m\n').encode())
-        realm = {'realm': 'lookout', 'enabled': True, 'sslRequired': 'none',
-                 'registrationAllowed': False, 'resetPasswordAllowed': False,
-                 'clients': [{'clientId': 'lookout', 'enabled': True, 'publicClient': True,
-                              'standardFlowEnabled': True, 'directAccessGrantsEnabled': False,
-                              'redirectUris': [origin + '/auth/callback'], 'webOrigins': [origin],
-                              'attributes': {'pkce.code.challenge.method': 'S256'}}],
-                 'users': [{'id': u['id'], 'username': u['name'], 'firstName': u['display_name'],
-                            'lastName': 'Demonstration', 'email': u['name'] + '@lookout.invalid',
-                            'emailVerified': True, 'enabled': True, 'requiredActions': [],
-                            'credentials': [{'type': 'password', 'value': u['password'], 'temporary': False}]}
-                           for u in users]}
-        write_new(run / 'realm/lookout.json', realm)
+        write_new(run / 'realm/lookout.json', debug_realm(origin, users))
         command([sys.executable, ROOT / 'scripts/tls.py', 'init-ca', run / 'ca'])
         command([sys.executable, ROOT / 'scripts/tls.py', 'issue', run / 'ca', run / 'tls'])
         command([sys.executable, ROOT / 'scripts/tls.py', 'export-ca', run / 'ca', run / 'root.pem'])

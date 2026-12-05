@@ -2,7 +2,7 @@
 use lo_appkey::{Binding, KeySet, MlDsa44Key, Purpose};
 use lo_kernel::{
     Sn,
-    event::{ControllerSuite, Event, decode_event},
+    event::{Event, Profile, decode_event},
     signing::SlhDsaShake128sKey,
 };
 use slh_dsa::signature::rand_core::{CryptoRng, RngCore};
@@ -253,7 +253,7 @@ pub fn event(
     next: [u8; 32],
     anchor: [u8; 32],
 ) -> Event<'static> {
-    let controller = ControllerSuite::SlhDsaShake128s;
+    let controller = Profile::SLH_DSA_SHAKE_128S;
     Event {
         controller,
         sn: Sn(sn),

@@ -56,8 +56,8 @@ for a loopback issuer; PostgreSQL `hostaddr` overrides are rejected. The applica
 a local certificate explicitly. The host never disables certificate verification
 for provider HTTPS requests.
 
-See [local CA provisioning](TLS.md) and the staged
-[Keycloak passwordless configuration and recovery procedure](KEYCLOAK.md).
+See [local CA provisioning](TLS.md) and [Keycloak sign-in](KEYCLOAK.md) for
+per-user debug passwords, optional hardware enrollment and recovery.
 For database deployment and major-version changes, see the
 [PostgreSQL upgrade procedure](POSTGRES.md).
 

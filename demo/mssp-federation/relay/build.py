@@ -9,7 +9,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 LO = "https://github.com/f1b0-gh/lo.git"
-PIN = "311f085e122cdc758fa74010bd89c87f38cd739c"
+PIN = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68"
 TEST = "independent_wic_processes_refuse_substitution_and_preserve_half_close"
 
 
