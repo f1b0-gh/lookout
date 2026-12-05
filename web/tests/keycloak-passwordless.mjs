@@ -1,3 +1,4 @@
+import { verifyEs384Refusal } from './keycloak-es384.mjs';
 // Run only against a disposable Keycloak created for this test; no Lookout identities.
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
@@ -71,7 +72,8 @@ passed('binding_refuses_unenrolled_user');
 await api('PUT', `/${realm}`, { enabled: true });
 const browser = await chromium.launch({ headless: true, chromiumSandbox: true, timeout: 120000,
   ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
-try {
+try { await qualifyFixture(); } finally { await browser.close(); }
+async function qualifyFixture() {
   async function session(credential, verified = true) {
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -128,12 +130,15 @@ try {
     assert.ok(!s.page.url().startsWith(`${origin}/qualification-callback`));
     assert.equal(await s.page.locator('input[type=password]').count(), 0);
   }
-  async function register(s, transaction, label) {
+  async function signInForEnrollment(s) {
     if (await s.page.locator('#username').count()) {
       await s.page.locator('#username').fill('analyst');
       await s.page.locator('#password').fill(secrets.user_password);
       await s.page.locator('#kc-login').click();
     }
+  }
+  async function register(s, transaction, label) {
+    await signInForEnrollment(s);
     s.page.once('dialog', dialog => dialog.accept(label));
     await s.page.getByRole('button', { name: /register/i }).click();
     await complete(s, transaction);
@@ -142,7 +147,14 @@ try {
     return credentials[0];
   }
   const enrollment = await session();
-  const primary = await register(enrollment, await begin(enrollment), 'Primary test key');
+  const first = await begin(enrollment);
+  if (process.env.LOOKOUT_EXPECT_ES384_REFUSAL === '1') {
+    await signInForEnrollment(enrollment);
+    await verifyEs384Refusal(enrollment, () => api('GET', `/${realm}/users/${analyst.id}/credentials`),
+      run, browser, results);
+    return;
+  }
+  const primary = await register(enrollment, first, 'Primary test key');
   await enrollment.cdp.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId: enrollment.authenticatorId });
   enrollment.authenticatorId = (await enrollment.cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
     protocol: 'ctap2', transport: 'usb', hasResidentKey: true, hasUserVerification: true,
@@ -267,6 +279,4 @@ try {
   await writeFile(`${run}/browser-report.json`, JSON.stringify({ results, browser: browser.version(),
     physical_yubikey_tested: false, live_realm_changed: false }, null, 2), { mode: 0o600 });
   console.log(JSON.stringify({ passed: results }));
-} finally {
-  await browser.close();
 }

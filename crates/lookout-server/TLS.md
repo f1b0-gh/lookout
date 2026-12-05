@@ -44,13 +44,13 @@ python3 scripts/tls.py issue "$LOOKOUT_RUN/tls-ca" "$LOOKOUT_RUN/tls-server-next
 plus one minute. Issuing another server certificate generates a new leaf key and
 random serial without changing the existing root or needing a serial file.
 Keep the root key private and separate from anything distributed to browsers.
-An EC P-256 root with critical `CA:TRUE,pathlen:0` and certificate-signing usage
-signs EC P-256 server certificates with `CA:FALSE`, `serverAuth` and explicit
+An EC P-384 root with critical `CA:TRUE,pathlen:0` and certificate-signing usage
+uses ECDSA/SHA-384 to sign EC P-384 server certificates with `CA:FALSE`, `serverAuth` and explicit
 SANs. Subject and authority key identifiers connect the chain.
 
 The tool refuses existing destinations, symlink path components, public private
 inputs, oversized files, certificate bundles, invalid or expired roots, roots
-without the expected CA constraints or P-256 public key, and mismatched signing
+without the expected CA constraints or P-384 public key, and mismatched signing
 keys. Validation, signing and export use the same canonical single-certificate
 snapshot, whose self-signature must verify without other trust material.
 File access uses retained directory
@@ -130,3 +130,5 @@ Run the provisioning tests with an owned temporary run:
 PYTHONDONTWRITEBYTECODE=1 LOOKOUT_RUN="$LOOKOUT_RUN" \
   python3 -m unittest discover -s scripts/tests -p test_tls.py -v
 ```
+
+Lookout HTTPS uses TLS 1.3, ECDHE P-384 and ECDSA P-384/SHA-384. For an existing debug deployment, generate a new CA and server credentials, distribute the new public trust anchor and switch the server and clients together.

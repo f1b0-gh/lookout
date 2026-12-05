@@ -23,6 +23,8 @@ def main():
     parser.add_argument('--playwright-module', required=True, help='absolute maintained Playwright index.mjs')
     parser.add_argument('--chrome', required=True, help='sandbox-capable Chromium executable')
     parser.add_argument('--broker', action='store_true', help='qualify the localhost identity broker')
+    parser.add_argument('--expect-es384-refusal', action='store_true',
+                        help='verify ES384-only registration is refused by an incompatible virtual device')
     args = parser.parse_args()
     temporary = Path('/tmp/lookout')
     if (temporary.resolve() != temporary or not temporary.is_dir()
@@ -73,7 +75,8 @@ def main():
                     raise RuntimeError('disposable Keycloak did not become ready') from None
                 time.sleep(2)
         environment = dict(os.environ, LOOKOUT_PLAYWRIGHT_MODULE=args.playwright_module,
-                           CHROME_PATH=args.chrome, TMPDIR=str(run), PYTHONDONTWRITEBYTECODE='1')
+                           CHROME_PATH=args.chrome, TMPDIR=str(run), PYTHONDONTWRITEBYTECODE='1',
+                           LOOKOUT_EXPECT_ES384_REFUSAL='1' if args.expect_es384_refusal else '0')
         with (run / 'browser.log').open('w') as log:
             subprocess.run([args.node, str(ROOT / ('web/tests/keycloak-broker.mjs' if args.broker else 'web/tests/keycloak-passwordless.mjs')), str(run), str(ROOT)],
                            env=environment, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=600)

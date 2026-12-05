@@ -1,8 +1,8 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 5da34145..4dfe64dd 100644
+index bd729229..24b07fef 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -4013,6 +4013,26 @@ dependencies = [
+@@ -4150,6 +4150,26 @@ dependencies = [
   "zeroize",
  ]
  
@@ -30,15 +30,15 @@ index 5da34145..4dfe64dd 100644
  name = "new_debug_unreachable"
  version = "1.0.6"
 diff --git a/Cargo.toml b/Cargo.toml
-index 399f28c5..754ec98a 100644
+index 47f539e1..a831895c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -85,7 +85,7 @@
  
  [workspace]
  "resolver" = "2"
--"members" = ["crates/lo-acme", "crates/lo-acme-http", "crates/lo-appkey", "crates/lo-attestation", "crates/lo-attestation-host", "crates/lo-bom", "crates/lo-certmanager", "crates/lo-consensus", "crates/lo-did", "crates/lo-did-web", "crates/lo-durable", "crates/lo-events", "crates/lo-hop", "crates/lo-hsm", "crates/lo-hsm-vault", "crates/lo-kernel", "crates/lo-keyset", "crates/lo-mtc", "crates/lo-proxy", "crates/lo-registry", "crates/lo-sdk-rust", "crates/lo-sig-appkey", "crates/lo-spiffe", "crates/lo-storage", "crates/lo-storage-fs", "crates/lo-storage-s2", "crates/lo-storage-slatedb", "crates/lo-x509", "crates/lo-x509-lifecycle"]
-+"members" = ["crates/mssp-wic-fixture", "crates/lo-acme", "crates/lo-acme-http", "crates/lo-appkey", "crates/lo-attestation", "crates/lo-attestation-host", "crates/lo-bom", "crates/lo-certmanager", "crates/lo-consensus", "crates/lo-did", "crates/lo-did-web", "crates/lo-durable", "crates/lo-events", "crates/lo-hop", "crates/lo-hsm", "crates/lo-hsm-vault", "crates/lo-kernel", "crates/lo-keyset", "crates/lo-mtc", "crates/lo-proxy", "crates/lo-registry", "crates/lo-sdk-rust", "crates/lo-sig-appkey", "crates/lo-spiffe", "crates/lo-storage", "crates/lo-storage-fs", "crates/lo-storage-s2", "crates/lo-storage-slatedb", "crates/lo-x509", "crates/lo-x509-lifecycle"]
+-"members" = ["crates/lo-channel", "crates/lo-acme", "crates/lo-acme-http", "crates/lo-appkey", "crates/lo-attestation", "crates/lo-attestation-host", "crates/lo-bom", "crates/lo-certmanager", "crates/lo-consensus", "crates/lo-crypto-migration", "crates/lo-did", "crates/lo-did-web", "crates/lo-durable", "crates/lo-events", "crates/lo-hop", "crates/lo-hsm", "crates/lo-hsm-vault", "crates/lo-kernel", "crates/lo-keyset", "crates/lo-mtc", "crates/lo-proxy", "crates/lo-registry", "crates/lo-sdk-rust", "crates/lo-service-syntax", "crates/lo-sig-appkey", "crates/lo-spiffe", "crates/lo-storage", "crates/lo-storage-fs", "crates/lo-storage-s2", "crates/lo-storage-slatedb", "crates/lo-wimse-identifier", "crates/lo-x509", "crates/lo-x509-lifecycle"]
++"members" = ["crates/mssp-wic-fixture", "crates/lo-channel", "crates/lo-acme", "crates/lo-acme-http", "crates/lo-appkey", "crates/lo-attestation", "crates/lo-attestation-host", "crates/lo-bom", "crates/lo-certmanager", "crates/lo-consensus", "crates/lo-crypto-migration", "crates/lo-did", "crates/lo-did-web", "crates/lo-durable", "crates/lo-events", "crates/lo-hop", "crates/lo-hsm", "crates/lo-hsm-vault", "crates/lo-kernel", "crates/lo-keyset", "crates/lo-mtc", "crates/lo-proxy", "crates/lo-registry", "crates/lo-sdk-rust", "crates/lo-service-syntax", "crates/lo-sig-appkey", "crates/lo-spiffe", "crates/lo-storage", "crates/lo-storage-fs", "crates/lo-storage-s2", "crates/lo-storage-slatedb", "crates/lo-wimse-identifier", "crates/lo-x509", "crates/lo-x509-lifecycle"]
  "exclude" = ["vendor/mysticeti", "vendor/slh-dsa", "vendor/pingora-proxy-0.9.0"]
  
  [workspace.package]

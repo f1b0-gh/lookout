@@ -50,6 +50,9 @@ class LocalTls(unittest.TestCase):
         self.openssl('verify', '-CAfile', other / 'ca.pem', self.leaf / 'server.pem', ok=False)
         root_text = self.openssl('x509', '-in', self.ca / 'ca.pem', '-noout', '-text')
         leaf_text = self.openssl('x509', '-in', self.leaf / 'server.pem', '-noout', '-text')
+        for certificate in (root_text, leaf_text):
+            self.assertIn('ASN1 OID: secp384r1', certificate)
+            self.assertIn('Signature Algorithm: ecdsa-with-SHA384', certificate)
         self.assertIn('CA:TRUE, pathlen:0', root_text)
         self.assertIn('Certificate Sign, CRL Sign', root_text)
         self.assertIn('CA:FALSE', leaf_text)
@@ -208,7 +211,7 @@ serial={self.run}/serial
 new_certs_dir={self.run}
 certificate={ca_cert}
 private_key={self.ca}/ca-key.pem
-default_md=sha256
+default_md=sha384
 policy=names
 x509_extensions=extensions
 [names]
@@ -297,25 +300,28 @@ authorityKeyIdentifier=keyid:always
                 self.assertFalse(leaf.exists())
                 self.assertFalse(public.exists())
 
-    def test_rsa_and_other_curve_issuers_are_refused_for_issue_and_export(self):
-        for algorithm in (('RSA', 'rsa_keygen_bits:2048'), ('EC', 'ec_paramgen_curve:P-384')):
-            with self.subTest(algorithm=algorithm):
-                ca = self.run / algorithm[0]
+    def test_issuance_and_export_require_a_p384_sha384_root(self):
+        for name, algorithm, params, digest in (
+                ('rsa', 'RSA', 'rsa_keygen_bits:2048', '-sha384'),
+                ('p256', 'EC', 'ec_paramgen_curve:P-256', '-sha384'),
+                ('p521', 'EC', 'ec_paramgen_curve:P-521', '-sha384'),
+                ('sha256', 'EC', 'ec_paramgen_curve:P-384', '-sha256')):
+            with self.subTest(name=name):
+                ca = self.run / name
                 ca.mkdir(mode=0o700)
                 key = ca / 'ca-key.pem'
-                key.write_text(self.openssl('genpkey', '-algorithm', algorithm[0],
-                                            '-pkeyopt', algorithm[1]))
+                key.write_text(self.openssl('genpkey', '-algorithm', algorithm, '-pkeyopt', params))
                 key.chmod(0o600)
                 cert = ca / 'ca.pem'
-                cert.write_text(self.openssl('req', '-new', '-x509', '-key', key,
+                cert.write_text(self.openssl('req', '-new', '-x509', digest, '-key', key,
                     '-subj', '/CN=Lookout Local TLS CA', '-days', '3650',
                     '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
                     '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
                     '-addext', 'subjectKeyIdentifier=hash',
                     '-addext', 'authorityKeyIdentifier=keyid:always'))
                 cert.chmod(0o600)
-                leaf = self.run / f'leaf-{algorithm[0]}'
-                public = self.run / f'public-{algorithm[0]}.pem'
+                leaf = self.run / f'leaf-{name}'
+                public = self.run / f'public-{name}.pem'
                 self.cli('issue', ca, leaf, ok=False)
                 self.cli('export-ca', ca, public, ok=False)
                 self.assertFalse(leaf.exists())

@@ -1,6 +1,20 @@
-# Passwordless analyst authentication
+# Keycloak analyst authentication
 
-The maintained profile uses external FIDO2 keys, including compatible YubiKeys,
+## Default debug sign-in
+
+For each account in the private demo settings, Lookout provisions a Keycloak user with a separate random password. Run `python3 scripts/demo.py credentials --run "$LOOKOUT_RUN"` in a private terminal, then select **Sign in** in Lookout and enter that analyst's username and password. Keycloak returns an authorization code to Lookout, which exchanges it using S256 PKCE. The issuer and subject identify the analyst. GNAP grants and team memberships govern access.
+
+A new realm binds the single required **Username Password Form** execution in `lookout-debug-password-v1`. Its public Lookout client uses the standard authorization-code flow with direct password grants disabled. Use the bootstrap administrator only for realm administration.
+
+### Existing debug realms
+
+A previously bound hardware realm can return to password sign-in while preserving the original issuer, client, users and subjects. Follow the [local reset procedure](#explicit-local-demo-reset) for direct enrollment or the [broker reset procedure](#preserve-the-existing-demo-issuer) for a brokered realm. Both restore their captured pre-cutover settings.
+
+If those settings do not already select password login, keep Lookout stopped and the realm disabled while configuring a top-level basic browser flow with one required **Username Password Form** execution on the original Lookout realm. Bind it as the browser flow, clear any Lookout client browser-flow override or identity-provider redirect, and keep S256 PKCE enabled and direct access grants disabled. Set a password on each existing analyst and clear passwordless registration requirements for these users. Retire old sessions and action links as described below, then check a member and an unassigned account before reopening access.
+
+## Optional YubiKey authentication
+
+Operators can explicitly switch a deployment to external FIDO2 keys, including compatible YubiKeys,
 with discoverable credentials and mandatory user verification (PIN or biometrics).
 The browser flow contains one required WebAuthn Passwordless execution. It has no
 password, cookie, OTP, email, recovery-code or identity-provider alternative.
@@ -11,6 +25,10 @@ This is deployment tooling, not an assertion that the running demo has switched.
 Physical enrollment and deployment-specific session retirement remain operator work. A virtual authenticator qualifies protocol behavior, not a physical
 YubiKey or the strength of administrator identity verification.
 
+The optional profile requires an authenticator that implements ES384 for its WebAuthn/FIDO2 application (COSE algorithm `-35`, curve P-384), discoverable credentials and user verification. Check the FIDO application's algorithm support on the specific device and firmware. Support for P-384 in another application on the same token does not establish FIDO2 support. A device offering only ES256 cannot enroll. Hardware support is independent of the default password realm.
+
+For the hardware deployment commands and their tests, install `cbor2==6.3.0` and Python `cryptography` in the operator's Python environment. Preparation and binding validate the stored public keys of every passwordless credential on the hardware realm, including previously registered credentials. Retire incompatible credentials under the existing recovery procedure before preparing this profile. Direct and broker resets can still inventory and remove old credentials. [Keycloak WebAuthn credential storage](https://github.com/keycloak/keycloak/blob/26.8.2/services/src/main/java/org/keycloak/credential/CredentialPublicKeyConverter.java)
+
 ## Origin and policy
 
 Choose the stable Keycloak DNS hostname before enrollment. Production uses HTTPS
@@ -18,7 +36,7 @@ with a browser-trusted certificate; HTTP `localhost` is supported only for local
 demos and qualification. A WebAuthn RP ID is the hostname without scheme, port or path.
 Installing Lookout's CA does not change Keycloak's origin or OIDC issuer.
 
-The existing demo issuer is `http://127.0.0.1:4350/realms/lookout`. Moving it to
+Older demos may use `http://127.0.0.1:4350/realms/lookout`. Moving an existing issuer to
 `localhost` changes the issuer: coordinate Keycloak hostname, Lookout OIDC config,
 issuer-bound actor records, policies and GNAP sessions. Preserve subjects, actor
 IDs, investigations and original journals. Do not recreate the realm or users.
@@ -252,10 +270,12 @@ those accounts and the recovery procedure is part of the security model.
 
 `LOOKOUT_RUN=/tmp/lookout/<run> PYTHONDONTWRITEBYTECODE=1 python3 -m unittest scripts.tests.test_keycloak -v` checks deployment refusals and
 file handling. `web/tests/keycloak-passwordless.mjs` exercises native Keycloak
-registration and authentication with headless Chromium virtual CTAP2 authenticators
-in a disposable realm. It must never run against the live analyst realm. See the
+registration and authentication on a compatible ES384 test authenticator in a disposable realm.
+For Chromium 156’s incompatible virtual device, use the explicit ES384 refusal test. It must never run against the live analyst realm. See the
 [fixture runner instructions](../../scripts/tests/KEYCLOAK.md). Neither suite replaces physical
 key enrollment and a deployment-specific cutover/recovery rehearsal.
+
+A separate Keycloak 26.8.2 qualification registered a software P-384 authenticator, verified its stored COSE key during binding and completed the S256 PKCE exchange and subject check after an ES384 assertion. A SHA-256 assertion on the same key was refused. Physical YubiKey enrollment requires qualification on the intended device and firmware.
 
 References: [Keycloak 26.8 administration](https://www.keycloak.org/docs/26.8.0/server_admin/),
 [native administrator API](https://www.keycloak.org/docs-api/26.8.2/rest-api/index.html),

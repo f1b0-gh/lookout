@@ -3,7 +3,7 @@
 use crate::{Clock, Result};
 use lo_gnap_db::StoreClock;
 use lookout_auth::Session;
-use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::PrivatePkcs8KeyDer;
 use std::{
     sync::{
         Arc,
@@ -105,24 +105,18 @@ pub(crate) async fn gateway(
     upstream: std::net::SocketAddr,
     mut stopped: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
-    let certs = rustls::pki_types::CertificateDer::pem_slice_iter(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../lookout-auth/tests/support/test-only-cert.pem"
-    )))
-    .collect::<std::result::Result<Vec<_>, _>>()?;
-    let key = rustls::pki_types::PrivateKeyDer::pem_slice_iter(include_bytes!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../lookout-auth/tests/support/test-only-rsa.pem"
-    )))
-    .next()
-    .transpose()?
-    .ok_or("test TLS key")?;
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(certs, key)?;
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384)?;
+    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".to_owned(), "localhost".to_owned()])?
+        .self_signed(&key)?;
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![rustls::crypto::ring::kx_group::SECP384R1];
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![cert.der().clone()],
+            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+        )?;
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let mut connections = tokio::task::JoinSet::new();

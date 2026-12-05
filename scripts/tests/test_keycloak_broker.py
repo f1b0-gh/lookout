@@ -44,6 +44,22 @@ class Broker(unittest.TestCase):
                                   {}, Path('/unused'), {}, {})
             reset.assert_not_called()
 
+    def test_legacy_child_credential_blocks_broker_binding(self):
+        parent = Admin('http://localhost:4350/realms/lookout', 'test')
+        child = Admin('http://localhost:4350/realms/keys', 'test')
+        realm = broker.profile(child.issuer) | {'enabled': False, 'browserFlow': broker.BROWSER,
+               'directGrantFlow': broker.DENY, 'resetCredentialsFlow': broker.DENY}
+        inventory = [{'id': 'user', 'enabled': True}]
+        credentials = [{'id': 'old', 'type': 'webauthn-passwordless'}]
+        with patch.object(broker, 'check', return_value={}), \
+             patch.object(parent, 'realm_request', return_value={'enabled': False}) as parent_api, \
+             patch.object(child, 'realm_request', side_effect=[realm, inventory, credentials]), \
+             patch.object(child, 'inspect_flows'), patch.object(broker, 'write_receipt') as receipt:
+            with self.assertRaisesRegex(Refused, 'verifiable ES384'):
+                broker.bind(parent, child, parent.issuer, {}, Path('/unused'), {})
+            parent_api.assert_called_once_with('GET')
+            receipt.assert_not_called()
+
     def test_parent_registration_cannot_bypass_broker_flow(self):
         parent = Admin('http://localhost:4350/realms/lookout', 'test')
         child = Admin('http://localhost:4350/realms/keys', 'test')
