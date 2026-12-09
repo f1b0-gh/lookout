@@ -9,6 +9,12 @@ require their own explicit deployment descriptors.
 
 - Authorized Git access to this repository and its private pinned dependencies:
   `f1b0-gh/gnap`, `f1b0-gh/lo`, `f1b0-gh/lo-commons`, and `f1b0-gh/promise`.
+- Access to the private Cargo registry for the `lo-sim` test dependency. Set
+  `CARGO_REGISTRIES_KELLNR_INDEX` to the sparse URL supplied by your operator, or
+  set `registries.kellnr.index` in your user Cargo configuration. Use
+  `cargo login --registry kellnr` or `CARGO_REGISTRIES_KELLNR_TOKEN` for the
+  reader credential. To use a replica of the locked source, configure
+  [Cargo source replacement](https://doc.rust-lang.org/cargo/reference/source-replacement.html).
 - Docker available to the operator, Python 3.11+, OpenSSL 3 CLI, Nickel 1.18+,
   Node 24/npm, Rustup, and Nix with `nix-prefetch-url`.
 - Rust 1.99.1 is selected by `rust-toolchain.toml`. The native wrapper uses the

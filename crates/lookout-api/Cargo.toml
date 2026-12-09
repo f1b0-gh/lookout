@@ -46,7 +46,7 @@ lo-sig.workspace = true
 lo-gnap-host.workspace = true
 lo-gnap-jwt.workspace = true
 lo-kernel.workspace = true
-lo-sim = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451" }
+lo-sim = { version = "=0.1.0", registry = "kellnr" }
 slh-dsa = { version = "=0.1.0", default-features = false }
 base64 = "=0.22.1"
 bytes = "=1.12.1"
