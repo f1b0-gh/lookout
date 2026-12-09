@@ -280,36 +280,40 @@ pub(super) fn start(directory: &Path) -> Result<()> {
     }
     let listener = std::os::unix::net::UnixListener::bind(&profile.socket)?;
     fs::set_permissions(&profile.socket, fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     std::thread::Builder::new()
         .name("lookout-site-browser".into())
         .spawn(move || {
-            use std::io::{Read, Write};
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else {
-                    break;
+            use tokio::{
+                io::{AsyncReadExt, AsyncWriteExt},
+                time::timeout,
+            };
+            runtime.block_on(async move {
+                let Ok(listener) = tokio::net::UnixListener::from_std(listener) else {
+                    return;
                 };
-                let deadline = Some(Duration::from_secs(3));
-                if stream.set_read_timeout(deadline).is_err()
-                    || stream.set_write_timeout(deadline).is_err()
-                {
-                    continue;
-                }
-                let mut input = vec![];
-                let answer: Result<Reply> = (|| {
-                    (&mut stream).take(1025).read_to_end(&mut input)?;
-                    if input.len() > 1024 {
-                        return Err("oversized browser operation".into());
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mut input = vec![];
+                    let answer = timeout(Duration::from_secs(8), async {
+                        (&mut stream).take(1025).read_to_end(&mut input).await?;
+                        if input.len() > 1024 {
+                            return Err::<Reply, _>("oversized browser operation".into());
+                        }
+                        owner.dispatch(files::decode(&input)?).await
+                    })
+                    .await;
+                    let response = match answer {
+                        Ok(Ok(result)) => result,
+                        _ => Reply::Unavailable,
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&response) {
+                        let _ = timeout(Duration::from_secs(2), stream.write_all(&bytes)).await;
                     }
-                    runtime.block_on(owner.dispatch(files::decode(&input)?))
-                })();
-                let response = answer.unwrap_or(Reply::Unavailable);
-                if let Ok(bytes) = serde_json::to_vec(&response) {
-                    let _ = stream.write_all(&bytes);
                 }
-            }
+            });
         })?;
     Ok(())
 }

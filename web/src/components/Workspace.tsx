@@ -151,7 +151,7 @@ function SignedIn(props: { app: Controller; state: () => State }) {
       <Feedback app={props.app} state={props.state} />
       <Show when={scope()} keyed fallback={<section class="start"><h1>Select an alert</h1><p>Explore its context and follow the evidence.</p></section>}>
         {(_scope)=> <Show when={active()?.detectr?.site} fallback={<AlertWorkspace app={props.app} state={props.state} blocked={blocked} />}>
-          {site => <section class="case-heading"><h1>{active()?.title}</h1><p>{site()} · {time(active()?.observed_at)}</p>
+          {site => <section class="case-heading"><h1>{active()?.title}</h1><p>{site()}<Show when={props.state().alerts.find(a=>a.id===active()?.id)?.observed_at}>{at => <> · {time(at())}</>}</Show></p>
             <p>Publication <code>{active()?.detectr?.publication_id}</code></p></section>}
         </Show>}
       </Show>

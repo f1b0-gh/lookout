@@ -636,6 +636,7 @@ pub struct Reply {
     _cause: Option<lookout_executor::Error>,
 }
 enum ReplyLease {
+    Browser(Arc<BrowserAuth>, Session),
     Request(SharedLease),
     SiteRead(SharedLease, Box<Connection>),
     Reviewed(Arc<reviewed_site::ReadGrant>, Box<Connection>),
@@ -695,6 +696,9 @@ impl Reply {
         }
         header.extend_from_slice(b"\r\n");
         match self.lease {
+            Some(ReplyLease::Browser(auth, session)) => {
+                site_browser::deliver(stream, &auth, &session, &header, &self.body).await
+            }
             Some(ReplyLease::Request(lease)) => {
                 send(AuthorizedSocket::new(stream, lease), &header, &self.body).await
             }

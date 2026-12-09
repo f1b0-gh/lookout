@@ -79,7 +79,7 @@ impl SiteBrowser {
 
     pub(super) async fn prepare(
         &self,
-        auth: &BrowserAuth,
+        auth: &std::sync::Arc<BrowserAuth>,
         session: &Session,
         request: &mut Request<Vec<u8>>,
     ) -> Result<Option<Reply>, Reply> {
@@ -146,7 +146,7 @@ impl SiteBrowser {
                 Ok(Some(Reply {
                     status: StatusCode::OK,
                     body,
-                    lease: None,
+                    lease: Some(crate::ReplyLease::Browser(auth.clone(), session.clone())),
                     headers: None,
                     _cause: None,
                 }))
@@ -161,3 +161,28 @@ const PROOF_HEADERS: [&str; 4] = [
     "signature-input",
     "content-digest",
 ];
+
+/// Recheck the session while writing the user-specific interaction URL to its original socket.
+pub(super) async fn deliver(
+    stream: tokio::net::TcpStream,
+    auth: &BrowserAuth,
+    session: &Session,
+    header: &[u8],
+    body: &[u8],
+) -> std::io::Result<()> {
+    for mut bytes in [header, body] {
+        while !bytes.is_empty() {
+            stream.writable().await?;
+            match auth
+                .with_session(session, || stream.try_write(bytes))
+                .map_err(|_| std::io::Error::from(std::io::ErrorKind::PermissionDenied))?
+            {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(sent) => bytes = &bytes[sent..],
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
