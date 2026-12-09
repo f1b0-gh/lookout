@@ -35,3 +35,7 @@ Before completing code changes, run the pinned Antislop tool and policy from
 Scan the changed source and tests; adapt file selection to this repository.
 Review findings in context, fix relevant issues, and explain false positives.
 Report an unavailable tool or an unfinished scan instead of claiming a pass.
+
+## Review the user guides
+
+When the demo, sign-in flow, investigation workflow or deployment requirements changes, update the affected guide and examples in the same change. Check commands, local links and the scope of any measurements. Identify the released artifact and tag, or link the reviewed main commit for a source-only product. Keep work plans and unfinished tasks in contributor workspaces outside the published user guides.

@@ -1,14 +1,8 @@
-# Lookout demo
+# Lookout
 
-Lookout is an analyst workspace for governed queries and shared investigations.
-Pipelinr owns ingestion and publication into Antalya. Lookout uses Rust services,
-PostgreSQL investigation storage, LO/GNAP authorization, and Astrok with SolidJS 2.
-Response/remediation and detection-rule lifecycle management are separate work.
+Lookout lets analysts open an alert, investigate it and hand the case to a teammate. In the local demo, Alice and Bob can sign in with separate Keycloak accounts and share an investigation stored in PostgreSQL 19. An unassigned account demonstrates access refusal. The seeded alerts are synthetic.
 
-**This repository is a local demonstration, not a production deployment package.**
-The setup tools create a real local CA, Keycloak accounts, PostgreSQL 19 storage,
-and native GNAP application state. Alice and Bob can collaborate; an unassigned
-account demonstrates access refusal. Seeded alerts are explicitly synthetic.
+The Linux demo runs on loopback. Build it from the reviewed main revision. [lookout source, `7056c2de`](https://github.com/f1b0-gh/lookout/tree/7056c2de858e8305531f7e36fe0abe44a65da55d)
 
 ## Start the demo
 
@@ -37,6 +31,12 @@ and original authority journals remain in force when those services are connecte
 For a headless MSSP demonstration, follow a 15-minute alert count from two customer
 databases into the triage queue, then trace a signed IP search through the
 rendezvous relay. [Run and present the MSSP federation demo](demo/mssp-federation/README.md)
+
+## Try a handoff
+
+1. Sign in as Alice and open an alert. Check its source and event time. Save an investigation, add a question or note, and copy the case link.
+2. Open the link in Bob's own signed-in session. His contribution is recorded under his identity. An account outside the team cannot read the case.
+3. For an investigation that needs SQL, configure an approved source first. A saved search restores its query and time window. Select **Run** to request a new result. [Workspace guide](web/README.md) · [Native source setup](crates/lookout-server/SOURCES.md)
 
 ## Configuration tools
 
