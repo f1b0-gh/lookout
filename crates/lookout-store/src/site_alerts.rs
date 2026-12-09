@@ -82,7 +82,9 @@ impl Store {
         // the transaction and the actor, membership and tenant registry row locks.
         self.client.batch_execute("BEGIN").await?;
         let member = self.client.query_opt(
-            "SELECT t.team_id FROM lookout.registry_tenant t JOIN lookout.membership m ON m.team_id=t.team_id AND m.active              JOIN lookout.actor u ON u.id=m.actor_id AND u.active WHERE t.tenant=$1 AND t.active AND u.id=$2::text::uuid              AND u.issuer=$3 AND u.subject=$4 FOR SHARE OF t,m,u", &[&scope.tenant,&actor,&issuer,&subject]).await?;
+            "SELECT t.team_id FROM lookout.registry_tenant t JOIN lookout.membership m ON m.team_id=t.team_id AND m.active
+             JOIN lookout.actor u ON u.id=m.actor_id AND u.active WHERE t.tenant=$1 AND t.active AND u.id=$2::text::uuid
+             AND u.issuer=$3 AND u.subject=$4 FOR SHARE OF t,m,u", &[&scope.tenant,&actor,&issuer,&subject]).await?;
         if member.is_none() {
             return Ok(Value::Array(Vec::new()));
         }

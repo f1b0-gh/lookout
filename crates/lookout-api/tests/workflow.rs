@@ -12,6 +12,8 @@ use std::sync::{
 mod native;
 #[path = "../../lookout-auth/tests/support/mod.rs"]
 mod oidc;
+#[path = "support/reviewed_read.rs"]
+mod reviewed_read;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 fn fail(message: &str) -> Box<dyn std::error::Error + Send + Sync> {
     message.into()

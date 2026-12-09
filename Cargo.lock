@@ -3445,6 +3445,7 @@ dependencies = [
  "hyper-util",
  "lo-appkey",
  "lo-control",
+ "lo-crypto-profiles",
  "lo-gnap-as",
  "lo-gnap-binding-host",
  "lo-gnap-client",

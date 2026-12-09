@@ -1,5 +1,5 @@
 // Adapted from gnap 8391239c demos/lo-enroll/issuer.rs (Apache-2.0).
-//! Loopback-only simulated OIDC authorization server with real RSA signatures.
+//! Loopback OIDC test issuer with real RSA signatures.
 //! User identity, MFA and authentication time are scripted inputs, not attestation.
 use crate::{Result, fail, require};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
@@ -204,6 +204,14 @@ impl Issuer {
     async fn start_inner(browser_clock: Option<BrowserClock>) -> Result<Self> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
+        Self::start_at(listener, origin, browser_clock).await
+    }
+    /// Advertise the external HTTPS issuer when a disposable TLS gateway owns this listener.
+    pub async fn start_at(
+        listener: tokio::net::TcpListener,
+        origin: String,
+        browser_clock: Option<BrowserClock>,
+    ) -> Result<Self> {
         let der = rustls::pki_types::PrivateKeyDer::pem_slice_iter(
             include_bytes!("test-only-rsa.pem").as_slice(),
         )
