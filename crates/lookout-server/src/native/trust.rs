@@ -6,7 +6,10 @@ use super::files::{self, PinnedFile};
 use lo_control::cas::Error;
 use lo_gnap_db::StoreClock;
 use lo_gnap_db::StoreError;
-use lo_gnap_http::{ProofContext, RequestEnvelope, authenticate_request};
+use lo_gnap_http::{
+    AuthenticatedRequest, ProofContext, ProofError, RequestEnvelope,
+    authenticate_request_for_key_with_gate,
+};
 use lo_gnap_jwt::native::{JwtIssuer, VerificationKey};
 use serde::Deserialize;
 
@@ -58,10 +61,21 @@ impl ClientConfig {
         Ok(())
     }
     pub fn load(&self, clock: &dyn StoreClock) -> Result<ClientTrust, Error> {
+        self.load_profile(clock, lo_appkey::ApplicationProfile::MlDsa44)
+    }
+
+    pub(crate) fn load_profile(
+        &self,
+        clock: &dyn StoreClock,
+        profile: lo_appkey::ApplicationProfile,
+    ) -> Result<ClientTrust, Error> {
         self.validate()?;
         let cp = &self.checkpoint;
         let now = time(clock, cp.observed_at, cp.valid_until, 0)?;
         let binding = lo_appkey::Binding::decode(&self.binding.read(1700)?)?;
+        if binding.profile() != profile {
+            return Err("Client binding differs from the selected application key profile".into());
+        }
         let keyset = lo_appkey::KeySet::decode(&self.keyset.read(131_072)?)?;
         let mut remaining = 262_144;
         let mut events = Vec::with_capacity(self.events.len());
@@ -175,6 +189,14 @@ pub struct PinnedClient {
     checkpoint: lo_sig_appkey::TrustedCheckpoint,
 }
 impl PinnedClient {
+    pub(crate) fn binding(&self) -> &lo_appkey::Binding {
+        &self.binding
+    }
+
+    pub(crate) fn trust_window(&self) -> (u64, u64) {
+        (self.checkpoint.observed_at, self.checkpoint.valid_until)
+    }
+
     /// Explicit scheduled controller custody, never an analyst credential.
     pub(crate) fn sign(
         &self,
@@ -202,9 +224,26 @@ impl PinnedClient {
         clock: &dyn StoreClock,
         replay: &(dyn lo_sig::AsyncReplayStore<Error = StoreError> + Send),
     ) -> Result<lo_gnap_http::AuthenticatedRequest, Error> {
+        Ok(self
+            .authenticate_with_gate(
+                request,
+                clock,
+                replay,
+                std::sync::Arc::new(lo_crypto_profiles::policy::Compatibility),
+            )
+            .await?)
+    }
+
+    pub(crate) async fn authenticate_with_gate(
+        &self,
+        request: RequestEnvelope,
+        clock: &dyn StoreClock,
+        replay: &(dyn lo_sig::AsyncReplayStore<Error = StoreError> + Send),
+        gate: std::sync::Arc<dyn lo_crypto_profiles::policy::Gate>,
+    ) -> Result<AuthenticatedRequest, ProofError> {
         let refs: Vec<_> = self.events.iter().map(Vec::as_slice).collect();
         let clock = SignatureClock(clock);
-        let proof = authenticate_request(
+        authenticate_request_for_key_with_gate(
             request,
             ProofContext {
                 view: lo_sig_appkey::View {
@@ -219,12 +258,10 @@ impl PinnedClient {
                 clock: &clock,
                 replay,
             },
+            Some(&lo_sig_appkey::key_id(&self.binding)),
+            gate,
         )
-        .await?;
-        if proof.key_id() != lo_sig_appkey::key_id(&self.binding) {
-            return Err("Signed SQL client differs from the pinned identity".into());
-        }
-        Ok(proof)
+        .await
     }
     /// These public trust bytes must come from independent host configuration,
     /// not the request. The native verifier checks their chain on every proof.

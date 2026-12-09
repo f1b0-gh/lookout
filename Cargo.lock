@@ -2598,7 +2598,7 @@ dependencies = [
 [[package]]
 name = "lo-control"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "lo-gnap-as",
  "lo-gnap-core",
@@ -2664,7 +2664,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-as"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2696,7 +2696,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-authority"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "bytes",
  "cedar-policy",
@@ -2725,7 +2725,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-binding"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "lo-appkey-crypto",
  "serde",
@@ -2736,7 +2736,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-binding-host"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "base64 0.22.1",
  "http-body-util",
@@ -2766,7 +2766,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-client"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2799,7 +2799,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-core"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "base64 0.22.1",
  "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=ae60f1c18631195598861f74a7d40c25f472a451)",
@@ -2812,7 +2812,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-db"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "lo-did",
  "lo-gnap-core",
@@ -2833,7 +2833,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-host"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2887,7 +2887,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-http"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "base64 0.22.1",
  "lo-appkey",
@@ -2915,7 +2915,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-jwt"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -2931,7 +2931,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-policy"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "cedar-policy",
  "lo-gnap-core",
@@ -2945,7 +2945,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-validation"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "jsonschema",
  "lo-gnap-core",
@@ -3096,7 +3096,7 @@ dependencies = [
 [[package]]
 name = "lo-pdp-sdk"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=dcaecc15a17f43c4c20ed7104d7331e61d4eaec6#dcaecc15a17f43c4c20ed7104d7331e61d4eaec6"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=f69d31748c7465fb9c8d2dc8b49edf677b4b71e7#f69d31748c7465fb9c8d2dc8b49edf677b4b71e7"
 dependencies = [
  "lo-gnap-policy",
  "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=ae60f1c18631195598861f74a7d40c25f472a451)",
@@ -3198,6 +3198,8 @@ source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=ae60f1c1863119559886
 dependencies = [
  "base64 0.22.1",
  "lo-crypto-profiles",
+ "p384",
+ "ring",
  "sfv 0.15.0",
  "sha2 0.11.1",
 ]
@@ -3653,6 +3655,7 @@ dependencies = [
  "tokio-rustls",
  "url",
  "x509-parser 0.16.0",
+ "zeroize",
 ]
 
 [[package]]

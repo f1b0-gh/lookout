@@ -1,3 +1,6 @@
+mod appkeys;
+
+use crate::native::files::PinnedFile;
 use crate::{
     Result,
     config::{Config, private_read},
@@ -5,7 +8,7 @@ use crate::{
 use lo_crypto_profiles::policy::{Decision, Operation, Request, Role};
 use lo_gnap_client::{HttpOptions, IntrospectionClient, standalone::ProvisionedSigner};
 use lo_gnap_db::{SlateGnapStore, StoreClock, SystemClock};
-use lo_gnap_http::credential::{ProvisionedEs384, ProvisionedKey};
+use lo_gnap_http::credential::{CredentialVerifier, ProvisionedEs384, ProvisionedKey};
 use lookout_api::EnrolledSiteAlerts;
 use lookout_store::site_alerts::SiteAlerts;
 use serde::Deserialize;
@@ -28,9 +31,26 @@ struct Profile {
     source_profile: PathBuf,
     source_sha256: String,
     applicant_issuer: String,
-    presenter: Key,
-    holder: Key,
+    presenter: Presenter,
+    holder: Holder,
 }
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Presenter {
+    Provisioned(Key),
+    Appkey {
+        trust: PinnedFile,
+        scalar_file: PathBuf,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Holder {
+    Provisioned(Key),
+    Appkey { trust: PinnedFile },
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Key {
@@ -90,23 +110,77 @@ pub(crate) fn load(
             io::Error::other("registered resource does not select this tenant and site").into(),
         );
     }
+    let introspect = format!("{}/gnap/introspect", profile.authority_origin);
+    let grant = format!("{}/gnap/grant", profile.authority_origin);
+    let options = HttpOptions {
+        ca_pem: Some(private_read(&profile.authority_ca_file)?),
+        timeout: std::time::Duration::from_secs(3),
+        response_limit: 65536,
+    };
+    let (verifier, authority) = match (&profile.presenter, &profile.holder) {
+        (Presenter::Provisioned(presenter), Holder::Provisioned(holder)) => {
+            let (verifier, signer) = provisioned(presenter, holder, store)?;
+            (
+                verifier,
+                IntrospectionClient::new_provisioned(
+                    &introspect,
+                    &grant,
+                    &profile.audience,
+                    &profile.resource_server,
+                    signer,
+                    options,
+                )?,
+            )
+        }
+        (Presenter::Appkey { trust, scalar_file }, Holder::Appkey { trust: holder }) => {
+            let (verifier, signer) = appkeys::load(trust, scalar_file, holder, &origin, store)?;
+            (
+                verifier,
+                IntrospectionClient::new_pinned(
+                    &introspect,
+                    &grant,
+                    &profile.audience,
+                    &profile.resource_server,
+                    signer,
+                    options,
+                )?,
+            )
+        }
+        _ => {
+            return Err(io::Error::other("site holder and presenter proof profiles differ").into());
+        }
+    };
+    Ok(EnrolledSiteAlerts {
+        source,
+        public_uri: profile.resource_uri,
+        resource_id: profile.resource_id,
+        verifier,
+        authority,
+    })
+}
+
+fn provisioned(
+    presenter: &Key,
+    holder: &Key,
+    store: Arc<SlateGnapStore>,
+) -> Result<(Arc<dyn CredentialVerifier>, Arc<ProvisionedSigner>)> {
     let signer = Arc::new(ProvisionedSigner::from_pkcs8(
-        &private_read(&profile.presenter.file)?,
-        profile.presenter.not_before,
-        profile.presenter.not_after,
+        &private_read(&presenter.file)?,
+        presenter.not_before,
+        presenter.not_after,
     )?);
     let public = ProvisionedKey::new(
-        &private_read(&profile.holder.file)?,
-        profile.holder.not_before,
-        profile.holder.not_after,
+        &private_read(&holder.file)?,
+        holder.not_before,
+        holder.not_after,
     )?;
     if signer.key_id() == public.key_id() {
         return Err(
             io::Error::other("site alert holder and resource server must be distinct").into(),
         );
     }
-    let end = profile.holder.not_after.min(profile.presenter.not_after);
-    let start = profile.holder.not_before.max(profile.presenter.not_before);
+    let end = holder.not_after.min(presenter.not_after);
+    let start = holder.not_before.max(presenter.not_before);
     let gate = Arc::new(move |r: Request| match SystemClock.now() {
         Ok(now)
             if (start..end).contains(&now)
@@ -125,23 +199,30 @@ pub(crate) fn load(
         store,
         gate,
     )?);
-    let authority = IntrospectionClient::new_provisioned(
-        &format!("{}/gnap/introspect", profile.authority_origin),
-        &format!("{}/gnap/grant", profile.authority_origin),
-        &profile.audience,
-        &profile.resource_server,
-        signer,
-        HttpOptions {
-            ca_pem: Some(private_read(&profile.authority_ca_file)?),
-            timeout: std::time::Duration::from_secs(3),
-            response_limit: 65536,
-        },
-    )?;
-    Ok(EnrolledSiteAlerts {
-        source,
-        public_uri: profile.resource_uri,
-        resource_id: profile.resource_id,
-        verifier,
-        authority,
-    })
+    Ok((verifier, signer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn both_authentication_profiles_parse_without_changing_the_legacy_shape() {
+        let pin = json!({"path": "/private/public-trust.json", "sha256": "0".repeat(64)});
+        let mut profile = json!({
+            "authority_origin": "https://gnap.example",
+            "authority_ca_file": "/private/ca.pem",
+            "resource_server": "rs", "resource_id": "test", "audience": "aud",
+            "resource_uri": "https://home.example/lookout/api/alerts",
+            "source_profile": "/private/source.json", "source_sha256": "0".repeat(64),
+            "applicant_issuer": "https://issuer.example/realms/A",
+            "presenter": {"file":"/private/rs.pkcs8","not_before":1,"not_after":2},
+            "holder": {"file":"/private/public.sec1","not_before":1,"not_after":2}
+        });
+        assert!(serde_json::from_value::<Profile>(profile.clone()).is_ok());
+        profile["presenter"] = json!({"trust":pin,"scalar_file":"/private/scalar"});
+        profile["holder"] = json!({"trust":pin});
+        assert!(serde_json::from_value::<Profile>(profile).is_ok());
+    }
 }

@@ -18,7 +18,7 @@ identity rotation and live configuration reload remain separate work.
 
 A private `site_alerts_file` selects a read-only deployment. The normal `GET /api/alerts` requires the existing OIDC session, native `alerts.read` permission and active Lookout actor and team. All other investigation API routes refuse the request. Register the holder and resource server independently. The same incoming request must carry the holder's RFC 9421 ES384 proof and bound GNAP token. The resource server signs its online introspection with its own provisioned ES384 key and pins the authority TLS CA.
 
-The AS must confirm the currently signed operation for the exact tenant, resource, audience, action `read` and locally resolved actor UUID. This UUID comes from the authenticated browser's verified `(issuer, subject)` in Lookout. The test tenant-admin `TenantEntitlement` profile currently accepts an operation without an account. Such a token cannot release data through this browser route. A gateway or browser backend must pass the original signed request and session together. An unmodified browser or applicant CLI alone cannot provide both. The client library addition used by this branch is the local GNAP change `lookout-p384-introspection`.
+The AS must confirm the currently signed operation for the exact tenant, resource, audience, action `read` and locally resolved actor UUID. This UUID comes from the authenticated browser's verified `(issuer, subject)` in Lookout. The test tenant-admin `TenantEntitlement` profile currently accepts an operation without an account. Such a token cannot release data through this browser route. A gateway or browser backend must pass the original signed request and session together. An unmodified browser or applicant CLI alone cannot provide both. The Cargo lockfile pins GNAP `f69d31748c7465fb9c8d2dc8b49edf677b4b71e7`, which extends `dcaecc15a17f43c4c20ed7104d7331e61d4eaec6` with private-CA introspection for an LO-bound presenter.
 
 Register the GNAP access description with type `lookout-site-alerts`, action `read`, the exact resource URI as its sole location and the scoped resource ID as its identifier. The private resource profile has these fields. Replace the illustrative values with the reviewed registration, custody paths, validity windows and source digest before activation.
 
@@ -37,6 +37,22 @@ Register the GNAP access description with type `lookout-site-alerts`, action `re
   "holder": {"file": "/run/private/home/holder-public.sec1", "not_before": 0, "not_after": 1}
 }
 ```
+
+For a site whose AS requires LO application keys, set both presenter and holder to the AppKey form. Both profiles trust only the supplied CA roots for introspection over TLS 1.3.
+
+```json
+{
+  "presenter": {
+    "trust": {"path": "/run/private/rs-trust.json", "sha256": "<approved SHA-256>"},
+    "scalar_file": "/run/private/rs-p384-scalar"
+  },
+  "holder": {
+    "trust": {"path": "/run/private/holder-trust.json", "sha256": "<approved SHA-256>"}
+  }
+}
+```
+
+Each independently pinned trust file uses the original client trust schema. It contains version 1, pinned binding and keyset files, an ordered array of pinned KEL event files, and an independent checkpoint with aid, sequence, digest, observed_at and valid_until. Register the holder and resource server separately under their approved LO parents. Give each a distinct P-384 signing key with application purpose and domain `hsig-lo-http-v1:<GNAP authority host>`. Keep the resource server’s raw 48-byte big-endian scalar in its private file. The holder retains its own signing key. Lookout checks both trust chains at startup, rejects mixed proof profiles, verifies each incoming signed request with the pinned holder and replay store, and signs introspection with the resource server’s bound key. The authority must admit both real registrations and confirm the exact current operation for the session’s actor and site. Supply renewed evidence through the protected deployment configuration before expiry.
 
 The source profile contains `tenant`, `site`, and a `publications` array of exact `publication_id`, `receipt_sha256` and `source_event_id` SHA-256 values admitted by the data owner for that site. The operator pins the file against the original acquisition and projection receipts. An empty array releases zero alerts. The SQL projection returns identifying and event metadata from matching findings. It omits unscoped cases, advice, context and source payload. Actor, membership and tenant registry rows stay locked through response delivery. Each new read performs live introspection. The current reply remains bounded to its original AS observation and authenticates the holder at every write.
 
