@@ -21,5 +21,6 @@ std.contract.Sequence [{
   hunts_file | AbsolutePath | optional,
   source_file | AbsolutePath | optional,
   site_alerts_file | AbsolutePath | optional,
+  site_alerts_staging_file | AbsolutePath | optional,
   security_events_file | AbsolutePath | optional,
 }, DatabaseChoice]

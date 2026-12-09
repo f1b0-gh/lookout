@@ -86,7 +86,8 @@ def export(source, destination, nickel, timeout):
     required = {'origin', 'listen', 'issuer', 'client_id', 'state', 'site', 'certificate',
                 'private_key', 'resource', 'policy'}
     if (not isinstance(value, dict) or not required <= value.keys()
-            or value.keys() - required - {'database', 'database_file', 'generation_file', 'hunts_file', 'source_file', 'site_alerts_file', 'security_events_file'}
+            or value.keys() - required - {'database', 'database_file', 'generation_file', 'hunts_file', 'source_file', 'site_alerts_file', 'site_alerts_staging_file', 'security_events_file'}
+            or ('site_alerts_file' in value and 'site_alerts_staging_file' in value)
             or ('database' in value) == ('database_file' in value)
             or any(not isinstance(item, str) or not item for item in value.values())):
         raise InvalidConfiguration()

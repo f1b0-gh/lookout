@@ -33,6 +33,8 @@ lo-appkey.workspace = true
 zeroize = "=1.9.1"
 lo-kernel.workspace = true
 lo-sig-appkey.workspace = true
+base64 = "=0.22.1"
+hex = "=0.4.3"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["signal", "net", "time", "io-util"] }

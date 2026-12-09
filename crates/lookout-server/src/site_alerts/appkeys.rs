@@ -41,7 +41,7 @@ impl CredentialVerifier for HolderVerifier {
     }
 }
 
-fn trusted(pin: &PinnedFile, domain: &[u8]) -> Result<PinnedClient> {
+pub(super) fn trusted(pin: &PinnedFile, domain: &[u8]) -> Result<PinnedClient> {
     let client = ClientConfig::read(pin)?
         .load_profile(&SystemClock, ApplicationProfile::Es384)?
         .client;

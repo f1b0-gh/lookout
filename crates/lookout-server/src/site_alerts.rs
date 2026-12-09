@@ -1,4 +1,5 @@
 mod appkeys;
+pub(crate) mod commissioning;
 
 use crate::native::files::PinnedFile;
 use crate::{

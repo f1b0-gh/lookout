@@ -134,6 +134,7 @@ pub struct Service {
     security_events: Option<Arc<lookout_access::security_events::Receiver>>,
     site: Option<StaticSite>,
     site_alerts: Option<EnrolledSiteAlerts>,
+    site_alerts_staged: bool,
 }
 impl Service {
     /// Serve the trusted loopback side of the configured HTTPS origin.
@@ -166,6 +167,7 @@ impl Service {
             proposals: Mutex::new(generation::Proposals::default()),
             site: None,
             site_alerts: None,
+            site_alerts_staged: false,
         }
     }
     pub fn with_hunts(mut self, mut config: HuntConfig) -> io::Result<Self> {
@@ -213,6 +215,11 @@ impl Service {
     /// continue through their original session and publication boundaries.
     pub fn with_site(mut self, site: StaticSite) -> Self {
         self.site = Some(site);
+        self
+    }
+    /// Keep all authenticated investigation routes closed while commissioning the holder.
+    pub fn with_staged_site_alerts(mut self) -> Self {
+        self.site_alerts_staged = true;
         self
     }
     pub fn with_site_alerts(mut self, site: EnrolledSiteAlerts) -> Self {
@@ -300,6 +307,9 @@ impl Service {
                 _ => unavailable(false),
             },
         )?;
+        if self.site_alerts_staged {
+            return Err(error(403, "denied"));
+        }
         if self.site_alerts.is_some()
             && (request.method() != Method::GET
                 || request.uri().path_and_query().map(|p| p.as_str()) != Some("/api/alerts"))
