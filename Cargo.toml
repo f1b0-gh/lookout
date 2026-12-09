@@ -30,6 +30,7 @@ lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "2ec42b040
 lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "2ec42b040a8ccfe0948b410a1fcf232e90774056", default-features = false }
 lo-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "1f6cb2ea1392996a74fa0c992aa4d24f0395ecad" }
 lo-kernel = { git = "https://github.com/f1b0-gh/lo.git", rev = "1f6cb2ea1392996a74fa0c992aa4d24f0395ecad" }
+lo-did = { git = "https://github.com/f1b0-gh/lo.git", rev = "1f6cb2ea1392996a74fa0c992aa4d24f0395ecad" }
 lo-sig-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "1f6cb2ea1392996a74fa0c992aa4d24f0395ecad" }
 lo-sig = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "d8ec0ab5369aaccebb2ea280cc8d7111c961fcb5" }
 url = "=2.5.9"
