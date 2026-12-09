@@ -15,6 +15,7 @@ mod socket;
 pub(super) use socket::ReviewedSocket;
 
 pub struct ReviewedSite {
+    pub(super) browser: Option<crate::site_browser::SiteBrowser>,
     reader: EnrolledSiteAlerts,
     issuer: String,
     binding_id: String,
@@ -28,11 +29,16 @@ impl ReviewedSite {
         resource_server: String,
     ) -> Self {
         Self {
+            browser: None,
             reader,
             issuer,
             binding_id,
             resource_server,
         }
+    }
+    pub fn with_browser(mut self, browser: crate::site_browser::SiteBrowser) -> Self {
+        self.browser = Some(browser);
+        self
     }
     async fn observe(
         &self,

@@ -1,5 +1,6 @@
 export type Session = { issuer: string; subject: string; csrf: string; expires_at: number };
 export type DetectrFinding = {
+  site?: string;
   tenant: string; publication_id: string; candidate_id: string; receipt_sha256: string;
   source_event_id: string; observed_at?: string | null; rule_id: string;
   observation?: {
@@ -41,12 +42,13 @@ export type Catalogue = {relation:string;columns:{name:string;data_type:string}[
 export type AppliedProposal = {id:string;from:string;to:string;sql:string;expiresAt:number};
 export type SearchReceipt = {id:string;revision:number;request_key:string;deleted:boolean};
 type Mutation = { kind: 'case' | 'evidence' | 'question' | 'search' | 'search-delete'; path: string; body: string; team?:string };
-export type State = { ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
+type SiteGrant = {state:'required'|'pending'|'ready'} | {state:'interaction';redirect:string};
+export type State = { siteGrant: SiteGrant | null; ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
   execution: Execution | null; evidence: Evidence | null; saved: Saved | null;
   catalogue:Catalogue|null;sqlProposal:SqlProposal|null;appliedProposal:AppliedProposal|null;
   savedSearches:SavedSearch[];searchNextAfter:string|null;loadedSearch:SavedSearch|null;searchReceipt:SearchReceipt|null;
   pendingQueryId:string|null; recoveredAttempt:Attempt|null; questionSaved:{id:string;revision:number;request_key:string}|null; busy: boolean; notice: Notice | null; pending: Mutation | null; createdCaseId: string | null };
-const empty = (): State => ({ ready: false, logoutPending: false, session: null, alerts: [], selectedAlertId: null, selectionVersion:0, case: null, execution: null,
+const empty = (): State => ({ siteGrant: null, ready: false, logoutPending: false, session: null, alerts: [], selectedAlertId: null, selectionVersion:0, case: null, execution: null,
   evidence: null, saved: null, savedSearches:[],searchNextAfter:null,loadedSearch:null,searchReceipt:null,catalogue:null,sqlProposal:null,appliedProposal:null, pendingQueryId:null, recoveredAttempt:null, questionSaved:null, busy: false, notice: null, pending: null, createdCaseId: null });
 const canonicalId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 class Failure extends Error {
@@ -125,7 +127,15 @@ export class Workspace {
       // Never display raw diagnostics or interpolate them into HTML.
       if (value.error === 'outcome_unknown') throw new Failure('unknown', 'Confirmation was lost. The operation may have been saved.');
       if (value.error === 'authority_changed') throw new Failure('denied', 'Permissions changed. Reload access before reopening this case.', true);
-      if (response.status === 403) throw new Failure('denied', 'Access refused under your current permissions.');
+      if (response.status === 403) {
+        if (path === '/api/alerts') {
+          const siteGrant: SiteGrant | null = value.error === 'site_grant_required' ? {state:'required'}
+            : value.error === 'site_grant_pending' ? {state:'pending'} : null;
+          this.#update({...empty(),session:this.state.session,ready:true,busy:true,siteGrant});
+          if (siteGrant) throw new Failure('denied','Reading these alerts requires a site access grant.');
+        }
+        throw new Failure('denied', 'Access refused under your current permissions.');
+      }
       if (response.status === 400 || response.status === 409 || response.status === 422)
         throw new Failure('invalid', 'The request was refused. Check its values or resolve the original operation.');
       throw new Failure('unavailable', 'This information is unavailable. Try reading it again later.');
@@ -162,6 +172,30 @@ export class Workspace {
         }
       }
     }
+  }
+  async requestSiteGrant() {
+    await this.siteGrantCommand('start');
+  }
+  async continueSiteGrant() {
+    await this.siteGrantCommand('continue');
+  }
+  private async siteGrantCommand(action:'start'|'continue') {
+    let ready = false;
+    await this.#run(async generation => {
+      if (!this.state.session) return;
+      const grant = await this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
+      if (grant.state === 'interaction') {
+        const redirect = new URL(grant.redirect);
+        if (redirect.origin !== 'https://gnap.gnappy.org' || redirect.username || redirect.password ||
+            redirect.hash || !redirect.pathname.startsWith('/gnap/interact/'))
+          throw new Failure('invalid','The access request returned an invalid interaction.');
+      } else if (grant.state !== 'ready' && grant.state !== 'pending') {
+        throw new Failure('unavailable','The access request is unavailable.');
+      }
+      ready = grant.state === 'ready';
+      this.#update({siteGrant:ready ? null : grant});
+    });
+    if (ready) await this.connect();
   }
   async connect() {
     if (this.state.busy) { this.#reconnectRequested = true; return; }

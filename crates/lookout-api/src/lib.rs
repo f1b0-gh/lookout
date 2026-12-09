@@ -14,6 +14,7 @@ mod searches;
 mod security_events;
 mod site;
 mod site_alerts;
+pub mod site_browser;
 pub use reviewed_site::ReviewedSite;
 pub use site_alerts::EnrolledSiteAlerts;
 mod transport;
@@ -314,7 +315,7 @@ impl Service {
             .map(|lease| Arc::new(AsyncMutex::new(lease)))
             .map_err(access_error)
     }
-    async fn route(&self, request: Request<Vec<u8>>) -> Result<Reply, Reply> {
+    async fn route(&self, mut request: Request<Vec<u8>>) -> Result<Reply, Reply> {
         let session = lookout_auth::http::authenticate_request(&self.auth, &request).map_err(
             |e| match e {
                 lookout_auth::Error::Session => error(401, "invalid_session"),
@@ -327,6 +328,11 @@ impl Service {
             return Err(error(403, "denied"));
         }
         if let Some(site) = &self.reviewed_site {
+            if let Some(browser) = &site.browser
+                && let Some(reply) = browser.prepare(&self.auth, &session, &mut request).await?
+            {
+                return Ok(reply);
+            }
             return site
                 .read(&self.auth, &self.database, session, &request)
                 .await;
