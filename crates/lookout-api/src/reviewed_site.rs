@@ -1,0 +1,157 @@
+//! A current reviewed site read binds the browser's verified principal to the original holder request.
+use crate::{Database, EnrolledSiteAlerts, Reply, ReplyLease, error, storage_error, unavailable};
+use http::{Request, StatusCode};
+use lo_gnap_client::OwnedResourceObservation;
+use lo_gnap_core::{AccessDecision, ReviewedSubject};
+use lo_gnap_http::AuthenticatedRequest;
+use lookout_auth::{BrowserAuth, Session};
+use std::{
+    io,
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::net::TcpStream;
+mod socket;
+pub(super) use socket::ReviewedSocket;
+
+pub struct ReviewedSite {
+    reader: EnrolledSiteAlerts,
+    issuer: String,
+    binding_id: String,
+    resource_server: String,
+}
+impl ReviewedSite {
+    pub fn new(
+        reader: EnrolledSiteAlerts,
+        issuer: String,
+        binding_id: String,
+        resource_server: String,
+    ) -> Self {
+        Self {
+            reader,
+            issuer,
+            binding_id,
+            resource_server,
+        }
+    }
+    async fn observe(
+        &self,
+        proof: &AuthenticatedRequest,
+        expected: &ReviewedSubject,
+    ) -> Result<OwnedResourceObservation, Reply> {
+        let observation = self
+            .reader
+            .authority
+            .observe_operation_for_reviewed_subject(
+                proof,
+                self.reader.route(),
+                expected,
+                vec![self.reader.right()],
+            )
+            .await
+            .map_err(|_| unavailable(false))?;
+        match observation.decision_at(now().map_err(|_| unavailable(false))?) {
+            Ok(AccessDecision::Accept) => Ok(observation.into_owned()),
+            Ok(AccessDecision::Reject) => Err(error(403, "denied")),
+            _ => Err(unavailable(false)),
+        }
+    }
+    pub(super) async fn read(
+        self: &Arc<Self>,
+        auth: &Arc<BrowserAuth>,
+        db: &Database,
+        session: Session,
+        request: &Request<Vec<u8>>,
+    ) -> Result<Reply, Reply> {
+        let principal = session.identity().principal();
+        if principal.issuer != self.issuer {
+            return Err(error(403, "denied"));
+        }
+        let proof = self.reader.proof(request).await?;
+        let expected = ReviewedSubject {
+            principal: principal.clone(),
+            application_id: "lookout".into(),
+            binding_id: self.binding_id.clone(),
+            site: self.reader.source.site().into(),
+            resource_server: self.resource_server.clone(),
+        };
+        let initial = self.observe(&proof, &expected).await?;
+        let grant = Arc::new(ReadGrant {
+            site: self.clone(),
+            auth: auth.clone(),
+            session,
+            proof,
+            expected,
+            initial,
+        });
+        let stream = TcpStream::connect(db.address)
+            .await
+            .map_err(|_| unavailable(false))?;
+        let connection = db.open(ReviewedSocket::new(stream, grant.clone())).await?;
+        let rows = connection
+            .store
+            .reviewed_site_alerts(
+                &self.reader.source,
+                self.reader.route().tenant,
+                &grant.expected.site,
+            )
+            .await
+            .map_err(|err| storage_error(err, false))?;
+        Ok(Reply {
+            status: StatusCode::OK,
+            body: rows.to_string().into_bytes(),
+            lease: Some(ReplyLease::Reviewed(grant, Box::new(connection))),
+            headers: None,
+            _cause: None,
+        })
+    }
+}
+fn now() -> io::Result<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(io::Error::other)
+}
+fn denied() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "reviewed site authorization unavailable",
+    )
+}
+
+pub(super) struct ReadGrant {
+    site: Arc<ReviewedSite>,
+    auth: Arc<BrowserAuth>,
+    session: Session,
+    proof: AuthenticatedRequest,
+    expected: ReviewedSubject,
+    initial: OwnedResourceObservation,
+}
+impl ReadGrant {
+    async fn refresh(&self) -> io::Result<OwnedResourceObservation> {
+        self.auth
+            .with_session(&self.session, || ())
+            .map_err(|_| denied())?;
+        self.site
+            .observe(&self.proof, &self.expected)
+            .await
+            .map_err(|_| denied())
+    }
+    fn publish<T>(
+        &self,
+        current: &OwnedResourceObservation,
+        effect: impl FnOnce() -> T,
+    ) -> io::Result<T> {
+        self.auth
+            .with_session(&self.session, || {
+                let at = now()?;
+                for authority in [&self.initial, current] {
+                    if authority.decision_at(at).map_err(|_| denied())? != AccessDecision::Accept {
+                        return Err(denied());
+                    }
+                }
+                Ok(effect())
+            })
+            .map_err(|_| denied())?
+    }
+}

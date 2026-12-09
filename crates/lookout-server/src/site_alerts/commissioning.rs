@@ -166,6 +166,10 @@ impl Assignment {
                 let applicant = appkeys::trusted(&applicant, DOMAIN)?;
                 if profile.authority_origin != "https://gnap.gnappy.org"
                     || profile.applicant_issuer != config.issuer
+                    || profile
+                        .reviewed_binding_id
+                        .as_ref()
+                        .is_some_and(|id| id != &self.slot.binding.binding_id)
                     || profile.resource_uri != format!("{}/api/alerts", self.slot.binding.audience)
                     || profile.resource_id != self.slot.binding.resource_id
                     || profile.audience != self.slot.binding.audience

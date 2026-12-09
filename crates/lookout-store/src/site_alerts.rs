@@ -81,18 +81,35 @@ impl Store {
         // The API owns this connection through response delivery. Dropping it releases
         // the transaction and the actor, membership and tenant registry row locks.
         self.client.batch_execute("BEGIN").await?;
+        let member = self.client.query_opt(
+            "SELECT t.team_id FROM lookout.registry_tenant t JOIN lookout.membership m ON m.team_id=t.team_id AND m.active              JOIN lookout.actor u ON u.id=m.actor_id AND u.active WHERE t.tenant=$1 AND t.active AND u.id=$2::text::uuid              AND u.issuer=$3 AND u.subject=$4 FOR SHARE OF t,m,u", &[&scope.tenant,&actor,&issuer,&subject]).await?;
+        if member.is_none() {
+            return Ok(Value::Array(Vec::new()));
+        }
+        self.scoped_publications(scope).await
+    }
+
+    /// Read the private source's exact publications for an independently reviewed request.
+    /// A site-scoped grant never creates a local team membership or another investigation right.
+    pub async fn reviewed_site_alerts(
+        &self,
+        scope: &SiteAlerts,
+        tenant: &str,
+        site: &str,
+    ) -> Result<Value> {
+        if scope.tenant() != tenant || scope.site() != site {
+            return Err(Error::Denied);
+        }
+        self.client.batch_execute("BEGIN").await?;
+        self.scoped_publications(scope).await
+    }
+
+    async fn scoped_publications(&self, scope: &SiteAlerts) -> Result<Value> {
         let rows = self
             .client
             .query(
                 include_str!("site_alerts.sql"),
-                &[
-                    &actor,
-                    &scope.tenant,
-                    &scope.site,
-                    &scope.publications,
-                    &issuer,
-                    &subject,
-                ],
+                &[&scope.tenant, &scope.site, &scope.publications],
             )
             .await?;
         let values = rows
