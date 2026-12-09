@@ -72,6 +72,14 @@ pub fn credential(
     seed: u8,
     store: Arc<SlateGnapStore>,
 ) -> Result<(Arc<SoftwareSigner>, Arc<dyn CredentialVerifier>)> {
+    fixture_credential(seed, store, b"hsig-lo-http-v1:localhost", None)
+}
+pub fn fixture_credential(
+    seed: u8,
+    store: Arc<SlateGnapStore>,
+    domain: &[u8],
+    directory: Option<&std::path::Path>,
+) -> Result<(Arc<SoftwareSigner>, Arc<dyn CredentialVerifier>)> {
     let mut entropy = native::Entropy(lo_sim::Rng::new(u64::from(seed)));
     let mut first = SlhDsaShake128sKey::generate(&mut entropy);
     let mut second = SlhDsaShake128sKey::generate(&mut entropy);
@@ -93,7 +101,7 @@ pub fn credential(
     let binding = Binding::es384(
         aid,
         Purpose::Application,
-        b"hsig-lo-http-v1:localhost",
+        domain,
         0,
         at - 30,
         at + 3600,
@@ -117,6 +125,25 @@ pub fn credential(
         observed_at: at - 30,
         valid_until: at + 1800,
     };
+    if let Some(directory) = directory {
+        use serde_json::json;
+        use sha2::{Digest, Sha256};
+        use std::{fs, io::Write, os::unix::fs::OpenOptionsExt};
+        let file = |name: &str, bytes: &[u8]| -> Result<serde_json::Value> {
+            let path = directory.join(name);
+            let mut handle = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)?;
+            handle.write_all(bytes)?;
+            Ok(json!({"path":path,"sha256":format!("{:x}",Sha256::digest(bytes))}))
+        };
+        let trust = json!({"version":1,"binding":file("binding",&binding.encode())?,"keyset":file("keys",&keys.encode())?,
+            "events":[file("first",&genesis)?,file("second",&anchor)?],"checkpoint":{"aid":aid.0,"sequence":1,"digest":head.head.1,"observed_at":head.observed_at,"valid_until":head.valid_until}});
+        file("trust.json", &serde_json::to_vec(&trust)?)?;
+        file("appkey.scalar", &scalar)?;
+    }
     let signer = SoftwareSigner::from_es384_scalar(&scalar, &binding.encode())?
         .with_algorithm_gate(gate(Operation::Sign));
     Ok((

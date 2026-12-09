@@ -98,11 +98,15 @@ pub struct Gateway {
 }
 impl Gateway {
     pub async fn new() -> Result<Self> {
+        Self::new_callback("https://client.example/auth/callback").await
+    }
+    pub async fn new_callback(callback: &str) -> Result<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("https://localhost:{}", listener.local_addr()?.port());
         let backend = TcpListener::bind("127.0.0.1:0").await?;
         let oidc_upstream = format!("http://{}", backend.local_addr()?);
-        let issuer = crate::oidc::Issuer::start_at(backend, origin.clone(), None).await?;
+        let issuer =
+            crate::oidc::Issuer::start_at_callback(backend, origin.clone(), None, callback).await?;
         let mut ca_params = rcgen::CertificateParams::default();
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let ca = rcgen::CertifiedIssuer::self_signed(
