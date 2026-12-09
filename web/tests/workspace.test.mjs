@@ -737,3 +737,50 @@ test('hunt history and per-log attribution page independently', {timeout:60000},
     await page.locator('strong').filter({hasText:'Current investigation'}).waitFor();
   }finally{await context.close();}
 });
+
+test('case revision shows ordered Ursus occurrences and clears them on denial', async () => {
+  const page = await browser.newPage();
+  const viewPath = '/api/cases/'+caseId+'/hunts/view';
+  const empty = {requests:[],rows:[],has_more:false,next_cursor:null,valid_until_us:null};
+  await page.route('**/auth/**', route => route.fulfill({json:{
+    issuer:'https://id.example',subject:'alice',csrf:'alice-csrf',expires_at:4102444800
+  }}));
+  await page.route('**/api/**', route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if(path==='/api/alerts')return route.fulfill({json:[]});
+    if(path==='/api/cases/'+caseId)return route.fulfill({json:{id:caseId,team_id:'team',title:'Ursus',revision:1,status:'open',
+      conclusion:null,alert:{id:alertId,title:'Ursus',source:'sensor',external_id:'ursus',context:null},
+      recent_evidence:[],recent_activity:[],evidence_has_more:false,activity_has_more:false}});
+    if(path!==viewPath)return route.abort();
+    assert.equal(request.headers()['x-csrf-token'],'alice-csrf');
+    const body = request.postDataJSON();
+    if(body.ursus_revision===undefined)return route.fulfill({json:empty});
+    if(body.ursus_revision!=='case/r1')return route.fulfill({status:403,json:{error:'denied'}});
+    assert.deepEqual(body,{page_size:25,ursus_revision:'case/r1'});
+    return route.fulfill({json:{...empty,ursus_page:{revision:'case/r1',rows:[
+      {ordinal:0,occurrence_id:'occ-C',event_time_us:-1},
+      {ordinal:1,occurrence_id:'occ-A',event_time_us:1740000000000011},
+      {ordinal:2,occurrence_id:'occ-C',event_time_us:-1}
+    ]}}});
+  });
+  try {
+    await page.goto(origin+'/#case/'+caseId);
+    await page.getByText('Indicator hunts',{exact:true}).click();
+    const revision = page.getByLabel('Ursus case revision');
+    await revision.fill('case/r1',{timeout:5000});
+    const read = page.getByRole('button',{name:'View case revision',exact:true});
+    await read.click();
+    const table = page.getByRole('table',{name:'Ursus case revision case/r1'});
+    await table.waitFor({timeout:4000});
+    assert.deepEqual(await table.locator('tbody tr').evaluateAll(rows => rows.map(row =>
+      Array.from(row.cells, cell => cell.textContent))), [
+      ['0','occ-C','1969-12-31T23:59:59.999999Z'],
+      ['1','occ-A','2025-02-19T21:20:00.000011Z'],
+      ['2','occ-C','1969-12-31T23:59:59.999999Z']
+    ]);
+    await revision.fill('denied');
+    await read.click();
+    await page.getByText('Hunt access is unavailable.',{exact:true}).waitFor({timeout:4000});
+    assert.equal(await table.count(),0);
+  } finally { await page.close(); }
+});

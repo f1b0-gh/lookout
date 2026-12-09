@@ -1,4 +1,4 @@
-use super::{Binding, Reply, Service, access_error, error, unavailable};
+use super::{Binding, HuntConfig, Reply, Service, access_error, error, tls, unavailable};
 use lookout_access::EnrolledLease;
 use std::{
     fs, io,
@@ -7,9 +7,132 @@ use std::{
     sync::Arc,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{UnixListener, UnixStream},
+    io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream, UnixListener, UnixStream},
 };
+
+pub(super) enum Transport {
+    Unix {
+        worker: PathBuf,
+        listener: UnixListener,
+        _owner: OwnedSocket,
+    },
+    Https {
+        peer: tls::Peer,
+        listener: TcpListener,
+    },
+}
+
+impl Transport {
+    pub(super) fn new(config: &HuntConfig) -> io::Result<Self> {
+        match (
+            &config.worker_socket,
+            &config.authority_socket,
+            &config.https,
+        ) {
+            (Some(worker), Some(authority), None) if worker != authority => {
+                private_parent(worker)?;
+                let (listener, owner) = listen(authority)?;
+                Ok(Self::Unix {
+                    worker: worker.clone(),
+                    listener,
+                    _owner: owner,
+                })
+            }
+            (None, None, Some(https)) => {
+                if https.authority_listen.port() == 0 {
+                    return Err(io::Error::other(
+                        "hunt authority requires a fixed listener port",
+                    ));
+                }
+                let peer = tls::Peer::load(https)?;
+                let listener = std::net::TcpListener::bind(https.authority_listen)?;
+                listener.set_nonblocking(true)?;
+                Ok(Self::Https {
+                    peer,
+                    listener: TcpListener::from_std(listener)?,
+                })
+            }
+            _ => Err(io::Error::other(
+                "configure exactly one complete hunt transport",
+            )),
+        }
+    }
+
+    pub(super) async fn accept(&self) -> io::Result<Pending> {
+        match self {
+            Self::Unix { listener, .. } => Ok(Pending::Unix(listener.accept().await?.0)),
+            Self::Https { peer, listener } => Ok(Pending::Https(
+                listener.accept().await?.0,
+                peer.server.clone(),
+            )),
+        }
+    }
+
+    async fn connect(&self) -> io::Result<(Stream, &str)> {
+        match self {
+            Self::Unix { worker, .. } => {
+                private_parent(worker)?;
+                let meta = fs::symlink_metadata(worker)?;
+                if !meta.file_type().is_socket() || meta.mode() & 0o077 != 0 || meta.uid() != uid()?
+                {
+                    return Err(io::Error::other("hunt worker socket refused"));
+                }
+                let stream = UnixStream::connect(worker).await?;
+                peer(&stream)?;
+                Ok((Stream::Unix(stream), "localhost"))
+            }
+            Self::Https { peer, .. } => Ok((
+                Stream::Https(Box::new(peer.connect().await?.into())),
+                &peer.host,
+            )),
+        }
+    }
+}
+
+pub(super) enum Pending {
+    Unix(UnixStream),
+    Https(TcpStream, tokio_rustls::TlsAcceptor),
+}
+
+impl Pending {
+    async fn authenticate(self) -> io::Result<Stream> {
+        match self {
+            Self::Unix(stream) => {
+                peer(&stream)?;
+                Ok(Stream::Unix(stream))
+            }
+            Self::Https(tcp, acceptor) => {
+                Ok(Stream::Https(Box::new(acceptor.accept(tcp).await?.into())))
+            }
+        }
+    }
+}
+
+enum Stream {
+    Unix(UnixStream),
+    Https(Box<tokio_rustls::TlsStream<TcpStream>>),
+}
+
+impl Stream {
+    fn reader(&mut self) -> &mut (dyn AsyncRead + Send + Unpin) {
+        match self {
+            Self::Unix(s) => s,
+            Self::Https(s) => s,
+        }
+    }
+
+    async fn refuse(&mut self) -> io::Result<()> {
+        let response = super::http1::AUTHORITY_DENIED;
+        match self {
+            Self::Unix(s) => s.write_all(response).await,
+            Self::Https(s) => {
+                s.write_all(response).await?;
+                s.flush().await
+            }
+        }
+    }
+}
 
 fn uid() -> io::Result<u32> {
     Ok(fs::metadata("/proc/self")?.uid())
@@ -66,11 +189,58 @@ fn peer(stream: &UnixStream) -> io::Result<()> {
     }
     Ok(())
 }
+enum Output<'a> {
+    Unix(&'a UnixStream),
+    Tcp(&'a TcpStream),
+}
+
+impl Output<'_> {
+    async fn writable(&self) -> io::Result<()> {
+        match self {
+            Self::Unix(s) => s.writable().await,
+            Self::Tcp(s) => s.writable().await,
+        }
+    }
+    fn try_write(&self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Unix(s) => s.try_write(bytes),
+            Self::Tcp(s) => s.try_write(bytes),
+        }
+    }
+}
+
 async fn guarded_write(
-    stream: &UnixStream,
+    stream: &mut Stream,
     lease: &EnrolledLease,
-    mut bytes: &[u8],
+    bytes: &[u8],
 ) -> Result<(), Reply> {
+    match stream {
+        Stream::Unix(s) => publish(Output::Unix(s), lease, bytes).await,
+        Stream::Https(tls) => {
+            for chunk in bytes.chunks(16 * 1024) {
+                let (tcp, encrypted) = match tls.as_mut() {
+                    tokio_rustls::TlsStream::Client(s) => {
+                        let (tcp, session) = s.get_mut();
+                        (tcp, tls::records(session, chunk))
+                    }
+                    tokio_rustls::TlsStream::Server(s) => {
+                        let (tcp, session) = s.get_mut();
+                        (tcp, tls::records(session, chunk))
+                    }
+                };
+                publish(
+                    Output::Tcp(tcp),
+                    lease,
+                    &encrypted.map_err(|_| unavailable(true))?,
+                )
+                .await?;
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn publish(stream: Output<'_>, lease: &EnrolledLease, mut bytes: &[u8]) -> Result<(), Reply> {
     while !bytes.is_empty() {
         stream.writable().await.map_err(|_| unavailable(true))?;
         match lease
@@ -91,10 +261,15 @@ async fn guarded_write(
     }
     Ok(())
 }
-pub(super) async fn callback(service: Arc<Service>, mut stream: UnixStream) -> io::Result<()> {
+pub(super) async fn callback(service: Arc<Service>, pending: Pending) -> io::Result<()> {
     let started = std::time::Instant::now();
-    peer(&stream)?;
-    let request = crate::transport::read_request(&mut stream).await?;
+    // The listener learns the original grant deadline from the authenticated binding.
+    let (mut stream, request) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut stream = pending.authenticate().await?;
+        let request = crate::transport::read_request(&mut stream.reader()).await?;
+        Ok::<_, io::Error>((stream, request))
+    })
+    .await??;
     let checked = async {
         if request.method() != http::Method::POST || request.uri() != "/v1/authority/check" {
             return None;
@@ -116,18 +291,21 @@ pub(super) async fn callback(service: Arc<Service>, mut stream: UnixStream) -> i
         )
         .await
         .ok()?;
-        let membership = service
-            .check_hunt_authority(&authority)
-            .await
-            .inspect_err(|_| {
-                crate::query::trace(
-                    "hunt_callback_refused",
-                    started,
-                    &authority.delivery.0,
-                    None,
-                )
-            })
-            .ok()?;
+        let membership = tokio::time::timeout_at(
+            authority.delivery.0.work_deadline(),
+            service.check_hunt_authority(&authority),
+        )
+        .await
+        .ok()?
+        .inspect_err(|_| {
+            crate::query::trace(
+                "hunt_callback_refused",
+                started,
+                &authority.delivery.0,
+                None,
+            )
+        })
+        .ok()?;
         crate::query::trace(
             "hunt_callback_metadata",
             started,
@@ -142,11 +320,17 @@ pub(super) async fn callback(service: Arc<Service>, mut stream: UnixStream) -> i
             .driver
             .as_mut()
             .ok_or_else(|| io::Error::other("case membership unavailable"))?;
-        let publish = guarded_write(&stream,&authority.delivery.0,b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"allowed\":true}");
+        let lease = &authority.delivery.0;
+        let publish = guarded_write(&mut stream, lease, super::http1::AUTHORITY_ALLOWED);
         tokio::select! {
             biased;
             _ = driver => return Err(io::Error::other("case membership lock ended")),
-            result = publish => result.map_err(|_|{crate::query::trace("hunt_callback_write_refused",started,&authority.delivery.0,None); io::Error::other("hunt authority ended")})?,
+            result = tokio::time::timeout_at(lease.work_deadline(), publish) => {
+                result?.map_err(|_| {
+                    crate::query::trace("hunt_callback_write_refused", started, lease, None);
+                    io::Error::other("hunt authority ended")
+                })?;
+            }
         }
         crate::query::trace(
             "hunt_callback_complete",
@@ -155,40 +339,25 @@ pub(super) async fn callback(service: Arc<Service>, mut stream: UnixStream) -> i
             None,
         );
     } else {
-        stream
-            .write_all(
-                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
-            )
-            .await?;
+        stream.refuse().await?;
     }
     Ok(())
 }
 pub(super) async fn worker(
-    path: &Path,
+    transport: &Transport,
     operation: &str,
     body: &[u8],
     lease: &EnrolledLease,
     native_output: tokio::sync::OwnedMutexGuard<()>,
 ) -> Result<Vec<u8>, Reply> {
-    private_parent(path).map_err(|_| unavailable(false))?;
-    let meta = fs::symlink_metadata(path).map_err(|_| unavailable(false))?;
-    if !meta.file_type().is_socket()
-        || meta.mode() & 0o077 != 0
-        || meta.uid() != uid().map_err(|_| unavailable(false))?
-    {
-        return Err(unavailable(false));
-    }
-    let mut stream = UnixStream::connect(path)
-        .await
-        .map_err(|_| unavailable(false))?;
-    peer(&stream).map_err(|_| unavailable(false))?;
-    let mut request=format!("POST {operation} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",body.len()).into_bytes();
-    request.extend_from_slice(body);
+    let (mut stream, host) = transport.connect().await.map_err(|_| unavailable(false))?;
+    let request = super::http1::worker_request(operation, host, body);
     let started = std::time::Instant::now();
     crate::query::trace("hunt_worker_connected", started, lease, None);
-    guarded_write(&stream, lease, &request).await?;
+    guarded_write(&mut stream, lease, &request).await?;
     drop(native_output);
     crate::query::trace("hunt_worker_sent", started, lease, None);
+    let stream = stream.reader();
     let mut buffer = Vec::new();
     let end = loop {
         if let Some(i) = buffer.windows(4).position(|v| v == b"\r\n\r\n") {
