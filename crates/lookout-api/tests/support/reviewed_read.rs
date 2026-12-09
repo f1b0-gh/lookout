@@ -50,7 +50,7 @@ async fn fixture_host(
     auth: Arc<lookout_auth::BrowserAuth>,
     issuer: &str,
     clock: Arc<Clock>,
-) -> Result<Host> {
+) -> Result<Arc<Host>> {
     let material = native::Fixture::new()?;
     let forbid = lo_gnap_policy::SharedPolicy::new(policy(1, issuer, false)?, clock.now()?)?;
     let store = Arc::new(

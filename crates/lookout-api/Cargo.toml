@@ -34,6 +34,7 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["rin
 webpki = { package = "rustls-webpki", version = "=0.103.17", default-features = false }
 
 [dev-dependencies]
+lo-gnap-client = {workspace = true, features = ["appkey-es384"]}
 lo-crypto-profiles = {git = "https://github.com/f1b0-gh/lo-commons.git", rev = "d8ec0ab5369aaccebb2ea280cc8d7111c961fcb5"}
 rcgen.workspace = true
 url.workspace = true
