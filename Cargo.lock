@@ -3218,7 +3218,8 @@ dependencies = [
 [[package]]
 name = "lo-sim"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=ae60f1c18631195598861f74a7d40c25f472a451#ae60f1c18631195598861f74a7d40c25f472a451"
+source = "sparse+https://crates.gnappy.org/api/v1/crates/"
+checksum = "0cd33fd16910e0790f35f8fed3d5b518fd0f15a6789d3437a407e11847afe622"
 
 [[package]]
 name = "lo-storage"
