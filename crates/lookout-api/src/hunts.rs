@@ -2,8 +2,10 @@
 //! host-owned source profile and original enrolled resource before dispatch.
 mod checkpoint;
 mod encoding;
+mod http1;
 mod replay;
 mod socket;
+mod tls;
 mod wire;
 use crate::{
     Connection, NativeDelivery, Reply, ReplyLease, Service, access_error, error, storage_error,
@@ -19,20 +21,25 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::{
-    net::{TcpStream, UnixListener},
-    task::JoinSet,
-    time::Instant,
-};
+use tokio::{net::TcpStream, task::JoinSet, time::Instant};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HuntConfig {
     #[serde(default = "original_proof_seconds")]
     pub(crate) request_proof_seconds: u64,
-    worker_socket: PathBuf,
-    authority_socket: PathBuf,
+    #[serde(default, deserialize_with = "present")]
+    worker_socket: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    authority_socket: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    https: Option<tls::Config>,
     teams: BTreeMap<String, Profile>,
+}
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
 }
 fn original_proof_seconds() -> u64 {
     30
@@ -60,7 +67,7 @@ struct Profile {
     destination_ip_filter: bool,
     payload_fields: Vec<String>,
     // Each searchable member maps to a native column. Both sides of the
-    // private socket must be provisioned against the same source catalogue.
+    // private connection must be provisioned against the same source catalogue.
     definitions: BTreeMap<String, BTreeMap<String, String>>,
 }
 impl Profile {
@@ -135,8 +142,7 @@ struct Authority {
 }
 pub(crate) struct Hunts {
     config: HuntConfig,
-    callback: UnixListener,
-    _owned: socket::OwnedSocket,
+    transport: socket::Transport,
     authorities: Mutex<HashMap<String, Arc<Authority>>>,
     native_output: Arc<tokio::sync::Mutex<()>>,
     rank_snapshots: checkpoint::Snapshots,
@@ -177,16 +183,13 @@ impl Hunts {
                     })
                     || p.fields().iter().any(|f| !named(f))
             })
-            || config.worker_socket == config.authority_socket
         {
             return Err(io::Error::other("invalid hunt source profile"));
         }
-        socket::private_parent(&config.worker_socket)?;
-        let (callback, owned) = socket::listen(&config.authority_socket)?;
+        let transport = socket::Transport::new(&config)?;
         Ok(Self {
             config,
-            callback,
-            _owned: owned,
+            transport,
             authorities: Mutex::new(HashMap::new()),
             native_output: Arc::new(tokio::sync::Mutex::new(())),
             rank_snapshots: checkpoint::Snapshots::default(),
@@ -208,11 +211,11 @@ impl Hunts {
             tokio::select! {
                 _=expiry.tick()=>{self.rank_snapshots.expire(); self.authorities.lock().map_err(|_|io::Error::other("hunt authority registry"))?.retain(|_,v|v.delivery.0.work_deadline()>Instant::now());}
                 Some(join)=active.join_next(), if !active.is_empty()=>{join.map_err(io::Error::other)?;}
-                accepted=self.callback.accept(), if active.len()<16=>{
-                    let (stream,_)=accepted?;
+                accepted=self.transport.accept(), if active.len()<16=>{
+                    let pending=accepted?;
                     let service=service.clone();
                     let budget=Duration::from_secs(self.request_budget());
-                    active.spawn(async move {let _=tokio::time::timeout(budget,socket::callback(service,stream)).await;});
+                    active.spawn(async move {let _=tokio::time::timeout(budget,socket::callback(service,pending)).await;});
                 }
             }
         }
@@ -399,14 +402,18 @@ impl Service {
             expiry,
         )?;
         hunts.install(authority.clone())?;
-        let result = socket::worker(
-            &hunts.config.worker_socket,
-            command.worker_path(),
-            &bytes,
-            &delivery.0,
-            gate,
+        let result = tokio::time::timeout_at(
+            delivery.0.work_deadline(),
+            socket::worker(
+                &hunts.transport,
+                command.worker_path(),
+                &bytes,
+                &delivery.0,
+                gate,
+            ),
         )
-        .await?;
+        .await
+        .map_err(|_| unavailable(operation != "/v1/hunts/view"))??;
         crate::query::trace("hunt_worker", started, &delivery.0, None);
         let gate = tokio::time::timeout_at(
             delivery.0.work_deadline(),
@@ -416,7 +423,7 @@ impl Service {
         .map_err(|_| unavailable(false))?;
         let projected = wire::project(
             &result,
-            command.source_request(),
+            &command,
             profile,
             source,
             &authority.catalogue,
@@ -483,5 +490,60 @@ impl Service {
             headers,
             _cause: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod transport_config_tests {
+    use super::{HuntConfig, socket::Transport};
+    use serde_json::json;
+    use std::{fs, io, os::unix::fs::DirBuilderExt, path::PathBuf};
+
+    struct SocketDirectory(PathBuf);
+    impl Drop for SocketDirectory {
+        fn drop(&mut self) {
+            fs::remove_dir(&self.0).expect("empty test socket directory");
+        }
+    }
+
+    #[tokio::test]
+    async fn legacy_socket_profile_owns_listener_until_shutdown() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!("hunt-profile-{}", std::process::id()));
+        assert!(root.starts_with("/tmp/lookout/"));
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        let root = SocketDirectory(root);
+        let listener = root.0.join("authority.sock");
+        let config: HuntConfig = serde_json::from_value(json!({
+            "worker_socket": root.0.join("worker.sock"), "authority_socket": listener, "teams": {}
+        }))?;
+        let transport = Transport::new(&config)?;
+        assert!(listener.exists());
+        drop(transport);
+        assert!(!listener.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn private_https_hunts_file() {
+        let config = json!({
+            "teams": {},
+            "https": {
+                "worker_url": "https://huntr.azpipeline.internal:30443",
+                "authority_listen": "127.0.0.1:9444",
+                "ca_file": "/run/hunt-tls/ca.pem",
+                "certificate_file": "/run/hunt-tls/lookout.pem",
+                "private_key_file": "/run/hunt-tls/lookout.key"
+            }
+        });
+        assert!(serde_json::from_value::<HuntConfig>(config.clone()).is_ok());
+        let mut mixed = config;
+        mixed["worker_socket"] = json!("/run/worker.sock");
+        let parsed = serde_json::from_value::<HuntConfig>(mixed).unwrap();
+        assert!(
+            matches!(Transport::new(&parsed), Err(e) if e.to_string() == "configure exactly one complete hunt transport")
+        );
+        let null = json!({"worker_socket": "/run/worker.sock", "authority_socket": "/run/authority.sock",
+                          "https": null, "teams": {}});
+        assert!(serde_json::from_value::<HuntConfig>(null).is_err());
     }
 }

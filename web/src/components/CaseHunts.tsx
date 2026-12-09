@@ -15,6 +15,7 @@ export default function CaseHunts(props:{caseId:string;session:Session;from:stri
   const [label,setLabel]=createSignal(''),[definition,setDefinition]=createSignal('');
   const [conditions,setConditions]=createSignal<HuntPredicate[]>([initialCondition()]);
   const [indicators,setIndicators]=createSignal<Indicator[]>([]);
+  const [revisionInput,setRevisionInput]=createSignal(''),[revision,setRevision]=createSignal('');
   const [view,setView]=createSignal<HuntView|null>(null);
   const [open,setOpen]=createSignal(false),[busy,setBusy]=createSignal(false),[notice,setNotice]=createSignal('');
   const [pending,setPending]=createSignal<{operation:string;body:string}|null>(null);
@@ -31,8 +32,8 @@ export default function CaseHunts(props:{caseId:string;session:Session;from:stri
   let abort:AbortController|undefined;
   const clearResults=()=>setView(null);
   const own=(r:HuntRequest)=>r.actor.issuer===props.session.issuer && r.actor.subject===props.session.subject;
-  const getPage=(page:string|null,history=historyCursor(),provenance=provenanceCursor())=>JSON.stringify({
-    page_size:25,cursor:provenance?undefined:page??undefined,history_cursor:history??undefined,provenance_cursor:provenance??undefined
+  const getPage=(page:string|null,history=historyCursor(),provenance=provenanceCursor(),caseRevision=revision())=>JSON.stringify({
+    page_size:25,ursus_revision:caseRevision||undefined,cursor:provenance?undefined:page??undefined,history_cursor:history??undefined,provenance_cursor:provenance??undefined
   });
   const read=async(operation:string,body:string,mutation=false)=>{
     if(busy())return false;
@@ -146,9 +147,29 @@ export default function CaseHunts(props:{caseId:string;session:Session;from:stri
       <ul><For each={indicators()}>{i=><li>{i.label} <button type="button" class="quiet" onClick={()=>setIndicators(indicators().filter(item=>item!==i))}>Remove indicator</button></li>}</For></ul>
       <button type="submit">Run hunt</button>
     </fieldset></form>
+    <form onSubmit={e=>{
+      e.preventDefault();
+      if(busy()||pending())return;
+      const selected=revisionInput();
+      setRevision(selected);
+      resetPages();
+      clearResults();
+      void read('/view',getPage(null,null,null,selected));
+    }}><fieldset disabled={busy()||!!pending()}>
+      <label>Ursus case revision<input maxlength={512} value={revisionInput()} onInput={e=>setRevisionInput(e.currentTarget.value)}/></label>
+      <button type="submit">View case revision</button>
+    </fieldset></form>
     <Show when={notice()}><p role="alert">{notice()}</p></Show>
     <Show when={pending()&&!busy()}><button type="button" onClick={()=>{const p=pending();if(p)void read(p.operation,p.body,true);}}>Retry original request</button></Show>
     <Show when={view()}>{v=><>
+      <Show when={v().ursus_page}>{page=><>
+        <table>
+          <caption>Ursus case revision {page().revision}</caption>
+          <thead><tr><th>Position</th><th>Occurrence ID</th><th>Event time (UTC)</th></tr></thead>
+          <tbody><For each={page().rows}>{row=><tr><td>{row.ordinal}</td><td>{row.occurrence_id}</td><td>{huntTime(row.event_time_us)}</td></tr>}</For></tbody>
+        </table>
+        <Show when={!page().rows.length}><p>No occurrences in this revision.</p></Show>
+      </>}</Show>
       <ul class="record-list"><For each={v().requests}>{r=><li>
         <strong>{r.hunt_reason}</strong> <span>{r.actor.subject}</span>
         <span>{statusText({status:r.status,found:r.matched_count,available:r.available_count})}</span>

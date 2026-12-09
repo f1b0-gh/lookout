@@ -140,9 +140,20 @@ struct Bound {
     value: Box<RawValue>,
     inclusive: bool,
 }
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(input).map(Some)
+}
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct View {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ursus_revision: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     source_request_id: Option<String>,
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
@@ -206,7 +217,9 @@ impl Command {
         let checkpoint = single(headers, "x-lookout-hunt-checkpoint")?;
         match (self, request, replay, checkpoint) {
             (_, None, None, None) => Ok(None),
-            (Self::View(view), Some(id), replay, mode) if crate::uuid(id) => {
+            (Self::View(view), Some(id), replay, mode)
+                if crate::uuid(id) && view.ursus_revision.is_none() =>
+            {
                 match mode {
                     None => (),
                     Some("v1") => view.rank_checkpoint = Some(true),
@@ -332,7 +345,10 @@ impl Command {
                 }
             }
             Self::View(v)
-                if v.page_size.is_some_and(|n| !(1..=500).contains(&n))
+                if v.ursus_revision
+                    .as_ref()
+                    .is_some_and(|r| r.trim().is_empty() || r.len() > 512 || r.contains('\0'))
+                    || v.page_size.is_some_and(|n| !(1..=500).contains(&n))
                     || (v.cursor.is_some() && v.provenance_cursor.is_some())
                     || [&v.cursor, &v.history_cursor, &v.provenance_cursor]
                         .into_iter()
@@ -417,7 +433,42 @@ struct NativeTarget {
     table_uuid: String,
 }
 #[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UrsusPage {
+    revision: String,
+    rows: Vec<UrsusRow>,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UrsusRow {
+    ordinal: usize,
+    occurrence_id: String,
+    event_time_us: i64,
+}
+impl UrsusPage {
+    fn valid(&self) -> bool {
+        // pg_ursus returns its complete grant, in zero-based slot order.
+        let mut times = BTreeMap::new();
+        self.rows.len() <= 64
+            && self.rows.iter().enumerate().all(|(ordinal, row)| {
+                row.ordinal == ordinal
+                    && !row.occurrence_id.is_empty()
+                    && row.occurrence_id.len() <= 256
+                    && !row.occurrence_id.contains('\0')
+                    && times
+                        .insert(&row.occurrence_id, row.event_time_us)
+                        .is_none_or(|t| t == row.event_time_us)
+            })
+    }
+}
+#[derive(Deserialize, Serialize)]
 struct CaseView {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ursus_page: Option<UrsusPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     source_request_id: Option<String>,
     #[serde(default, skip_serializing)]
@@ -568,6 +619,21 @@ struct Provenance {
     iocs: Vec<String>,
 }
 impl CaseView {
+    fn decode(bytes: &[u8], command: &Command) -> Result<Self, Reply> {
+        let view: Self = serde_json::from_slice(bytes).map_err(|_| unavailable(false))?;
+        let revision = match command {
+            Command::View(v) => v.ursus_revision.as_deref(),
+            _ => None,
+        };
+        if !view.matches_source_request(command.source_request())
+            || revision != view.ursus_page.as_ref().map(|p| p.revision.as_str())
+            || view.ursus_page.as_ref().is_some_and(|p| !p.valid())
+        {
+            return Err(unavailable(false));
+        }
+        Ok(view)
+    }
+
     fn matches_source_request(&self, requested: Option<&str>) -> bool {
         // Older workers serve the case view. The public hint never grants access.
         let Some(applied) = self.source_request_id.as_deref() else {
@@ -647,16 +713,13 @@ pub(super) struct Projected {
 
 pub(super) async fn project(
     bytes: &[u8],
-    source_request: Option<&str>,
+    command: &Command,
     profile: &Profile,
     source: &crate::QuerySource,
     catalogue: &lookout_executor::Catalogue,
     lease: std::sync::Arc<lookout_access::EnrolledLease>,
 ) -> Result<Projected, Reply> {
-    let mut view: CaseView = serde_json::from_slice(bytes).map_err(|_| unavailable(false))?;
-    if !view.matches_source_request(source_request) {
-        return Err(unavailable(false));
-    }
+    let mut view = CaseView::decode(bytes, command)?;
     if !catalogue.matches_hunt_target(
         &view.native_target.server_uuid,
         &view.native_target.table_uuid,
@@ -1175,6 +1238,122 @@ mod tests {
     fn profile() -> Profile {
         serde_json::from_value(json!({"tenant":"t","producer":"p","host_group":"dmz","payload_fields":["message"],"definitions":{"pid":{"component:pid":"id"}}})).unwrap()
     }
+    #[test]
+    fn ursus_revision_is_case_wide_and_never_accepts_grant_material() {
+        let path = "/v1/hunts/view";
+        let revision = json!({"ursus_revision": "case/r1"});
+        let mut command = Command::parse(path, revision.to_string().as_bytes())
+            .ok()
+            .unwrap();
+        assert!(command.validate(&profile()).is_ok());
+        let binding = serde_json::from_value(json!({
+            "case_id":"case", "authority_id":"lease", "actor":{"issuer":"issuer", "subject":"analyst"},
+            "tenant":"tenant", "producer":"producer", "host_group":"dmz"
+        })).unwrap();
+        let message: Value = serde_json::from_slice(
+            &command
+                .encode(&binding, ("server", "table"), 123)
+                .ok()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            message,
+            json!({
+                "case_id":"case", "authority_id":"lease", "actor":{"issuer":"issuer", "subject":"analyst"},
+                "tenant":"tenant", "producer":"producer", "host_group":"dmz", "authority_expires_us":123,
+                "native_target":{"server_uuid":"server", "table_uuid":"table"}, "ursus_revision":"case/r1"
+            })
+        );
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            "x-lookout-hunt-request",
+            "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        );
+        assert!(command.apply_view_headers(&headers).is_err());
+        for key in ["handle", "proof", "proof_hex", "source_request_id"] {
+            let input = json!({"ursus_revision": "case/r1", (key): "caller value"});
+            assert!(Command::parse(path, input.to_string().as_bytes()).is_err());
+        }
+        for invalid in [
+            Value::Null,
+            json!(1),
+            json!("   "),
+            json!("r\u{0}1"),
+            json!("é".repeat(257)),
+        ] {
+            let body = json!({"ursus_revision": invalid}).to_string();
+            assert!(
+                Command::parse(path, body.as_bytes())
+                    .and_then(|c| c.validate(&profile()))
+                    .is_err()
+            );
+        }
+        let mut create = hunt_body();
+        create["ursus_revision"] = json!("case/r1");
+        assert!(Command::parse("/v1/hunts", create.to_string().as_bytes()).is_err());
+        let release =
+            json!({"request_id":"00000000-0000-4000-8000-000000000001","ursus_revision":"case/r1"});
+        assert!(Command::parse("/v1/hunts/release", release.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn ursus_projection_requires_the_requested_revision_and_complete_ordered_slots() {
+        let path = "/v1/hunts/view";
+        let requested = Command::parse(path, br#"{"ursus_revision":"case/r1"}"#)
+            .ok()
+            .unwrap();
+        let plain = Command::parse(path, b"{}").ok().unwrap();
+        let mut reply = json!({"native_target":{"server_uuid":"s","table_uuid":"t"},"valid_until_us":null,
+            "requests":[],"rows":[],"has_more":false});
+        let decode =
+            |body: &Value, cmd: &Command| CaseView::decode(&serde_json::to_vec(body).unwrap(), cmd);
+        assert!(
+            serde_json::to_value(decode(&reply, &plain).ok().unwrap())
+                .unwrap()
+                .get("ursus_page")
+                .is_none()
+        );
+        assert!(decode(&reply, &requested).is_err());
+        // Slot order, repeated IDs and times from the pg_ursus 0.1.3 AzPipeline receipt.
+        let page = json!({"revision":"case/r1","rows":[
+            {"ordinal":0,"occurrence_id":"occ-C","event_time_us":1740000000000033_i64},
+            {"ordinal":1,"occurrence_id":"occ-A","event_time_us":1740000000000011_i64},
+            {"ordinal":2,"occurrence_id":"occ-C","event_time_us":1740000000000033_i64}]});
+        reply["ursus_page"] = page.clone();
+        let projected = serde_json::to_value(decode(&reply, &requested).ok().unwrap()).unwrap();
+        assert_eq!(projected["ursus_page"], page);
+        assert!(decode(&reply, &plain).is_err());
+        let mut malformed = vec![json!(null), json!({"revision":"other","rows":[]})];
+        for (field, val) in [
+            ("ordinal", json!(1)),
+            ("ordinal", json!(-1)),
+            ("event_time_us", json!(0.5)),
+            ("event_time_us", json!(-1)),
+            ("occurrence_id", json!("")),
+            ("occurrence_id", json!("é".repeat(129))),
+            ("proof_hex", json!("secret")),
+        ] {
+            let mut altered = page.clone();
+            altered["rows"][2][field] = val;
+            malformed.push(altered);
+        }
+        let id = "é".repeat(128);
+        let mut slots: Vec<_> = (0..64)
+            .map(|ordinal| json!({"ordinal":ordinal,"occurrence_id":id,"event_time_us":-1}))
+            .collect();
+        reply["ursus_page"]["rows"] = json!(slots);
+        assert!(decode(&reply, &requested).is_ok());
+        slots.push(json!({"ordinal":64,"occurrence_id":id,"event_time_us":-1}));
+        malformed.push(json!({"revision":"case/r1","rows":slots}));
+        for invalid in malformed {
+            reply["ursus_page"] = invalid;
+            assert!(decode(&reply, &requested).is_err());
+        }
+        reply["ursus_page"] = json!({"revision":"case/r1","rows":[]});
+        assert!(decode(&reply, &requested).is_ok());
+    }
+
     #[test]
     fn view_hint_is_canonical_and_separate_from_authority() {
         let id = "00000000-0000-4000-8000-000000000001";

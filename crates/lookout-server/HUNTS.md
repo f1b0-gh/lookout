@@ -37,7 +37,7 @@ column. Set the worker's source profile, field projection, and callback socket
 to the same deployment. Give each same-UID service its canonical private
 socket directory, mode 0700. Both listeners use mode 0600. An existing
 authority socket requires reconciliation with its previous listener before
-restart.
+restart. For separate hosts, configure [mutual TLS for worker calls and authority callbacks](HUNT-TRANSPORT.md).
 
 The current profile requires the enrolled physical MergeTree
 `logs.events_ice_v` through the existing `pg_clickhouse` route, and a native
@@ -145,6 +145,28 @@ deadline while queued. The server releases the fence while Huntr performs the
 lookup. This qualification covers one configured native destination.
 With `LOOKOUT_TRANSPORT_TIMINGS` enabled, hunt operation outcomes include allowed,
 denied, rejected or unavailable after HTTP delivery, without logging case contents.
+
+### Read an Ursus case revision
+
+Open **Indicator hunts** in the investigation, enter the enrolled **Ursus case
+revision**, and select **View case revision**. The table shows each zero-based
+position, occurrence ID and UTC event time. Clear the revision and submit to
+return to the ordinary hunt view.
+
+An API client sends `{"ursus_revision":"case/r1"}` to
+`POST /api/cases/{case}/hunts/view` with its current session and CSRF token.
+The additional `ursus_page` object contains the exact requested `revision` and
+its ordered `rows`. Each row contains `ordinal`, `occurrence_id` and signed
+integer `event_time_us` measured from the Unix epoch. Repeated occurrences
+keep their individual positions, up to 64 per revision. An authorized empty
+revision returns an empty row list.
+
+Huntr resolves the enrolled grant for the current actor, case, source and
+revision using its private grant file. A missing or revoked grant returns
+HTTP 403. An incompatible or unavailable worker returns HTTP 503. Combining
+a revision with a request-scoped read returns HTTP 400. Each read uses the
+existing `hunt.read` permission, native target verification and final
+case-membership and delivery checks.
 
 ### Read one request’s originals
 

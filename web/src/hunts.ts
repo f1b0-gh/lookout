@@ -17,7 +17,8 @@ export type HuntRow = {
   status:string; hot_id:string|null; payload:Record<string,unknown>|null; next_provenance_cursor?:string|null; provenance:{request_id:string;iocs:string[]}[];
 };
 export type LinkedHunt = Pick<HuntRequest,'request_id'|'hunt_id'|'hunt_reason'|'actor'|'expires_us'>;
-export type HuntView = {linked_requests?:LinkedHunt[];next_history_cursor?:string|null;valid_until_us:number|null;requests:HuntRequest[];rows:HuntRow[];has_more:boolean;next_cursor:string|null};
+export type UrsusPage = {revision:string;rows:{ordinal:number;occurrence_id:string;event_time_us:number}[]};
+export type HuntView = {ursus_page?:UrsusPage;linked_requests?:LinkedHunt[];next_history_cursor?:string|null;valid_until_us:number|null;requests:HuntRequest[];rows:HuntRow[];has_more:boolean;next_cursor:string|null};
 export function sourceKey(row:Pick<HuntRow,'tenant'|'producer'|'occurrence_id'>) {
   return JSON.stringify([row.tenant,row.producer,row.occurrence_id]);
 }
