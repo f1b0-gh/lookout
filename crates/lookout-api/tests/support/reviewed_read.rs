@@ -46,6 +46,45 @@ async fn browser(
         )
         .await?)
 }
+#[test]
+fn signed_browser_identity_uses_the_provisioned_tls_issuer() -> Result<()> {
+    let rt = lookout_access::runtime()?;
+    rt.block_on(async {
+        let gateway = Gateway::new().await?;
+        let root = gateway.roots.clone();
+        let origin = gateway.origin.clone();
+        let serving = gateway.serve(None);
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .add_root_certificate(reqwest::Certificate::from_pem(&root)?)
+            .build()?;
+        let metadata = http
+            .get(format!("{origin}/.well-known/openid-configuration"))
+            .send()
+            .await?;
+        require(metadata.status() == 200, "discovery status")?;
+        let provider = lookout_auth::OidcProvider::discover(
+            lookout_auth::OidcConfig::public_client(
+                &origin,
+                "enroll-demo",
+                AUDIENCE,
+                lookout_auth::Transport::Https,
+            )?
+            .with_ca_pem(&root)?,
+        )
+        .await
+        .map_err(|e| format!("discovery: {e:?}"))?;
+        let auth = lookout_auth::BrowserAuth::new(provider, Arc::new(|| Ok(1000)), 16)?;
+        let session = browser(&auth, &http, "alice")
+            .await
+            .map_err(|e| format!("PKCE: {e}"))?;
+        assert_eq!(session.identity().principal().issuer, origin);
+        assert_eq!(session.identity().principal().subject, "alice");
+        serving.abort();
+        Ok(())
+    })
+}
 async fn fixture_host(
     auth: Arc<lookout_auth::BrowserAuth>,
     issuer: &str,
@@ -329,7 +368,7 @@ async fn exercise() -> Result<()> {
         verifier: rs_verifier,
         database: admin.clone(),
     });
-    let gateway_task = gateway.serve(decision.clone());
+    let gateway_task = gateway.serve(Some(decision.clone()));
     let clock = Arc::new(Clock {
         started: std::time::Instant::now(),
         offset: AtomicU64::new(0),

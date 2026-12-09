@@ -132,7 +132,7 @@ impl Gateway {
             accept: tokio_rustls::TlsAcceptor::from(Arc::new(tls)),
         })
     }
-    pub fn serve(self, decision: Arc<Decision>) -> tokio::task::JoinHandle<()> {
+    pub fn serve(self, decision: Option<Arc<Decision>>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             let _issuer = self.issuer;
             let upstream = reqwest::Client::builder()
@@ -147,14 +147,20 @@ impl Gateway {
                     decision.clone(),
                 );
                 tokio::spawn(async move {
-                    let Ok(tls) = accept.accept(tcp).await else {
-                        return;
+                    let tls = match accept.accept(tcp).await {
+                        Ok(stream) => stream,
+                        Err(err) => {
+                            eprintln!("qualification TLS handshake rejected: {err}");
+                            return;
+                        }
                     };
                     let app = service_fn(move |req: http::Request<Incoming>| {
                         let (origin, upstream, decision) =
                             (origin.clone(), upstream.clone(), decision.clone());
                         async move {
-                            let result = if req.uri().path() == "/gnap/introspect" {
+                            let result = if let Some(decision) = decision
+                                && req.uri().path() == "/gnap/introspect"
+                            {
                                 decision.introspect(req).await.map(|body| {
                                     http::Response::builder()
                                         .header("content-type", "application/json")
