@@ -32,6 +32,7 @@ lo-gnap-jwt.workspace = true
 lo-appkey.workspace = true
 zeroize = "=1.9.1"
 lo-kernel.workspace = true
+lo-did = { workspace = true, features = ["operational"] }
 lo-sig-appkey.workspace = true
 base64 = "=0.22.1"
 hex = "=0.4.3"

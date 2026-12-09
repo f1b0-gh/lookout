@@ -37,7 +37,9 @@ pub struct ClientConfig {
     version: u8,
     binding: PinnedFile,
     keyset: PinnedFile,
+    #[serde(default)]
     events: Vec<PinnedFile>,
+    operational_packet: Option<PinnedFile>,
     checkpoint: Checkpoint,
 }
 
@@ -55,7 +57,12 @@ impl ClientConfig {
         Ok(config)
     }
     fn validate(&self) -> Result<(), Error> {
-        if self.version != 1 || self.events.is_empty() || self.events.len() > 256 {
+        let supported = match self.version {
+            1 => self.operational_packet.is_none() && (1..=256).contains(&self.events.len()),
+            2 => self.operational_packet.is_some() && self.events.is_empty(),
+            _ => false,
+        };
+        if !supported {
             return Err("Unsupported SQL client trust configuration".into());
         }
         Ok(())
@@ -77,13 +84,6 @@ impl ClientConfig {
             return Err("Client binding differs from the selected application key profile".into());
         }
         let keyset = lo_appkey::KeySet::decode(&self.keyset.read(131_072)?)?;
-        let mut remaining = 262_144;
-        let mut events = Vec::with_capacity(self.events.len());
-        for event in &self.events {
-            let bytes = event.read(remaining)?;
-            remaining -= bytes.len();
-            events.push(bytes);
-        }
         let checkpoint = lo_sig_appkey::TrustedCheckpoint {
             aid: lo_kernel::Aid(cp.aid),
             head: (lo_kernel::Sn(cp.sequence), cp.digest),
@@ -97,19 +97,42 @@ impl ClientConfig {
             domain: binding.domain(),
             now,
         };
-        let refs: Vec<_> = events.iter().map(Vec::as_slice).collect();
-        if keyset.authorize_lo_at(&refs, checkpoint.head, request) != lo_appkey::Decision::Accept {
-            return Err("SQL client evidence does not authenticate the original checkpoint".into());
-        }
+        let client = if let Some(packet) = &self.operational_packet {
+            PinnedClient::from_operational(binding, keyset, packet, checkpoint, now)?
+        } else {
+            let mut remaining = 262_144;
+            let mut events = Vec::with_capacity(self.events.len());
+            for event in &self.events {
+                let bytes = event.read(remaining)?;
+                remaining -= bytes.len();
+                events.push(bytes);
+            }
+            let refs: Vec<_> = events.iter().map(Vec::as_slice).collect();
+            if keyset.authorize_lo_at(&refs, checkpoint.head, request)
+                != lo_appkey::Decision::Accept
+            {
+                return Err(
+                    "SQL client evidence does not authenticate the original checkpoint".into(),
+                );
+            }
+            PinnedClient::new(binding, keyset, events, checkpoint)?
+        };
         // KEL verification may outlive its original window or the application
         // key. Recheck both without deriving a new checkpoint or expiry.
         let now = time(clock, cp.observed_at, cp.valid_until, now)?;
-        if keyset.authorize(lo_appkey::Request { now, ..request }) != lo_appkey::Decision::Accept {
+        if client.keyset.authorize(lo_appkey::Request {
+            aid: client.binding.aid(),
+            purpose: lo_appkey::Purpose::Application,
+            key_id: client.binding.id(),
+            domain: client.binding.domain(),
+            now,
+        }) != lo_appkey::Decision::Accept
+        {
             return Err("SQL client key expired during trust validation".into());
         }
         Ok(ClientTrust {
-            key_id: lo_sig_appkey::key_id(&binding),
-            client: PinnedClient::new(binding, keyset, events, checkpoint)?,
+            key_id: lo_sig_appkey::key_id(&client.binding),
+            client,
         })
     }
 }
@@ -182,10 +205,15 @@ impl IssuerConfig {
     }
 }
 
+enum ClientEvidence {
+    Direct(Vec<Vec<u8>>),
+    Operational(Box<lo_did::Resolver>),
+}
+
 pub struct PinnedClient {
     binding: lo_appkey::Binding,
     keyset: lo_appkey::KeySet,
-    events: Vec<Vec<u8>>,
+    evidence: ClientEvidence,
     checkpoint: lo_sig_appkey::TrustedCheckpoint,
 }
 impl PinnedClient {
@@ -241,12 +269,11 @@ impl PinnedClient {
         replay: &(dyn lo_sig::AsyncReplayStore<Error = StoreError> + Send),
         gate: std::sync::Arc<dyn lo_crypto_profiles::policy::Gate>,
     ) -> Result<AuthenticatedRequest, ProofError> {
-        let refs: Vec<_> = self.events.iter().map(Vec::as_slice).collect();
-        let clock = SignatureClock(clock);
-        authenticate_request_for_key_with_gate(
-            request,
-            ProofContext {
-                view: lo_sig_appkey::View {
+        let refs: Vec<&[u8]>;
+        let view = match &self.evidence {
+            ClientEvidence::Direct(events) => {
+                refs = events.iter().map(Vec::as_slice).collect();
+                lo_sig_appkey::VerificationView::Direct(lo_sig_appkey::View {
                     aid: self.binding.aid(),
                     domain: self.binding.domain(),
                     checkpoint: Some(&self.checkpoint),
@@ -254,7 +281,25 @@ impl PinnedClient {
                         keyset: &self.keyset,
                         events: &refs,
                     }),
-                },
+                })
+            }
+            ClientEvidence::Operational(resolver) => {
+                lo_sig_appkey::VerificationView::Operational(lo_sig_appkey::OperationalView {
+                    aid: self.binding.aid(),
+                    domain: self.binding.domain(),
+                    checkpoint: Some(&self.checkpoint),
+                    evidence: Some(lo_sig_appkey::OperationalEvidence {
+                        keyset: &self.keyset,
+                        resolver,
+                    }),
+                })
+            }
+        };
+        let clock = SignatureClock(clock);
+        authenticate_request_for_key_with_gate(
+            request,
+            ProofContext {
+                view,
                 clock: &clock,
                 replay,
             },
@@ -271,20 +316,73 @@ impl PinnedClient {
         events: Vec<Vec<u8>>,
         checkpoint: lo_sig_appkey::TrustedCheckpoint,
     ) -> Result<Self, Error> {
+        if events.is_empty()
+            || events.len() > 256
+            || events.iter().map(Vec::len).sum::<usize>() > 262144
+        {
+            return Err("Invalid pinned SQL client history".into());
+        }
+        Self::with_evidence(binding, keyset, ClientEvidence::Direct(events), checkpoint)
+    }
+
+    fn from_operational(
+        binding: lo_appkey::Binding,
+        keyset: lo_appkey::KeySet,
+        packet: &PinnedFile,
+        checkpoint: lo_sig_appkey::TrustedCheckpoint,
+        now: u64,
+    ) -> Result<Self, Error> {
+        let limits = lo_did::Limits {
+            max_events: 4096,
+            max_bytes: 1_048_576,
+        };
+        let mut resolver = lo_did::Resolver::new(lo_did::Did::from_aid(checkpoint.aid), limits);
+        let head = lo_did::Version {
+            sn: checkpoint.head.0,
+            said: checkpoint.head.1,
+        };
+        if resolver.ingest_packet(&packet.read(limits.max_bytes)?)? != lo_did::Update::Appended
+            || resolver.head() != Some(head)
+        {
+            return Err("Operational packet does not authenticate the pinned DID head".into());
+        }
+        let request = lo_appkey::Request {
+            aid: checkpoint.aid,
+            key_id: binding.id(),
+            purpose: lo_appkey::Purpose::Application,
+            domain: binding.domain(),
+            now,
+        };
+        if lo_did::operational::authorize_current(&resolver, Some(&keyset), Some(head), request)
+            != lo_appkey::Decision::Accept
+        {
+            return Err("Current DID document does not authorize the operational binding".into());
+        }
+        Self::with_evidence(
+            binding,
+            keyset,
+            ClientEvidence::Operational(Box::new(resolver)),
+            checkpoint,
+        )
+    }
+
+    fn with_evidence(
+        binding: lo_appkey::Binding,
+        keyset: lo_appkey::KeySet,
+        evidence: ClientEvidence,
+        checkpoint: lo_sig_appkey::TrustedCheckpoint,
+    ) -> Result<Self, Error> {
         if binding.aid() != keyset.aid()
             || checkpoint.aid != binding.aid()
             || keyset.binding(binding.id()) != Some(&binding)
             || checkpoint.observed_at >= checkpoint.valid_until
-            || events.is_empty()
-            || events.len() > 256
-            || events.iter().map(Vec::len).sum::<usize>() > 262144
         {
             return Err("Invalid pinned SQL client trust".into());
         }
         Ok(Self {
             binding,
             keyset,
-            events,
+            evidence,
             checkpoint,
         })
     }
@@ -308,6 +406,30 @@ mod tests {
         }
     }
     #[test]
+    fn operational_packet_configuration_requires_explicit_exclusive_evidence() {
+        let pin = serde_json::json!({"path": "/test/public", "sha256": "a".repeat(64)});
+        let mut profile = serde_json::json!({
+            "version": 2, "binding": pin, "keyset": pin, "operational_packet": pin,
+            "checkpoint": {"aid": vec![0; 32], "sequence": 2,
+                "digest": vec![0; 32], "observed_at": 1, "valid_until": 2}
+        });
+        let accepted = |v: &serde_json::Value| {
+            serde_json::from_value::<ClientConfig>(v.clone())
+                .is_ok_and(|config| config.validate().is_ok())
+        };
+        assert!(accepted(&profile));
+        profile["events"] = serde_json::json!([pin]);
+        assert!(!accepted(&profile));
+        profile["version"] = 1.into();
+        assert!(!accepted(&profile));
+        profile
+            .as_object_mut()
+            .unwrap()
+            .remove("operational_packet");
+        assert!(accepted(&profile));
+    }
+
+    #[test]
     fn original_trust_window_refuses_future_expired_and_regressed_clocks() {
         assert_eq!(time(&Fixed(1001), 1000, 1050, 1000).unwrap(), 1001);
         for (now, observed, until, floor) in [
@@ -320,3 +442,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "trust_operational_tests.rs"]
+mod operational_tests;
