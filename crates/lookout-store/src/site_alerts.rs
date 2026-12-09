@@ -103,6 +103,17 @@ impl Store {
             return Err(Error::Denied);
         }
         self.client.batch_execute("BEGIN").await?;
+        let retained: bool = self
+            .client
+            .query_one(
+                "SELECT lookout.retain_active_site_route($1) IS NOT NULL",
+                &[&tenant],
+            )
+            .await?
+            .get(0);
+        if !retained {
+            return Ok(Value::Array(Vec::new()));
+        }
         self.scoped_publications(scope).await
     }
 

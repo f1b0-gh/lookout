@@ -65,6 +65,11 @@ impl Decision {
             // while its registry row is still locked and before any response data is sent.
             let queried:bool=self.database.query_one("SELECT EXISTS(SELECT FROM pg_stat_activity WHERE application_name='lookout-reviewed-reader' AND state='idle in transaction' AND query LIKE '%jsonb_to_recordset%')",&[]).await?.get(0);
             if queried {
+                let locked=self.database.query_one("SELECT team_id FROM lookout.registry_tenant WHERE tenant='A' FOR UPDATE NOWAIT",&[]).await.unwrap_err();
+                assert_eq!(
+                    locked.code(),
+                    Some(&tokio_postgres::error::SqlState::LOCK_NOT_AVAILABLE)
+                );
                 self.mode.store(WITHDRAWN, Ordering::SeqCst);
             }
         }

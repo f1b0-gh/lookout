@@ -1,7 +1,7 @@
 //! Durable investigation storage. Authentication and query admission are owned by
 //! the service adapters; this crate must not create either authority from JSON.
 pub const MIGRATION: &str = include_str!("../migrations/0001_investigations.sql");
-const MIGRATIONS: [(i32, &str); 9] = [
+const MIGRATIONS: [(i32, &str); 10] = [
     (1, MIGRATION),
     (2, include_str!("../migrations/0002_alert_context.sql")),
     (3, include_str!("../migrations/0003_rule_registry.sql")),
@@ -19,6 +19,10 @@ const MIGRATIONS: [(i32, &str); 9] = [
     (
         9,
         include_str!("../migrations/0009_detectr_observations.sql"),
+    ),
+    (
+        10,
+        include_str!("../migrations/0010_reviewed_site_route.sql"),
     ),
 ];
 mod investigation;

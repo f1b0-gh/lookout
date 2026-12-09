@@ -285,6 +285,24 @@ async fn exercise() -> Result<()> {
         .batch_execute("DROP SCHEMA IF EXISTS lookout CASCADE")
         .await?;
     lookout_store::migrate(&mut admin).await?;
+    admin.batch_execute("CREATE ROLE lookout_review_fixture NOLOGIN NOINHERIT;
+        GRANT USAGE ON SCHEMA lookout TO lookout_review_fixture;
+        GRANT SELECT ON lookout.registry_tenant,lookout.detectr_alert_overview TO lookout_review_fixture").await?;
+    let initial=admin.query_one("SELECT has_function_privilege('lookout_review_fixture','lookout.retain_active_site_route(text)','EXECUTE'),has_any_column_privilege('lookout_review_fixture','lookout.registry_tenant','UPDATE')",&[]).await?;
+    assert!(!initial.get::<_, bool>(0) && !initial.get::<_, bool>(1));
+    admin
+        .batch_execute("BEGIN; SET LOCAL ROLE lookout_review_fixture")
+        .await?;
+    let direct = admin
+        .query("SELECT team_id FROM lookout.registry_tenant FOR SHARE", &[])
+        .await
+        .unwrap_err();
+    assert_eq!(
+        direct.code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    admin.batch_execute("ROLLBACK").await?;
+    admin.batch_execute("GRANT EXECUTE ON FUNCTION lookout.retain_active_site_route(text) TO lookout_review_fixture").await?;
     let (adopted, source) = adopted_source(&admin).await?;
     let foreign = publication(&admin, 'd', '2', "site-a2-private").await?;
     let admin = Arc::new(admin);
@@ -338,7 +356,9 @@ async fn exercise() -> Result<()> {
     let alice = browser(&auth, &http, "alice").await?;
     let bob = browser(&auth, &http, "bob").await?;
     let host = fixture_host(auth.clone(), &issuer, clock).await?;
-    config.application_name("lookout-reviewed-reader");
+    config
+        .application_name("lookout-reviewed-reader")
+        .options("-c role=lookout_review_fixture");
     let reader = lookout_api::EnrolledSiteAlerts {
         source,
         public_uri: URI.into(),

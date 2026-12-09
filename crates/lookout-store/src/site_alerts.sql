@@ -20,4 +20,3 @@ JOIN lookout.registry_tenant t ON t.tenant = $1 AND t.team_id = d.team_id AND t.
 WHERE d.finding->>'tenant' = $1
 ORDER BY (d.finding->>'observed_at')::timestamptz DESC, d.alert_id
 LIMIT 200
-FOR SHARE OF t
