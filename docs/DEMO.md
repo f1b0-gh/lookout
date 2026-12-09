@@ -220,3 +220,9 @@ before `stop`, then restart with `serve` and run phase `reopen`. The saved old s
 must still be within its original lifetime; expiry cannot count as restart proof.
 The transient session value is retained only in the private result until the
 reopen check removes it. Never publish credential files or browser result artifacts.
+
+### Reviewed site alert access
+
+A deployment that selects the reviewed site profile can attach the client holder's private browser socket. A signed-in user opens the alert inbox, chooses **Request site alert access**, follows **Open access request** to the GNAP authority, then returns to Lookout and selects **Check approval**. The issuer and subject used at both logins must match. The inbox displays only the source publications approved for that site. A refused refresh clears the prior inbox.
+
+The server supplies the socket path as `browser_socket` inside the reviewed site profile. The client holder reads `browser.json` in its private role directory at startup. This file names the same socket, the pinned authority CA file (`authority_ca` with `path` and `sha256`), and the opaque `resource_reference` returned by the registered Lookout resource server. Provision a private socket-only directory mounted in both containers. Each role retains its own key volume. A holder without `browser.json` continues to provide its existing commissioning operations.

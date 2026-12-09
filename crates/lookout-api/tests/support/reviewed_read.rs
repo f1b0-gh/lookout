@@ -121,7 +121,7 @@ async fn fixture_host(
     )?);
     Ok(Host::new(
         Config {
-            resource_origin: AUDIENCE.into(),
+            resource_origin: auth.origin().to_owned(),
             resource: "lookout:lab".into(),
         },
         Owners {

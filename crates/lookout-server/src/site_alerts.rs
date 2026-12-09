@@ -34,6 +34,8 @@ struct Profile {
     applicant_issuer: String,
     #[serde(default)]
     reviewed_binding_id: Option<String>,
+    #[serde(default)]
+    browser_socket: Option<PathBuf>,
     presenter: Presenter,
     holder: Holder,
 }
@@ -92,6 +94,9 @@ pub(crate) fn load(path: &Path, config: &Config, store: Arc<SlateGnapStore>) -> 
             "reviewed site reads require a registered native presenter and holder",
         )
         .into());
+    }
+    if profile.browser_socket.is_some() && profile.reviewed_binding_id.is_none() {
+        return Err("site browser requires the reviewed authorization profile".into());
     }
     let origin = url::Url::parse(&profile.authority_origin)?;
     let uri = url::Url::parse(&profile.resource_uri)?;
@@ -176,12 +181,18 @@ pub(crate) fn load(path: &Path, config: &Config, store: Arc<SlateGnapStore>) -> 
     };
     Ok(match profile.reviewed_binding_id {
         None => LoadedSite::Account(reader),
-        Some(binding) => LoadedSite::Reviewed(lookout_api::ReviewedSite::new(
-            reader,
-            profile.applicant_issuer,
-            binding,
-            profile.resource_server,
-        )),
+        Some(binding) => {
+            let mut site = lookout_api::ReviewedSite::new(
+                reader,
+                profile.applicant_issuer,
+                binding,
+                profile.resource_server,
+            );
+            if let Some(path) = profile.browser_socket {
+                site = site.with_browser(lookout_api::site_browser::SiteBrowser::new(&path)?);
+            }
+            LoadedSite::Reviewed(site)
+        }
     })
 }
 

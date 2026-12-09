@@ -54,7 +54,7 @@ pub(super) fn trusted(pin: &PinnedFile, domain: &[u8]) -> Result<PinnedClient> {
     Ok(client)
 }
 
-fn gate(trust: &PinnedClient, operation: Operation) -> Arc<dyn Gate> {
+pub(super) fn gate(trust: &PinnedClient, operation: Operation) -> Arc<dyn Gate> {
     let (observed, until) = trust.trust_window();
     Arc::new(move |r: Request| match SystemClock.now() {
         Ok(now)

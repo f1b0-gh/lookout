@@ -22,6 +22,7 @@ struct Code {
 }
 struct State {
     origin: String,
+    callback: String,
     key: ring::signature::RsaKeyPair,
     codes: Mutex<BTreeMap<String, Code>>,
     browser_clock: Option<BrowserClock>,
@@ -90,10 +91,7 @@ impl State {
                 "demo client or PKCE mismatch",
             )?;
             let redirect = get("redirect_uri")?;
-            require(
-                redirect == "https://client.example/auth/callback",
-                "demo callback mismatch",
-            )?;
+            require(redirect == self.callback, "demo callback mismatch")?;
             if !params.contains_key("demo_subject")
                 && let Some(clock) = &self.browser_clock
             {
@@ -212,6 +210,20 @@ impl Issuer {
         origin: String,
         browser_clock: Option<BrowserClock>,
     ) -> Result<Self> {
+        Self::start_at_callback(
+            listener,
+            origin,
+            browser_clock,
+            "https://client.example/auth/callback",
+        )
+        .await
+    }
+    pub async fn start_at_callback(
+        listener: tokio::net::TcpListener,
+        origin: String,
+        browser_clock: Option<BrowserClock>,
+        callback: &str,
+    ) -> Result<Self> {
         let der = rustls::pki_types::PrivateKeyDer::pem_slice_iter(
             include_bytes!("test-only-rsa.pem").as_slice(),
         )
@@ -219,6 +231,7 @@ impl Issuer {
         .transpose()?
         .ok_or_else(|| fail("demo RSA fixture"))?;
         let state = Arc::new(State {
+            callback: callback.into(),
             origin: origin.clone(),
             key: ring::signature::RsaKeyPair::from_der(der.secret_der())
                 .map_err(|_| fail("demo RSA key"))?,

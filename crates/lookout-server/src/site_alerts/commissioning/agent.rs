@@ -72,6 +72,7 @@ pub(super) fn serve(directory: &Path) -> Result<()> {
         .write(true)
         .open(directory.join("agent.lock"))?;
     lock.try_lock()?;
+    super::browser::start(directory)?;
     if address.try_exists()? {
         if !fs::symlink_metadata(&address)?.file_type().is_socket() {
             return Err("invalid holder socket path".into());

@@ -129,6 +129,15 @@ function SignedIn(props: { app: Controller; state: () => State }) {
   return <div class="workspace-grid">
     <aside class="inbox" aria-label="Alert inbox">
       <div class="section-title"><h2>Alerts</h2><button class="quiet" disabled={blocked()} onClick={()=>void props.app.connect()} type="button">Refresh</button></div>
+      <Show when={props.state().siteGrant}>{grant => <div class="site-access">
+        <Show when={grant().state === 'required'} fallback={<>
+          <Show when={grant().state === 'interaction' && 'redirect' in grant() && (grant() as {redirect:string}).redirect}>{href =>
+            <a href={href()} target="_blank" rel="noopener noreferrer">Open access request</a>}</Show>
+          <button type="button" disabled={blocked()} onClick={()=>void props.app.continueSiteGrant()}>Check approval</button>
+        </>}>
+          <button type="button" disabled={blocked()} onClick={()=>void props.app.requestSiteGrant()}>Request site alert access</button>
+        </Show>
+      </div>}</Show>
       <label class="sr-only" for="alert-search">Search alerts</label><input id="alert-search" type="search" placeholder="Search alerts…" value={search()} onInput={e=>setSearch(e.currentTarget.value)} />
       <ul class="alerts"><For each={filtered()}>{alert=><li>
         <button class="alert-card" type="button" aria-pressed={active()?.id===alert.id ? 'true' : 'false'} disabled={blocked()} onClick={()=>choose(alert.id)}>
@@ -141,7 +150,10 @@ function SignedIn(props: { app: Controller; state: () => State }) {
     <div class="investigation">
       <Feedback app={props.app} state={props.state} />
       <Show when={scope()} keyed fallback={<section class="start"><h1>Select an alert</h1><p>Explore its context and follow the evidence.</p></section>}>
-        {(_scope)=> <AlertWorkspace app={props.app} state={props.state} blocked={blocked} />}
+        {(_scope)=> <Show when={active()?.detectr?.site} fallback={<AlertWorkspace app={props.app} state={props.state} blocked={blocked} />}>
+          {site => <section class="case-heading"><h1>{active()?.title}</h1><p>{site()}<Show when={props.state().alerts.find(a=>a.id===active()?.id)?.observed_at}>{at => <> · {time(at())}</>}</Show></p>
+            <p>Publication <code>{active()?.detectr?.publication_id}</code></p></section>}
+        </Show>}
       </Show>
     </div>
   </div>;

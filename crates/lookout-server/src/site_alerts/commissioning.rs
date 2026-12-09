@@ -15,6 +15,7 @@ use std::{
 };
 
 mod agent;
+mod browser;
 mod custody;
 use custody::{public_key, signing_key};
 

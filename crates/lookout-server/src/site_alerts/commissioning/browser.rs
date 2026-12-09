@@ -1,0 +1,319 @@
+//! Grant state remains in the same container as its enrolled client key.
+use super::{Assignment, Custody, DOMAIN};
+use crate::site_alerts::appkeys;
+use crate::{
+    Result,
+    config::{private_directory, private_read},
+    native::files,
+};
+use lo_crypto_profiles::policy::Operation as CryptoOp;
+use lo_gnap_client::{
+    ClientFlow, ClientSession, Config, Event, HttpOptions, HttpTransport, PreparedRequest,
+    SoftwareSigner,
+};
+use lo_gnap_core::{Access, AccessDescription};
+use lookout_api::site_browser::{HolderRequest, HolderResponse as Reply, Operation};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use zeroize::Zeroizing;
+const AUTHORITY: &str = "https://gnap.gnappy.org";
+const AUDIENCE: &str = "https://home.gnappy.org/lookout";
+const TTL: u64 = 600;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    authority_ca: files::PinnedFile,
+    resource_reference: String,
+    socket: PathBuf,
+}
+struct Grant {
+    flow: ClientFlow,
+    expires: u64,
+    wait: u64,
+    next: u32,
+    retry: Option<PreparedRequest>,
+    redirect: Option<String>,
+    issued: bool,
+    operation_seed: String,
+}
+struct Owner {
+    signer: SoftwareSigner,
+    http: HttpTransport,
+    origin: String,
+    reference: String,
+    uri: String,
+    right: Access,
+    flows: BTreeMap<String, Grant>,
+}
+fn clock() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+impl Owner {
+    fn load(directory: &Path, profile: &Profile) -> Result<Self> {
+        let a: Assignment = files::decode(&private_read(&directory.join("assignment.json"))?)?;
+        let (binding, _, _) = a.credential()?;
+        let Custody::Client { trust, scalar_file } = &a.custody else {
+            return Err("client custody required".into());
+        };
+        if scalar_file != &directory.join("appkey.scalar")
+            || a.tenant != "A"
+            || a.slot.site != "site-a1"
+            || a.slot.binding.binding_id != "lookout-site-a1-alert-read"
+            || a.slot.binding.audience != AUDIENCE
+            || !lo_gnap_core::valid_resource_reference(&profile.resource_reference)
+        {
+            return Err("site browser assignment differs".into());
+        }
+        let trusted = appkeys::trusted(trust, DOMAIN)?;
+        let scalar = Zeroizing::new(private_read(scalar_file)?);
+        let signer =
+            SoftwareSigner::from_es384_scalar(scalar.as_slice().try_into()?, &binding.encode())?
+                .with_algorithm_gate(appkeys::gate(&trusted, CryptoOp::Sign));
+        let http = HttpTransport::new_pinned(HttpOptions {
+            ca_pem: Some(profile.authority_ca.read(65536)?),
+            timeout: Duration::from_secs(3),
+            response_limit: 65536,
+        })?;
+        let uri = format!("{AUDIENCE}/api/alerts");
+        Ok(Self {
+            signer,
+            http,
+            origin: AUTHORITY.into(),
+            reference: profile.resource_reference.clone(),
+            right: Access::Description(AccessDescription {
+                kind: "lookout-site-alerts".into(),
+                actions: vec!["read".into()],
+                locations: vec![uri.clone()],
+                datatypes: vec![],
+                privileges: vec![],
+                identifier: Some(a.slot.binding.resource_id),
+            }),
+            uri,
+            flows: BTreeMap::new(),
+        })
+    }
+    fn begin(&self, at: u64) -> Result<Grant> {
+        let identity = ClientSession::generate()?;
+        let resource_origin = url::Url::parse(&self.uri)?.origin().ascii_serialization();
+        let body = serde_json::to_vec(
+            &json!({"client":{"key":self.signer.key_id()},"access_token":{"access":[self.reference]},"interact":{"start":["redirect"]}}),
+        )?;
+        let flow = ClientFlow::new(
+            Config {
+                grant_uri: format!("{}/gnap/grant", self.origin),
+                resource_origins: vec![resource_origin],
+                authorization_origins: vec![],
+            },
+            &body,
+            identity.browser_session().clone(),
+            at,
+            at + TTL,
+        )?;
+        let operation_seed = identity.finish_nonce().to_owned();
+        let request = flow
+            .initial()?
+            .with_operation_id(&op_id(&operation_seed, 0))?;
+        Ok(Grant {
+            flow,
+            expires: at + TTL,
+            wait: at,
+            next: 1,
+            retry: Some(request),
+            redirect: None,
+            issued: false,
+            operation_seed,
+        })
+    }
+    async fn dispatch(&mut self, req: HolderRequest) -> Result<Reply> {
+        let session = req.session;
+        if session.len() != 64
+            || !session
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("invalid session reference".into());
+        }
+        let at = clock()?;
+        self.flows.retain(|_, g| g.expires > at);
+        if !self.flows.contains_key(&session) {
+            if !matches!(req.operation, Operation::Start) {
+                return Ok(Reply::Required);
+            }
+            if self.flows.len() >= 1024 {
+                return Ok(Reply::Unavailable);
+            }
+            self.flows.insert(session.clone(), self.begin(at)?);
+        }
+        let grant = self
+            .flows
+            .get_mut(&session)
+            .ok_or("missing selected grant")?;
+        if matches!(req.operation, Operation::Read) {
+            if !grant.issued {
+                return Ok(Reply::Pending);
+            }
+            let prepared = match grant.flow.resource(0, "GET", &self.uri, vec![], at) {
+                Ok(p) if p.is_bound_resource() => p,
+                _ => {
+                    self.flows.remove(&session);
+                    return Ok(Reply::Required);
+                }
+            };
+            let nonce = ClientSession::generate()?;
+            let proof = prepared.sign(
+                &self.signer,
+                at,
+                prepared.valid_until().min(at + 30),
+                nonce.finish_nonce(),
+            )?;
+            let headers = proof
+                .headers
+                .into_iter()
+                .map(|(key, value)| Ok((key, String::from_utf8(value)?)))
+                .collect::<Result<_>>()?;
+            return Ok(Reply::Proof { headers });
+        }
+        if grant.issued {
+            return Ok(Reply::Ready);
+        }
+        if let (Operation::Start, Some(redirect)) = (req.operation, &grant.redirect) {
+            return Ok(Reply::Interaction {
+                redirect: redirect.clone(),
+            });
+        }
+        if at < grant.wait {
+            return Ok(Reply::Pending);
+        }
+        if grant.retry.is_none() {
+            let id = op_id(&grant.operation_seed, grant.next);
+            grant.next = grant.next.checked_add(1).ok_or("too many attempts")?;
+            grant.retry = Some(grant.flow.poll(at)?.with_operation_id(&id)?);
+        }
+        let request = grant.retry.as_ref().ok_or("missing grant request")?;
+        // A transport failure can follow a committed operation. Keep its exact bytes and ID.
+        let response = self.http.send(request, &self.signer).await?;
+        if matches!(response.status, 429 | 500..=599) {
+            return Ok(Reply::Unavailable);
+        }
+        let now = clock()?;
+        let event = grant
+            .flow
+            .receive(response.status, response.protocol_body()?, now);
+        grant.retry = None;
+        match event {
+            Ok(Event::Interaction {
+                presentation,
+                not_before,
+                ..
+            }) => {
+                let redirect = presentation.redirect.ok_or("missing interactive URL")?;
+                let url = url::Url::parse(&redirect)?;
+                if url.origin().ascii_serialization() != self.origin
+                    || !url.username().is_empty()
+                    || url.password().is_some()
+                    || url.fragment().is_some()
+                    || !url.path().starts_with("/gnap/interact/")
+                {
+                    self.flows.remove(&session);
+                    return Ok(Reply::Refused);
+                }
+                grant.wait = not_before;
+                grant.redirect = Some(redirect.clone());
+                Ok(Reply::Interaction { redirect })
+            }
+            Ok(Event::Pending { not_before }) => {
+                grant.wait = not_before;
+                Ok(Reply::Pending)
+            }
+            Ok(Event::Tokens { tokens }) if matches!(tokens.as_slice(),[t] if t.index==0 && !t.token.is_bearer() && t.token.access.as_slice()==std::slice::from_ref(&self.right)) =>
+            {
+                grant.issued = true;
+                grant.redirect = None;
+                Ok(Reply::Ready)
+            }
+            _ => {
+                self.flows.remove(&session);
+                Ok(Reply::Refused)
+            }
+        }
+    }
+}
+fn op_id(seed: &str, n: u32) -> String {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    digest.update(b"lookout-site-grant-v1\0");
+    digest.update(seed.as_bytes());
+    digest.update(n.to_be_bytes());
+    format!("{:x}", digest.finalize())
+}
+pub(super) fn start(directory: &Path) -> Result<()> {
+    use std::{
+        fs,
+        os::unix::fs::{FileTypeExt, PermissionsExt},
+    };
+    let path = directory.join("browser.json");
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    let profile: Profile = files::decode(&private_read(&path)?)?;
+    lookout_api::site_browser::SiteBrowser::new(&profile.socket)?;
+    let parent = profile.socket.parent().ok_or("holder socket parent")?;
+    private_directory(parent)?;
+    if parent == directory {
+        return Err("browser socket requires a separate private mount".into());
+    }
+    let mut owner = Owner::load(directory, &profile)?;
+    if profile.socket.try_exists()? {
+        if !fs::symlink_metadata(&profile.socket)?
+            .file_type()
+            .is_socket()
+        {
+            return Err("unexpected existing browser socket path".into());
+        }
+        fs::remove_file(&profile.socket)?;
+    }
+    let listener = std::os::unix::net::UnixListener::bind(&profile.socket)?;
+    fs::set_permissions(&profile.socket, fs::Permissions::from_mode(0o600))?;
+    listener.set_nonblocking(true)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    std::thread::Builder::new()
+        .name("lookout-site-browser".into())
+        .spawn(move || {
+            use tokio::{
+                io::{AsyncReadExt, AsyncWriteExt},
+                time::timeout,
+            };
+            runtime.block_on(async move {
+                let Ok(listener) = tokio::net::UnixListener::from_std(listener) else {
+                    return;
+                };
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let mut input = vec![];
+                    let answer = timeout(Duration::from_secs(8), async {
+                        (&mut stream).take(1025).read_to_end(&mut input).await?;
+                        if input.len() > 1024 {
+                            return Err::<Reply, _>("oversized browser operation".into());
+                        }
+                        owner.dispatch(files::decode(&input)?).await
+                    })
+                    .await;
+                    let response = match answer {
+                        Ok(Ok(result)) => result,
+                        _ => Reply::Unavailable,
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&response) {
+                        let _ = timeout(Duration::from_secs(2), stream.write_all(&bytes)).await;
+                    }
+                }
+            });
+        })?;
+    Ok(())
+}
