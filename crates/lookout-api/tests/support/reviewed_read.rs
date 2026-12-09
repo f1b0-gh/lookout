@@ -454,11 +454,22 @@ async fn exercise() -> Result<()> {
     decision.mode.store(FOREIGN_SITE, Ordering::SeqCst);
     assert_eq!(read(&origin, &alice, &holder, 5, path).await?.0, 403);
     decision.mode.store(REVOKE_AFTER_SELECT, Ordering::SeqCst);
-    assert_eq!(
-        read(&origin, &alice, &holder, 6, path).await?,
-        (0, vec![]),
-        "a withdrawal before serialization must release no HTTP bytes"
-    );
+    let (status, response) = read(&origin, &alice, &holder, 6, path).await?;
+    if status == 0 {
+        assert!(
+            response.is_empty(),
+            "a refused output write must release no response bytes"
+        );
+    } else {
+        assert_eq!(
+            status, 403,
+            "a confirmed withdrawal during the SQL read must return denial"
+        );
+        assert_eq!(
+            serde_json::from_slice::<Value>(&response)?,
+            json!({"error":"denied"})
+        );
+    }
     assert_eq!(decision.mode.load(Ordering::SeqCst), WITHDRAWN);
     assert_eq!(read(&origin, &alice, &holder, 7, path).await?.0, 403);
     let actors: i64 = admin

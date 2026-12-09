@@ -96,8 +96,11 @@ impl ReviewedSite {
         let stream = TcpStream::connect(db.address)
             .await
             .map_err(|_| unavailable(false))?;
-        let connection = db.open(ReviewedSocket::new(stream, grant.clone())).await?;
-        let rows = connection
+        let connection = match db.open(ReviewedSocket::new(stream, grant.clone())).await {
+            Ok(connection) => connection,
+            Err(error) => return Err(grant.database_failure(error).await),
+        };
+        let rows = match connection
             .store
             .reviewed_site_alerts(
                 &self.reader.source,
@@ -105,7 +108,10 @@ impl ReviewedSite {
                 &grant.expected.site,
             )
             .await
-            .map_err(|err| storage_error(err, false))?;
+        {
+            Ok(rows) => rows,
+            Err(err) => return Err(grant.database_failure(storage_error(err, false)).await),
+        };
         Ok(Reply {
             status: StatusCode::OK,
             body: rows.to_string().into_bytes(),
@@ -137,6 +143,16 @@ pub(super) struct ReadGrant {
     initial: OwnedResourceObservation,
 }
 impl ReadGrant {
+    /// The guarded PostgreSQL connection can close while executing a query if the decision changes.
+    async fn database_failure(&self, fallback: Reply) -> Reply {
+        if self.auth.with_session(&self.session, || ()).is_err() {
+            return error(401, "invalid_session");
+        }
+        match self.site.observe(&self.proof, &self.expected).await {
+            Ok(_) => fallback,
+            Err(current) => current,
+        }
+    }
     async fn refresh(&self) -> io::Result<OwnedResourceObservation> {
         self.auth
             .with_session(&self.session, || ())
