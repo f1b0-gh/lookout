@@ -1,6 +1,5 @@
 export type Session = { issuer: string; subject: string; csrf: string; expires_at: number };
 export type DetectrFinding = {
-  site?: string;
   tenant: string; publication_id: string; candidate_id: string; receipt_sha256: string;
   source_event_id: string; observed_at?: string | null; rule_id: string;
   observation?: {
@@ -16,6 +15,7 @@ export type DetectrFinding = {
   advice: { publication_id: string; result_sha256: string; profile_sha256: string;
     model_revision: string; classes: Record<string, number> }[];
   advice_has_more: boolean;
+  site?: string;
 };
 export type Alert = { detectr?: DetectrFinding | null; id: string; team_id?: string; title: string; source: string; external_id: string; revision: string; observed_at: string; context: string | null;
   cases: { id: string; title: string; status: string; revision: number; created_at?: string }[] };

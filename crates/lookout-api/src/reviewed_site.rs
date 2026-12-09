@@ -36,6 +36,9 @@ impl ReviewedSite {
             resource_server,
         }
     }
+    pub(super) fn accepts_session(&self, session: &Session) -> bool {
+        session.identity().principal().issuer == self.issuer
+    }
     pub fn with_browser(mut self, browser: crate::site_browser::SiteBrowser) -> Self {
         self.browser = Some(browser);
         self
