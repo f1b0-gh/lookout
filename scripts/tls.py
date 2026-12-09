@@ -169,7 +169,7 @@ def serial():
 
 
 def new_key(parent, name):
-    write_new(parent, name, openssl('genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-256'))
+    write_new(parent, name, openssl('genpkey', '-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:P-384'))
 
 
 def init_ca(destination, days):
@@ -178,7 +178,7 @@ def init_ca(destination, days):
     with new_directory(destination) as output:
         new_key(output, 'ca-key.pem')
         with read_file(output, 'ca-key.pem') as key:
-            certificate = openssl('req', '-new', '-x509', '-sha256', '-key', fdpath(key),
+            certificate = openssl('req', '-new', '-x509', '-sha384', '-key', fdpath(key),
                                   '-subj', '/CN=Lookout Local TLS CA', '-days', days,
                                   '-set_serial', serial(),
                                   '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
@@ -193,7 +193,13 @@ def validate_ca(cert, key=None, days=0):
     with memory_file(cert_public) as public:
         key_details = openssl('pkey', '-pubin', '-in', fdpath(public), '-text_pub', '-noout',
                               fds=(public,)).splitlines()
-    if b'ASN1 OID: prime256v1' not in key_details:
+    if b'ASN1 OID: secp384r1' not in key_details:
+        raise Refused()
+    details = openssl('x509', '-in', fdpath(cert), '-noout', '-text', '-certopt',
+                      'no_pubkey,no_extensions', fds=(cert,))
+    algorithms = [line.strip() for line in details.splitlines()
+                  if line.strip().startswith(b'Signature Algorithm:')]
+    if algorithms != [b'Signature Algorithm: ecdsa-with-SHA384'] * 2:
         raise Refused()
     openssl('verify', '-x509_strict', '-check_ss_sig', '-CAfile', fdpath(cert),
             '-no-CApath', '-no-CAstore', fdpath(cert), fds=(cert,))
@@ -244,7 +250,7 @@ def issue(ca, destination, days, dns, ips):
         output = stack.enter_context(new_directory(destination))
         new_key(output, 'server-key.pem')
         key = stack.enter_context(read_file(output, 'server-key.pem'))
-        request = openssl('req', '-new', '-sha256', '-key', fdpath(key),
+        request = openssl('req', '-new', '-sha384', '-key', fdpath(key),
                           '-subj', '/CN=Lookout Local TLS Server', fds=(key,))
         write_new(output, 'request.pem', request)
         write_new(output, 'extensions.cnf', (
@@ -253,7 +259,7 @@ def issue(ca, destination, days, dns, ips):
             'authorityKeyIdentifier=keyid:always\nsubjectAltName=' + names + '\n').encode())
         csr = stack.enter_context(read_file(output, 'request.pem'))
         extensions = stack.enter_context(read_file(output, 'extensions.cnf'))
-        certificate = openssl('x509', '-req', '-sha256', '-in', fdpath(csr),
+        certificate = openssl('x509', '-req', '-sha384', '-in', fdpath(csr),
                               '-CA', fdpath(root), '-CAkey', fdpath(root_key),
                               '-set_serial', serial(), '-days', days, '-extfile', fdpath(extensions),
                               fds=(csr, root, root_key, extensions))

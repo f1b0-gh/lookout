@@ -78,6 +78,24 @@ class DemoTests(unittest.TestCase):
         with self.assertRaises(self.demo.Refused):
             self.demo.validate_container(manifest, 'database', metadata)
 
+    def test_debug_realm_binds_password_login_to_each_user(self):
+        accounts = [dict(account, id=f'user-{i}', password=f'private-{i}')
+                    for i, account in enumerate(demo_settings()['accounts'])]
+        realm = self.demo.debug_realm('https://localhost:4449', accounts)
+        flow, = realm['authenticationFlows']
+        self.assertEqual(flow['alias'], realm['browserFlow'])
+        step, = flow['authenticationExecutions']
+        self.assertEqual((step['authenticator'], step['requirement']),
+                         ('auth-username-password-form', 'REQUIRED'))
+        for user, account in zip(realm['users'], accounts, strict=True):
+            self.assertEqual((user['id'], user['username']), (account['id'], account['name']))
+            self.assertEqual(user['requiredActions'], [])
+            self.assertEqual(user['credentials'], [
+                {'type': 'password', 'value': account['password'], 'temporary': False}])
+        client, = realm['clients']
+        self.assertFalse(client['directAccessGrantsEnabled'])
+        self.assertEqual(client['attributes']['pkce.code.challenge.method'], 'S256')
+
     def test_policy_excludes_unassigned_identity(self):
         users = [{'id': 'alice-id', 'member': True}, {'id': 'outsider-id', 'member': False}]
         policy = self.demo.resource_policy('http://localhost:1/realms/lookout', users, 100)

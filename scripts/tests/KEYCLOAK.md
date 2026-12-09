@@ -16,7 +16,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/tests/keycloak_fixture.py \
   --chrome /absolute/path/to/chrome
 ```
 
-The runner exports the maintained Nickel policy and executes
+For Chromium 156's virtual USB CTAP2 authenticator, add `--expect-es384-refusal` to the command. The direct and `--broker` cases check the exact ES384 algorithm offered by Keycloak, the browser's refusal and the empty authenticator and realm credential inventories. This mode reports enrollment as unverified. Run the positive campaign without the flag on an ES384-capable test authenticator. The Python hardware tests and enrollment checks require `cbor2==6.3.0` and `cryptography`.
+
+The positive campaign exports the maintained Nickel policy and executes
 `web/tests/keycloak-passwordless.mjs`. The test calls the maintained deployment
 script and native administrator API, then performs real registration/assertion,
 PKCE code exchange and authenticated userinfo requests. The CTAP2 credentials are

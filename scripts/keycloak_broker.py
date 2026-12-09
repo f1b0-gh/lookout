@@ -232,7 +232,7 @@ def bind(parent, child, application_issuer, record, receipt, enrollment):
     child.inspect_flows()
     if any(c.get(k) != v for k, v in profile(child.issuer).items()):
         raise Refused('child passwordless policy drifted')
-    users = child.users()
+    users = child.users(require_es384=True)
     check_readiness(users)
     check_enrollment(enrollment, child.issuer, profile(child.issuer), users)
     write_receipt(receipt, {'operation': 'bind-demo-broker', 'parent_id': p['id'], 'child_id': c['id'],

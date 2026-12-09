@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Stage and bind a strict Keycloak WebAuthn flow during an operator-managed cutover."""
 import argparse
+import base64
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -59,7 +61,7 @@ def profile(issuer):
     return {
         'webAuthnPolicyPasswordlessRpEntityName': 'Lookout analysts',
         'webAuthnPolicyPasswordlessRpId': u.hostname,
-        'webAuthnPolicyPasswordlessSignatureAlgorithms': ['ES256'],
+        'webAuthnPolicyPasswordlessSignatureAlgorithms': ['ES384'],
         'webAuthnPolicyPasswordlessAttestationConveyancePreference': 'none',
         'webAuthnPolicyPasswordlessAuthenticatorAttachment': 'cross-platform',
         'webAuthnPolicyPasswordlessResidentKey': 'required',
@@ -90,6 +92,31 @@ def check_execution(rows, provider):
 
 def key_count(credentials):
     return sum(c.get('type') == 'webauthn-passwordless' for c in credentials)
+
+
+def check_credential_key(credential):
+    # Keycloak 26.8 stores the WebAuthn4J COSE_Key in credentialData as base64url CBOR.
+    try:
+        import cbor2
+        from cryptography.hazmat.primitives.asymmetric import ec
+    except ImportError:
+        raise Refused('hardware credential inspection requires cbor2 and cryptography') from None
+    try:
+        encoded = json.loads(credential['credentialData'])['credentialPublicKey']
+        if not isinstance(encoded, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,2048}', encoded):
+            raise ValueError()
+        stream = io.BytesIO(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)))
+        key = cbor2.load(stream, allow_duplicate_keys=False, max_depth=4)
+        # COSE EC2 (1: 2), ES384 (3: -35), P-384 (-1: 2), affine coordinates.
+        if (stream.read(1) or not isinstance(key, dict) or any(type(label) is not int for label in key)
+                or any(type(key.get(label)) is not int for label in (1, 3, -1))
+                or key.get(1) != 2 or key.get(3) != -35 or key.get(-1) != 2 or -4 in key
+                or any(not isinstance(key.get(label), bytes) or len(key[label]) != 48
+                       for label in (-2, -3))):
+            raise ValueError()
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP384R1(), b'\x04' + key[-2] + key[-3])
+    except (ValueError, KeyError, TypeError, cbor2.CBORDecodeError):
+        raise Refused('every passwordless credential must have a verifiable ES384 P-384 public key') from None
 
 
 def check_readiness(users):
@@ -224,12 +251,16 @@ class Admin:
                                 flow['authenticationExecutions'][0]['authenticator'])
         return existing
 
-    def users(self):
+    def users(self, *, require_es384=False):
         result = []
         for first in range(0, 10001, 100):
             page = self.realm_request('GET', f'/users?first={first}&max=100&briefRepresentation=false')
             for user in page:
                 credentials = self.realm_request('GET', f"/users/{user['id']}/credentials")
+                if require_es384:
+                    for credential in credentials:
+                        if credential.get('type') == 'webauthn-passwordless':
+                            check_credential_key(credential)
                 result.append({k: user[k] for k in ('id', 'username', 'enabled', 'serviceAccountClientId')
                                if k in user} | {'key_count': key_count(credentials),
                                               'credential_ids': sorted(c['id'] for c in credentials
@@ -247,8 +278,9 @@ class Admin:
         action = next((a for a in actions if a['alias'] == ACTION), None)
         if action is None:
             raise Refused('native passwordless registration action is unavailable')
+        users = self.users(require_es384=True)
         if (before.get('webAuthnPolicyPasswordlessRpId') not in (None, '', policy[
-                'webAuthnPolicyPasswordlessRpId']) and any(u['key_count'] for u in self.users())):
+                'webAuthnPolicyPasswordlessRpId']) and any(u['key_count'] for u in users)):
             raise Refused('existing credentials require an explicit RP migration')
         write_receipt(receipt, {'operation': 'prepare', 'issuer': self.issuer,
                                'realm_id': before['id'],
@@ -289,7 +321,7 @@ class Admin:
             overrides = client.get('authenticationFlowBindingOverrides', {})
             if client.get('enabled') and any(overrides.values()):
                 raise Refused('remove separately reviewed client flow overrides before realm binding')
-        users = self.users()
+        users = self.users(require_es384=True)
         check_readiness(users)
         check_enrollment(enrollment, self.issuer, policy, users)
         write_receipt(receipt, {'operation': 'bind', 'issuer': self.issuer, 'users': users,

@@ -1,7 +1,11 @@
 """Strict hardware-key deployment contracts; network qualification is separate."""
+import base64
 import copy
+import json
 import importlib.util
 import os
+import shutil
+import subprocess
 import tempfile
 import time
 from pathlib import Path
@@ -26,6 +30,51 @@ class Passwordless(unittest.TestCase):
         }])
         self.assertFalse(profile['registrationAllowed'])
         self.assertFalse(profile['resetPasswordAllowed'])
+
+    def test_only_es384_policy_is_accepted_before_network_access(self):
+        admin = kc.Admin('https://identity.example/realms/lookout', 'test')
+        name = 'webAuthnPolicyPasswordlessSignatureAlgorithms'
+        policy = kc.profile(admin.issuer)
+        self.assertEqual(policy[name], ['ES384'])
+        with patch.object(admin, 'request') as request:
+            for algorithms in ([], ['ES256'], ['future'], ['ES384', 'ES256']):
+                with self.subTest(algorithms=algorithms), self.assertRaises(kc.Refused):
+                    admin.preflight(policy | {name: algorithms})
+            request.assert_not_called()
+
+    def test_exported_nickel_policy_matches_es384_profile(self):
+        nickel = os.environ.get('NICKEL') or shutil.which('nickel')
+        if not nickel:
+            self.skipTest('Set NICKEL to verify the hardware deployment example')
+        config = Path(__file__).parents[2] / 'config/keycloak-webauthn.example.ncl'
+        actual = json.loads(subprocess.check_output([nickel, 'export', '--format', 'json', str(config)]))
+        self.assertEqual(actual, kc.profile('http://localhost:4450/realms/lookout'))
+
+    def test_existing_passwordless_inventory_requires_valid_p384_cose_keys(self):
+        import cbor2
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        point = ec.generate_private_key(ec.SECP384R1()).public_key().public_numbers()
+        public = {1: 2, 3: -35, -1: 2, -2: point.x.to_bytes(48, 'big'), -3: point.y.to_bytes(48, 'big')}
+        def credential(raw):
+            encoded = base64.urlsafe_b64encode(raw).decode().rstrip('=')
+            return {'id': 'key', 'type': 'webauthn-passwordless',
+                    'credentialData': json.dumps({'credentialPublicKey': encoded})}
+        good = credential(cbor2.dumps(public))
+        kc.check_credential_key(good)
+        admin = kc.Admin('https://identity.example/realms/lookout', 'test')
+        for bad in (credential(cbor2.dumps(public | {3: -7})), credential(cbor2.dumps(public | {3: 0})),
+                    credential(cbor2.dumps(public | {3: -35.0})), credential(cbor2.dumps(public | {1: 2.0})),
+                    credential(cbor2.dumps({float(k): v for k, v in public.items()})),
+                    credential(cbor2.dumps({True if k == 1 else k: v for k, v in public.items()})),
+                    credential(cbor2.dumps(public | {-1: 1})), credential(cbor2.dumps(public | {-2: bytes(48), -3: bytes(48)})),
+                    credential(cbor2.dumps(public) + b'x'), {'type': 'webauthn-passwordless', 'id': 'old'}):
+            with self.subTest(bad=bad), patch.object(admin, 'realm_request', side_effect=[
+                    [{'id': 'user', 'enabled': True}], [good, bad]]), self.assertRaises(kc.Refused):
+                admin.users(require_es384=True)
+        with patch.object(admin, 'realm_request', side_effect=[
+                [{'id': 'user', 'enabled': True}], [{'type': 'webauthn-passwordless', 'id': 'old'}]]):
+            self.assertEqual(admin.users()[0]['credential_ids'], ['old'])
 
     def test_issuer_must_be_exact_domain_origin_with_no_implicit_migration(self):
         for issuer in ['http://identity.example/realms/lookout',
@@ -112,10 +161,11 @@ class Binding(unittest.TestCase):
     def bind(self):
         with patch.object(self.admin, 'preflight', return_value=self.realm.copy()), \
              patch.object(self.admin, 'inspect_flows', return_value={kc.BROWSER: {}, kc.DENY: {}}), \
-             patch.object(self.admin, 'users', return_value=self.users), \
+             patch.object(self.admin, 'users', return_value=self.users) as inventory, \
              patch.object(self.admin, 'realm_request', side_effect=self.api), \
              patch.object(kc, 'write_receipt'):
             self.admin.bind(self.policy, Path('/unused-receipt'), self.record)
+            inventory.assert_called_once_with(require_es384=True)
 
     def test_binding_never_enables_realm_even_if_logout_fails(self):
         self.bind()

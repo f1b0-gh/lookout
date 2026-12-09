@@ -46,14 +46,14 @@ rendezvous relay. [Run and present the MSSP federation demo](demo/mssp-federatio
 | Create accounts, storage, CA and application state | [Demo lifecycle](docs/DEMO.md) |
 | Generate a CA, issue a server certificate, export public trust | [TLS tools](crates/lookout-server/TLS.md) |
 | Configure the Rust server with private Nickel inputs | [Application host](crates/lookout-server/README.md) |
-| Enroll FIDO2 keys and explicitly reset demo authentication | [Keycloak tooling](crates/lookout-server/KEYCLOAK.md) |
+| Sign in with a debug password or explicitly enroll FIDO2 keys | [Keycloak tooling](crates/lookout-server/KEYCLOAK.md) |
 | Connect PostgreSQL extensions and original approved source policies | [Native sources](crates/lookout-server/SOURCES.md) |
 | Select an isolated text-to-SQL provider | [Generation service](crates/lookout-generation/README.md) |
 | Configure GNAP security-event invalidation | [Security events](config/security-events.md) |
 | Configure case indicator hunts | [Hunts](crates/lookout-server/HUNTS.md) |
 
-The initial demo uses password login to permit supervised key enrollment. Switching
-to key-only authentication is an explicit operation after real key verification.
+Each debug analyst signs in with their own generated Keycloak password. An operator
+can explicitly enable hardware authentication after enrolling and verifying the keys.
 Restarting keeps investigations and authority state; it never renews expired trust
 or approvals. A disposable reset creates a new instance rather than rolling back
 retained authority journals.

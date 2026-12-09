@@ -31,6 +31,7 @@ tokio-rustls = { version = "=0.26.6", default-features = false, features = ["rin
 webpki = { package = "rustls-webpki", version = "=0.103.17", default-features = false }
 
 [dev-dependencies]
+rcgen.workspace = true
 url.workspace = true
 lo-gnap-core.workspace = true
 lo-gnap-as.workspace = true
@@ -45,7 +46,7 @@ lo-sig.workspace = true
 lo-gnap-host.workspace = true
 lo-gnap-jwt.workspace = true
 lo-kernel.workspace = true
-lo-sim = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+lo-sim = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451" }
 slh-dsa = { version = "=0.1.0", default-features = false }
 base64 = "=0.22.1"
 bytes = "=1.12.1"

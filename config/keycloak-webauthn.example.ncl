@@ -5,7 +5,7 @@ let rp_id = "localhost" in
 {
   webAuthnPolicyPasswordlessRpEntityName = "Lookout analysts",
   webAuthnPolicyPasswordlessRpId = rp_id,
-  webAuthnPolicyPasswordlessSignatureAlgorithms = ["ES256"],
+  webAuthnPolicyPasswordlessSignatureAlgorithms = ["ES384"],
   webAuthnPolicyPasswordlessAttestationConveyancePreference = "none",
   webAuthnPolicyPasswordlessAuthenticatorAttachment = "cross-platform",
   webAuthnPolicyPasswordlessResidentKey = "required",

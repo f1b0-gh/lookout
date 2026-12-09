@@ -66,8 +66,8 @@ python3 scripts/demo.py init \
 
 Use `--nickel /absolute/path/to/nickel` when Nickel is not on `PATH`. The default
 ports are Lookout `4449`, Keycloak `4450` and PostgreSQL `4451`, all bound on
-loopback. A fresh issuer is `http://localhost:4450/realms/lookout`, suitable for
-later localhost FIDO2 enrollment. Accounts are configured as:
+loopback. A fresh issuer is `http://localhost:4450/realms/lookout`, with a separate password
+for each account. Configure accounts in the settings file:
 
 ```nickel
 accounts = [
@@ -125,7 +125,8 @@ curl --noproxy '*' --cacert "$LOOKOUT_RUN/root.pem" https://localhost:4449/
 python3 scripts/demo.py status --run "$LOOKOUT_RUN"
 ```
 
-Initial sign-in uses the generated passwords. For key-only login, follow the
+Use the generated password for the selected analyst. An operator who chooses
+key-only login can follow the
 [WebAuthn preparation, real key enrollment and cutover](../crates/lookout-server/KEYCLOAK.md).
 The fresh localhost profile can use direct WebAuthn; the two-realm compatibility
 broker is only needed when retaining the older numeric-loopback issuer. OATH codes
@@ -154,7 +155,8 @@ python3 scripts/demo.py destroy --run "$LOOKOUT_RUN" --confirm-run "$LOOKOUT_RUN
 Destroy removes only the recorded owned containers. It keeps run files, database
 contents, keys and journals for inspection; it never restores old authority into a
 new deployment. Resetting creates new identities, secrets and trust material and
-requires new browser trust/key enrollment. To reset only authentication settings
+requires trusting the new browser CA. Deployments using the optional hardware
+flow also require new key enrollment. To reset only authentication settings
 while retaining the same investigation identities, use the separate
 [Keycloak reset procedure](../crates/lookout-server/KEYCLOAK.md#explicit-local-demo-reset).
 No tool resets the physical YubiKey.

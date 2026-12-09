@@ -1,3 +1,4 @@
+import { verifyEs384Refusal } from './keycloak-es384.mjs';
 /** Native local federation preserves original identities and requires a fresh key ceremony. */
 import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -71,7 +72,8 @@ for (const realm of [parent, child]) {
 }
 const browser = await chromium.launch({ headless: true, chromiumSandbox: true, timeout: 120000,
   executablePath: process.env.CHROME_PATH });
-try {
+try { await qualifyFixture(); } finally { await browser.close(); }
+async function qualifyFixture() {
   async function session(credential) {
     const context = await browser.newContext(), page = await context.newPage();
     page.setDefaultTimeout(30000);
@@ -113,6 +115,11 @@ try {
   await enroll.page.locator('#username').fill('analyst');
   await enroll.page.locator('#password').fill(secrets.user_password);
   await enroll.page.locator('#kc-login').click();
+  if (process.env.LOOKOUT_EXPECT_ES384_REFUSAL === '1') {
+    await verifyEs384Refusal(enroll, () => api('GET', `/${child}/users/${childUser.id}/credentials`),
+      run, browser, results);
+    return;
+  }
   enroll.page.once('dialog', dialog => dialog.accept('Virtual child key'));
   await enroll.page.getByRole('button', { name: /register/i }).click();
   await complete(enroll, tx);
@@ -233,4 +240,4 @@ try {
   passed('operator_reset_restores_demo_settings_without_recreating_identities');
   await writeFile(`${run}/browser-report.json`, JSON.stringify({ results, browser: browser.version(),
     physical_yubikey_tested: false, live_realm_changed: false }, null, 2), { mode: 0o600 });
-} finally { await browser.close(); }
+}
