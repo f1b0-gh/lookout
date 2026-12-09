@@ -8,6 +8,7 @@ mod native;
 mod native_probe;
 mod native_source;
 mod security_events;
+mod site_alerts;
 mod state;
 mod tls;
 use config::{Config, private_read};
@@ -108,6 +109,9 @@ async fn serve(config: Config) -> Result<()> {
         )?);
         let host = material.host(&config, server, auth.clone(), policy, replay.clone())?;
         let mut service = lookout_api::Service::new(auth, host, database).with_site(site);
+        if let Some(path) = &config.site_alerts_file {
+            service = service.with_site_alerts(site_alerts::load(path, &config, replay.clone())?);
+        }
         if let Some(path) = &config.security_events_file {
             service = service.with_security_events(security_events::load(
                 path,

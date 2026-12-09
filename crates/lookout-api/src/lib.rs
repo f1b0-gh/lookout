@@ -12,6 +12,8 @@ mod query;
 mod searches;
 mod security_events;
 mod site;
+mod site_alerts;
+pub use site_alerts::EnrolledSiteAlerts;
 mod transport;
 pub use data_policy::DataPolicy;
 use http::{Method, Request, StatusCode};
@@ -131,6 +133,7 @@ pub struct Service {
     proposals: Mutex<generation::Proposals>,
     security_events: Option<Arc<lookout_access::security_events::Receiver>>,
     site: Option<StaticSite>,
+    site_alerts: Option<EnrolledSiteAlerts>,
 }
 impl Service {
     /// Serve the trusted loopback side of the configured HTTPS origin.
@@ -162,6 +165,7 @@ impl Service {
             security_events: None,
             proposals: Mutex::new(generation::Proposals::default()),
             site: None,
+            site_alerts: None,
         }
     }
     pub fn with_hunts(mut self, mut config: HuntConfig) -> io::Result<Self> {
@@ -209,6 +213,10 @@ impl Service {
     /// continue through their original session and publication boundaries.
     pub fn with_site(mut self, site: StaticSite) -> Self {
         self.site = Some(site);
+        self
+    }
+    pub fn with_site_alerts(mut self, site: EnrolledSiteAlerts) -> Self {
+        self.site_alerts = Some(site);
         self
     }
     pub async fn handle(&self, request: Request<Vec<u8>>) -> Reply {
@@ -292,6 +300,12 @@ impl Service {
                 _ => unavailable(false),
             },
         )?;
+        if self.site_alerts.is_some()
+            && (request.method() != Method::GET
+                || request.uri().path_and_query().map(|p| p.as_str()) != Some("/api/alerts"))
+        {
+            return Err(error(403, "denied"));
+        }
         if let Some((case, operation)) = hunts::route(request.method(), request.uri().path()) {
             return self.hunt_request(&session, &request, case, operation).await;
         }
@@ -474,6 +488,26 @@ impl Service {
                     .map_err(|e| storage_error(e, true))?;
                 (StatusCode::CREATED, json!({"id":id}))
             }
+            None if let Some(site) = &self.site_alerts => {
+                let observation = site.account_read(&request, &actor).await?;
+                lease
+                    .lock()
+                    .await
+                    .bind_site_read(observation)
+                    .map_err(access_error)?;
+                let rows = connection
+                    .store
+                    .site_alerts(&actor, &principal.issuer, &principal.subject, &site.source)
+                    .await
+                    .map_err(|e| storage_error(e, false))?;
+                return Ok(Reply {
+                    status: StatusCode::OK,
+                    body: rows.to_string().into_bytes(),
+                    lease: Some(ReplyLease::SiteRead(lease, Box::new(connection))),
+                    headers: None,
+                    _cause: None,
+                });
+            }
             None => (
                 StatusCode::OK,
                 connection
@@ -563,6 +597,7 @@ pub struct Reply {
 }
 enum ReplyLease {
     Request(SharedLease),
+    SiteRead(SharedLease, Box<Connection>),
     Native(NativeDelivery),
     Hunt(
         Arc<NativeDelivery>,
@@ -621,6 +656,17 @@ impl Reply {
         match self.lease {
             Some(ReplyLease::Request(lease)) => {
                 send(AuthorizedSocket::new(stream, lease), &header, &self.body).await
+            }
+            Some(ReplyLease::SiteRead(lease, mut membership)) => {
+                let driver = membership
+                    .driver
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("site alert membership unavailable"))?;
+                tokio::select! {
+                    biased;
+                    _ = driver => Err(io::Error::other("site alert membership lock ended")),
+                    result = send(AuthorizedSocket::new(stream, lease), &header, &self.body) => result,
+                }
             }
             Some(ReplyLease::Hunt(owner, deadline, mut membership, _native_output)) => {
                 let driver = membership

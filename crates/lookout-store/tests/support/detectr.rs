@@ -475,3 +475,94 @@ async fn source_release_validates_the_exact_occurrence_and_accepts_missing_nativ
         &[]).await.unwrap().get(0);
     assert!(!public_execute);
 }
+
+#[tokio::test]
+async fn site_reader_requires_immutable_provenance_and_redacts_related_cases() {
+    use lookout_store::site_alerts::SiteAlerts;
+    let db = fixture().await;
+    enrollment(&db).await;
+    let mut base = finding();
+    base["source_event_id"] = json!("1".repeat(64));
+    project(&db, &base).await.unwrap();
+    let mut other = base.clone();
+    let candidate = "d".repeat(64);
+    let id = publication_id(
+        "finding",
+        base["receipt_sha256"].as_str().unwrap(),
+        &candidate,
+    );
+    other["candidate_id"] = json!(candidate);
+    other["publication_id"] = json!(id);
+    other["event"]["event"]["id"] = json!(id);
+    project(&db, &other).await.unwrap();
+    let mut full = Store::new(connection().await);
+    let all = full.alerts(ANALYST).await.unwrap();
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    let visible = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["detectr"]["publication_id"] == base["publication_id"])
+        .unwrap();
+    full.create_case(ANALYST, visible["id"].as_str().unwrap(), "Private case")
+        .await
+        .unwrap();
+    let pin = json!({"publication_id":base["publication_id"],"source_event_id":base["source_event_id"],"receipt_sha256":base["receipt_sha256"]});
+    let scope = |pins: Vec<Value>| {
+        SiteAlerts::from_profile(
+            &serde_json::to_vec(&json!({"tenant":"acme","site":"site-a1","publications":pins}))
+                .unwrap(),
+        )
+    };
+    assert!(matches!(
+        scope(vec![pin.clone(), pin.clone()]),
+        Err(Error::Invalid)
+    ));
+    let grant = scope(vec![pin.clone()]).unwrap();
+    let rows = Store::new(connection().await)
+        .site_alerts(ANALYST, "local", "alice", &grant)
+        .await
+        .unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], visible["id"]);
+    assert_eq!(rows[0]["detectr"]["site"], "site-a1");
+    assert_eq!(rows[0]["cases"], json!([]));
+    assert_eq!(rows[0]["context"], json!({}));
+    assert!(rows[0]["detectr"].get("advice").is_none());
+    assert_eq!(
+        Store::new(connection().await)
+            .site_alerts(OUTSIDER, "local", "bob", &grant)
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        Store::new(connection().await)
+            .site_alerts(ANALYST, "other-issuer", "alice", &grant)
+            .await
+            .unwrap(),
+        json!([])
+    );
+    let mut mismatched = pin;
+    mismatched["receipt_sha256"] = json!("2".repeat(64));
+    assert_eq!(
+        Store::new(connection().await)
+            .site_alerts(ANALYST, "local", "alice", &scope(vec![mismatched]).unwrap())
+            .await
+            .unwrap(),
+        json!([])
+    );
+    db.execute(
+        "UPDATE lookout.membership SET active=false WHERE actor_id=$1::text::uuid",
+        &[&ANALYST],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        Store::new(connection().await)
+            .site_alerts(ANALYST, "local", "alice", &grant)
+            .await
+            .unwrap(),
+        json!([])
+    );
+}

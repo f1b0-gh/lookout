@@ -153,6 +153,7 @@ pub struct Lease {
     deadline: u64,
     authorization: lo_gnap_as::ResourceAuthorization,
     observations: Vec<OutputObservation>,
+    site_read: Option<lo_gnap_client::OwnedResourceObservation>,
     data_policy: data_policy::Binding,
 }
 pub type SharedLease = Arc<tokio::sync::Mutex<Lease>>;
@@ -627,6 +628,7 @@ impl Host {
             policy_ids: report.policy_ids,
             authorization,
             observations: vec![],
+            site_read: None,
             data_policy: data_policy::Binding::Unbound,
         };
         lease.check()?;
@@ -648,6 +650,17 @@ impl Lease {
             .await
             .map_err(|_| Error::Unavailable)?;
         self.publish_fenced(&fence, data_fence.as_ref(), publish)
+    }
+    /// Keep the holder-bound site operation current through native response delivery.
+    pub fn bind_site_read(
+        &mut self,
+        observation: lo_gnap_client::OwnedResourceObservation,
+    ) -> Result<()> {
+        if self.action != Action::Alerts || self.site_read.is_some() {
+            return Err(Error::Denied);
+        }
+        self.site_read = Some(observation);
+        self.check()
     }
     /// Synchronous session/GNAP/expiry check. Current business source currency
     /// additionally requires the original-store fence acquired for publication.
@@ -676,6 +689,14 @@ impl Lease {
         self.host.snapshot(Some(&self.policy_version))?;
         let now = self.host.now()?;
         if now >= self.deadline {
+            return Err(Error::Denied);
+        }
+        if let Some(read) = &self.site_read
+            && !matches!(
+                read.decision_at(now),
+                Ok(lo_gnap_core::AccessDecision::Accept)
+            )
+        {
             return Err(Error::Denied);
         }
         self.data_policy.check(now)?;

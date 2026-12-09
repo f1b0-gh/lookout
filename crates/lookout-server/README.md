@@ -14,6 +14,32 @@ and isolated text-to-SQL provider. See [source configuration](SOURCES.md) and th
 Nickel templates. Omitted services remain unavailable. Remote deployment,
 identity rotation and live configuration reload remain separate work.
 
+## Enrolled site alert reads
+
+A private `site_alerts_file` selects a read-only deployment. The normal `GET /api/alerts` requires the existing OIDC session, native `alerts.read` permission and active Lookout actor and team. All other investigation API routes refuse the request. Register the holder and resource server independently. The same incoming request must carry the holder's RFC 9421 ES384 proof and bound GNAP token. The resource server signs its online introspection with its own provisioned ES384 key and pins the authority TLS CA.
+
+The AS must confirm the currently signed operation for the exact tenant, resource, audience, action `read` and locally resolved actor UUID. This UUID comes from the authenticated browser's verified `(issuer, subject)` in Lookout. The test tenant-admin `TenantEntitlement` profile currently accepts an operation without an account. Such a token cannot release data through this browser route. A gateway or browser backend must pass the original signed request and session together. An unmodified browser or applicant CLI alone cannot provide both. The client library addition used by this branch is the local GNAP change `lookout-p384-introspection`.
+
+Register the GNAP access description with type `lookout-site-alerts`, action `read`, the exact resource URI as its sole location and the scoped resource ID as its identifier. The private resource profile has these fields. Replace the illustrative values with the reviewed registration, custody paths, validity windows and source digest before activation.
+
+```json
+{
+  "applicant_issuer": "https://login.gnappy.org/realms/A",
+  "authority_origin": "https://gnap-0.gnappy.org",
+  "authority_ca_file": "/run/private/home/central-gnap-ca.pem",
+  "resource_server": "registered-rs-alias",
+  "resource_id": "lookout:tenant:A:site:site-a1:alerts",
+  "audience": "registered-resource-audience",
+  "resource_uri": "https://home.gnappy.org/lookout/api/alerts",
+  "source_profile": "/run/private/home/site-a1-publications.json",
+  "source_sha256": "sha256-of-exact-data-owner-file",
+  "presenter": {"file": "/run/private/home/rs-p384.pkcs8", "not_before": 0, "not_after": 1},
+  "holder": {"file": "/run/private/home/holder-public.sec1", "not_before": 0, "not_after": 1}
+}
+```
+
+The source profile contains `tenant`, `site`, and a `publications` array of exact `publication_id`, `receipt_sha256` and `source_event_id` SHA-256 values admitted by the data owner for that site. The operator pins the file against the original acquisition and projection receipts. An empty array releases zero alerts. The SQL projection returns identifying and event metadata from matching findings. It omits unscoped cases, advice, context and source payload. Actor, membership and tenant registry rows stay locked through response delivery. Each new read performs live introspection. The current reply remains bounded to its original AS observation and authenticates the holder at every write.
+
 ## Configuration and lifecycle
 
 Use a canonical absolute configuration path, owned by the current Unix user with

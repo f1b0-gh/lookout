@@ -9,9 +9,9 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-lo-control = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
+lo-control = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6" }
 lo-pdp = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451", features = ["compiler"] }
-lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", features = ["compiler"] }
+lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6", features = ["compiler"] }
 lo-policy-journal = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "ae60f1c18631195598861f74a7d40c25f472a451" }
 lo-storage-slatedb = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68", features = ["policy", "record-protection"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread"] }
@@ -19,15 +19,15 @@ tokio-postgres = { version = "=0.7.18", features = ["with-serde_json-1"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
-lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
-lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
-lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
-lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
-lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", default-features = false, features = ["lo-identity"] }
-lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", default-features = false }
-lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", default-features = false, features = ["lo-identity"] }
-lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f" }
-lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "76b152f152bc3f117ad36b0e6dbab94dffd1385f", default-features = false }
+lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6" }
+lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6" }
+lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6" }
+lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6" }
+lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6", default-features = false, features = ["lo-identity"] }
+lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6", default-features = false }
+lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6", default-features = false, features = ["lo-identity"] }
+lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6" }
+lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "dcaecc15a17f43c4c20ed7104d7331e61d4eaec6", default-features = false }
 lo-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }
 lo-kernel = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }
 lo-sig-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "701bb6ae3ecc2400ffb036d3fa4762a2ad9e9a68" }

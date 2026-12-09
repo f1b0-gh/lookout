@@ -1,0 +1,150 @@
+//! A session, an independently verified holder, a current AS operation for the local actor,
+//! and governed publication provenance must agree before the site reader releases bytes.
+use crate::{Reply, error, unavailable};
+use http::{Method, Request};
+use lo_gnap_client::{IntrospectionClient, OperationRoute, OwnedResourceObservation};
+use lo_gnap_core::{Access, AccessDecision, AccessDescription};
+use lo_gnap_http::{RequestEnvelope, credential::CredentialVerifier};
+use lookout_store::site_alerts::SiteAlerts;
+use std::sync::Arc;
+
+pub struct EnrolledSiteAlerts {
+    pub source: SiteAlerts,
+    pub public_uri: String,
+    pub resource_id: String,
+    pub verifier: Arc<dyn CredentialVerifier>,
+    pub authority: IntrospectionClient,
+}
+
+impl EnrolledSiteAlerts {
+    pub(crate) async fn account_read(
+        &self,
+        request: &Request<Vec<u8>>,
+        account: &str,
+    ) -> Result<OwnedResourceObservation, Reply> {
+        let wire = resource_envelope(&self.public_uri, request)?;
+        let proof = self
+            .verifier
+            .authenticate(wire)
+            .await
+            .map_err(|error| match error {
+                lo_gnap_http::ProofError::Unknown(_) => unavailable(false),
+                _ => crate::error(403, "denied"),
+            })?;
+        if proof.token().is_none() {
+            return Err(error(403, "denied"));
+        }
+        let right = Access::Description(AccessDescription {
+            kind: "lookout-site-alerts".into(),
+            actions: vec!["read".into()],
+            locations: vec![self.public_uri.clone()],
+            datatypes: Vec::new(),
+            identifier: Some(self.resource_id.clone()),
+            privileges: Vec::new(),
+        });
+        let route = OperationRoute {
+            tenant: self.source.tenant(),
+            action: "read",
+            resource: &self.resource_id,
+        };
+        let observed = self
+            .authority
+            .observe_operation_for_account(&proof, route, account, vec![right])
+            .await
+            .map_err(|_| unavailable(false))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| unavailable(false))?
+            .as_secs();
+        match observed.decision_at(now) {
+            Ok(AccessDecision::Accept) => Ok(observed.into_owned()),
+            Ok(AccessDecision::Reject) => Err(error(403, "denied")),
+            _ => Err(unavailable(false)),
+        }
+    }
+}
+
+fn resource_envelope(
+    public_uri: &str,
+    request: &Request<Vec<u8>>,
+) -> Result<RequestEnvelope, Reply> {
+    if request.method() != Method::GET
+        || request.uri().path_and_query().map(|p| p.as_str()) != Some("/api/alerts")
+        || !request.body().is_empty()
+    {
+        return Err(error(403, "denied"));
+    }
+    let target = request
+        .extensions()
+        .get::<crate::transport::ReceivedTarget>()
+        .ok_or_else(|| error(403, "denied"))?;
+    let registered: http::Uri = public_uri.parse().map_err(|_| unavailable(false))?;
+    if target.0.scheme().is_some()
+        || target.0.authority().is_some()
+        || target.0.path_and_query() != registered.path_and_query()
+    {
+        return Err(error(403, "denied"));
+    }
+    let headers = request
+        .headers()
+        .iter()
+        .map(|(key, value)| (key.as_str().to_owned(), value.as_bytes().to_vec()))
+        .collect();
+    RequestEnvelope::new("GET", public_uri, headers, Vec::new())
+        .map_err(|_| error(400, "invalid_request"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transport::ReceivedTarget;
+
+    #[test]
+    fn reconstructed_resource_uses_the_original_http_target_and_exact_method() {
+        let registered = "https://home.example/lookout/api/alerts";
+        for (incoming, method, internal, body, ok) in [
+            ("/lookout/api/alerts", "GET", "/api/alerts", "", true),
+            ("/api/alerts", "GET", "/api/alerts", "", false),
+            (
+                "/lookout/api/alerts?site=other",
+                "GET",
+                "/api/alerts",
+                "",
+                false,
+            ),
+            (
+                "https://other.example/lookout/api/alerts",
+                "GET",
+                "/api/alerts",
+                "",
+                false,
+            ),
+            ("/lookout/api/alerts", "POST", "/api/alerts", "", false),
+            ("/lookout/api/alerts", "GET", "/api/cases", "", false),
+            (
+                "/lookout/api/alerts",
+                "GET",
+                "/api/alerts",
+                "changed",
+                false,
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(internal)
+                .extension(ReceivedTarget(incoming.parse().unwrap()))
+                .body(body.as_bytes().to_vec())
+                .unwrap();
+            assert_eq!(
+                resource_envelope(registered, &request).is_ok(),
+                ok,
+                "{incoming} {method} {internal}"
+            );
+        }
+        let without_received_target = Request::builder()
+            .uri("/api/alerts")
+            .body(Vec::new())
+            .unwrap();
+        assert!(resource_envelope(registered, &without_received_target).is_err());
+    }
+}
