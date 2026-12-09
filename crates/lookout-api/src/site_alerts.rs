@@ -22,31 +22,9 @@ impl EnrolledSiteAlerts {
         request: &Request<Vec<u8>>,
         account: &str,
     ) -> Result<OwnedResourceObservation, Reply> {
-        let wire = resource_envelope(&self.public_uri, request)?;
-        let proof = self
-            .verifier
-            .authenticate(wire)
-            .await
-            .map_err(|error| match error {
-                lo_gnap_http::ProofError::Unknown(_) => unavailable(false),
-                _ => crate::error(403, "denied"),
-            })?;
-        if proof.token().is_none() {
-            return Err(error(403, "denied"));
-        }
-        let right = Access::Description(AccessDescription {
-            kind: "lookout-site-alerts".into(),
-            actions: vec!["read".into()],
-            locations: vec![self.public_uri.clone()],
-            datatypes: Vec::new(),
-            identifier: Some(self.resource_id.clone()),
-            privileges: Vec::new(),
-        });
-        let route = OperationRoute {
-            tenant: self.source.tenant(),
-            action: "read",
-            resource: &self.resource_id,
-        };
+        let proof = self.proof(request).await?;
+        let right = self.right();
+        let route = self.route();
         let observed = self
             .authority
             .observe_operation_for_account(&proof, route, account, vec![right])
@@ -60,6 +38,41 @@ impl EnrolledSiteAlerts {
             Ok(AccessDecision::Accept) => Ok(observed.into_owned()),
             Ok(AccessDecision::Reject) => Err(error(403, "denied")),
             _ => Err(unavailable(false)),
+        }
+    }
+    pub(crate) async fn proof(
+        &self,
+        request: &Request<Vec<u8>>,
+    ) -> Result<lo_gnap_http::AuthenticatedRequest, Reply> {
+        let wire = resource_envelope(&self.public_uri, request)?;
+        let proof = self
+            .verifier
+            .authenticate(wire)
+            .await
+            .map_err(|error| match error {
+                lo_gnap_http::ProofError::Unknown(_) => unavailable(false),
+                _ => crate::error(403, "denied"),
+            })?;
+        if proof.token().is_none() {
+            return Err(error(403, "denied"));
+        }
+        Ok(proof)
+    }
+    pub(crate) fn right(&self) -> Access {
+        Access::Description(AccessDescription {
+            kind: "lookout-site-alerts".into(),
+            actions: vec!["read".into()],
+            locations: vec![self.public_uri.clone()],
+            datatypes: Vec::new(),
+            identifier: Some(self.resource_id.clone()),
+            privileges: Vec::new(),
+        })
+    }
+    pub(crate) fn route(&self) -> OperationRoute<'_> {
+        OperationRoute {
+            tenant: self.source.tenant(),
+            action: "read",
+            resource: &self.resource_id,
         }
     }
 }

@@ -519,6 +519,39 @@ async fn site_reader_requires_immutable_provenance_and_redacts_related_cases() {
         Err(Error::Invalid)
     ));
     let grant = scope(vec![pin.clone()]).unwrap();
+    let local_count = "SELECT count(*) FROM lookout.actor WHERE issuer='https://id.example/realms/A' AND subject='new-subject'";
+    assert_eq!(
+        db.query_one(local_count, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    let rows = Store::new(connection().await)
+        .reviewed_site_alerts(&grant, "acme", "site-a1")
+        .await
+        .unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["id"], visible["id"]);
+    assert_eq!(
+        db.query_one(local_count, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0),
+        0
+    );
+    assert!(matches!(
+        Store::new(connection().await)
+            .reviewed_site_alerts(&grant, "acme", "site-other")
+            .await,
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        Store::new(connection().await)
+            .reviewed_site_alerts(&grant, "other", "site-a1")
+            .await,
+        Err(Error::Denied)
+    ));
     let rows = Store::new(connection().await)
         .site_alerts(ANALYST, "local", "alice", &grant)
         .await

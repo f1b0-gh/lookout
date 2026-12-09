@@ -32,6 +32,8 @@ struct Profile {
     source_profile: PathBuf,
     source_sha256: String,
     applicant_issuer: String,
+    #[serde(default)]
+    reviewed_binding_id: Option<String>,
     presenter: Presenter,
     holder: Holder,
 }
@@ -71,12 +73,26 @@ impl lo_sig::Clock for Clock {
     }
 }
 
-pub(crate) fn load(
-    path: &Path,
-    config: &Config,
-    store: Arc<SlateGnapStore>,
-) -> Result<EnrolledSiteAlerts> {
+pub(crate) enum LoadedSite {
+    Account(EnrolledSiteAlerts),
+    Reviewed(lookout_api::ReviewedSite),
+}
+
+pub(crate) fn load(path: &Path, config: &Config, store: Arc<SlateGnapStore>) -> Result<LoadedSite> {
     let profile: Profile = serde_json::from_slice(&private_read(path)?)?;
+    if let Some(binding) = &profile.reviewed_binding_id
+        && (binding.is_empty()
+            || binding.len() > 255
+            || binding.chars().any(char::is_control)
+            || profile.authority_origin != "https://gnap.gnappy.org"
+            || !matches!(&profile.presenter, Presenter::Appkey { .. })
+            || !matches!(&profile.holder, Holder::Appkey { .. }))
+    {
+        return Err(io::Error::other(
+            "reviewed site reads require a registered native presenter and holder",
+        )
+        .into());
+    }
     let origin = url::Url::parse(&profile.authority_origin)?;
     let uri = url::Url::parse(&profile.resource_uri)?;
     if profile.applicant_issuer != config.issuer
@@ -151,12 +167,21 @@ pub(crate) fn load(
             return Err(io::Error::other("site holder and presenter proof profiles differ").into());
         }
     };
-    Ok(EnrolledSiteAlerts {
+    let reader = EnrolledSiteAlerts {
         source,
         public_uri: profile.resource_uri,
         resource_id: profile.resource_id,
         verifier,
         authority,
+    };
+    Ok(match profile.reviewed_binding_id {
+        None => LoadedSite::Account(reader),
+        Some(binding) => LoadedSite::Reviewed(lookout_api::ReviewedSite::new(
+            reader,
+            profile.applicant_issuer,
+            binding,
+            profile.resource_server,
+        )),
     })
 }
 

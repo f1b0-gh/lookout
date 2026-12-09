@@ -9,10 +9,12 @@ mod hunts;
 mod investigation;
 pub use hunts::HuntConfig;
 mod query;
+mod reviewed_site;
 mod searches;
 mod security_events;
 mod site;
 mod site_alerts;
+pub use reviewed_site::ReviewedSite;
 pub use site_alerts::EnrolledSiteAlerts;
 mod transport;
 pub use data_policy::DataPolicy;
@@ -78,6 +80,12 @@ impl Database {
             .await
             .map_err(|_| unavailable(false))?;
         let stream = AuthorizedSocket::new(stream, lease);
+        self.open(stream).await
+    }
+    async fn open(
+        &self,
+        stream: impl tokio::io::AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    ) -> Result<Connection, Reply> {
         let (client, connection) = self
             .config
             .connect_raw(stream, tokio_postgres::NoTls)
@@ -134,6 +142,7 @@ pub struct Service {
     security_events: Option<Arc<lookout_access::security_events::Receiver>>,
     site: Option<StaticSite>,
     site_alerts: Option<EnrolledSiteAlerts>,
+    reviewed_site: Option<Arc<ReviewedSite>>,
     site_alerts_staged: bool,
 }
 impl Service {
@@ -167,6 +176,7 @@ impl Service {
             proposals: Mutex::new(generation::Proposals::default()),
             site: None,
             site_alerts: None,
+            reviewed_site: None,
             site_alerts_staged: false,
         }
     }
@@ -224,6 +234,12 @@ impl Service {
     }
     pub fn with_site_alerts(mut self, site: EnrolledSiteAlerts) -> Self {
         self.site_alerts = Some(site);
+        self.reviewed_site = None;
+        self
+    }
+    pub fn with_reviewed_site(mut self, site: ReviewedSite) -> Self {
+        self.site_alerts = None;
+        self.reviewed_site = Some(Arc::new(site));
         self
     }
     pub async fn handle(&self, request: Request<Vec<u8>>) -> Reply {
@@ -309,6 +325,11 @@ impl Service {
         )?;
         if self.site_alerts_staged {
             return Err(error(403, "denied"));
+        }
+        if let Some(site) = &self.reviewed_site {
+            return site
+                .read(&self.auth, &self.database, session, &request)
+                .await;
         }
         if self.site_alerts.is_some()
             && (request.method() != Method::GET
@@ -608,6 +629,7 @@ pub struct Reply {
 enum ReplyLease {
     Request(SharedLease),
     SiteRead(SharedLease, Box<Connection>),
+    Reviewed(Arc<reviewed_site::ReadGrant>, Box<Connection>),
     Native(NativeDelivery),
     Hunt(
         Arc<NativeDelivery>,
@@ -666,6 +688,14 @@ impl Reply {
         match self.lease {
             Some(ReplyLease::Request(lease)) => {
                 send(AuthorizedSocket::new(stream, lease), &header, &self.body).await
+            }
+            Some(ReplyLease::Reviewed(grant, mut db)) => {
+                let driver = db
+                    .driver
+                    .as_mut()
+                    .ok_or_else(|| io::Error::other("site database lock unavailable"))?;
+                tokio::select! { biased; _ = driver => Err(io::Error::other("site database lock ended")),
+                result = send(reviewed_site::ReviewedSocket::new(stream,grant), &header,&self.body) => result }
             }
             Some(ReplyLease::SiteRead(lease, mut membership)) => {
                 let driver = membership

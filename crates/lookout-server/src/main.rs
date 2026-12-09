@@ -120,7 +120,10 @@ async fn serve(config: Config) -> Result<()> {
             service = service.with_staged_site_alerts();
         }
         if let Some(path) = &config.site_alerts_file {
-            service = service.with_site_alerts(site_alerts::load(path, &config, replay.clone())?);
+            service = match site_alerts::load(path, &config, replay.clone())? {
+                site_alerts::LoadedSite::Account(site) => service.with_site_alerts(site),
+                site_alerts::LoadedSite::Reviewed(site) => service.with_reviewed_site(site),
+            };
         }
         if let Some(path) = &config.security_events_file {
             service = service.with_security_events(security_events::load(
