@@ -8,6 +8,7 @@ mod native;
 mod native_probe;
 mod native_source;
 mod security_events;
+mod site_alerts;
 mod state;
 mod tls;
 use config::{Config, private_read};
@@ -21,6 +22,13 @@ fn main() -> Result<()> {
     let path = PathBuf::from(args.next().ok_or_else(usage)?);
     if args.next().is_some() {
         return Err(usage().into());
+    }
+    if let Some(
+        command @ ("holder-key" | "holder-enroll" | "holder-renew" | "holder-agent"
+        | "holder-query"),
+    ) = command.to_str()
+    {
+        return site_alerts::commissioning::run(command, &path);
     }
     if command == "probe-native" {
         let runtime = lookout_access::runtime()?;
@@ -46,7 +54,7 @@ fn main() -> Result<()> {
 fn usage() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
-        "usage: lookout-server <init|migrate|serve|probe-native|demo-release> /absolute/private/config.json",
+        "usage: lookout-server <init|migrate|serve|probe-native|demo-release|holder-key|holder-enroll|holder-renew|holder-agent|holder-query> /absolute/private/config.json",
     )
 }
 async fn migrate(config: &Config) -> Result<()> {
@@ -108,6 +116,12 @@ async fn serve(config: Config) -> Result<()> {
         )?);
         let host = material.host(&config, server, auth.clone(), policy, replay.clone())?;
         let mut service = lookout_api::Service::new(auth, host, database).with_site(site);
+        if config.site_alerts_staging_file.is_some() {
+            service = service.with_staged_site_alerts();
+        }
+        if let Some(path) = &config.site_alerts_file {
+            service = service.with_site_alerts(site_alerts::load(path, &config, replay.clone())?);
+        }
         if let Some(path) = &config.security_events_file {
             service = service.with_security_events(security_events::load(
                 path,

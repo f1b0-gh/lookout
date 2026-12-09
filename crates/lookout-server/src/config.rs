@@ -24,6 +24,10 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_file: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_alerts_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_alerts_staging_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source_file: Option<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub security_events_file: Option<PathBuf>,
@@ -51,6 +55,10 @@ struct RawConfig {
     policy: PathBuf,
     #[serde(default, deserialize_with = "present")]
     generation_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    site_alerts_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    site_alerts_staging_file: Option<PathBuf>,
     #[serde(default, deserialize_with = "present")]
     source_file: Option<PathBuf>,
     #[serde(default, deserialize_with = "present")]
@@ -96,6 +104,8 @@ impl TryFrom<RawConfig> for Config {
             resource: raw.resource,
             policy: raw.policy,
             generation_file: raw.generation_file,
+            site_alerts_file: raw.site_alerts_file,
+            site_alerts_staging_file: raw.site_alerts_staging_file,
             source_file: raw.source_file,
             security_events_file: raw.security_events_file,
             hunts_file: raw.hunts_file,
@@ -128,6 +138,14 @@ impl Config {
                 .hunts_file
                 .as_ref()
                 .is_some_and(|p| !p.is_absolute() || self.source_file.is_none())
+            || self
+                .site_alerts_file
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
+            || self
+                .site_alerts_staging_file
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute() || self.site_alerts_file.is_some())
             || self.source_file.as_ref().is_some_and(|p| !p.is_absolute())
             || self
                 .security_events_file

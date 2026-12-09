@@ -18,9 +18,9 @@ use std::{
 };
 use tokio::time::{Duration, Instant};
 
-struct Directory(PathBuf);
+pub(crate) struct Directory(PathBuf);
 impl Directory {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let run = PathBuf::from(
             std::env::var("LOOKOUT_RUN").expect("set LOOKOUT_RUN to an owned /tmp/lookout run"),
@@ -42,7 +42,7 @@ impl Directory {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
     }
-    fn file(&self, name: &str, bytes: &[u8]) -> PinnedFile {
+    pub(crate) fn file(&self, name: &str, bytes: &[u8]) -> PinnedFile {
         let path = self.0.join(name);
         std::fs::write(&path, bytes).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();

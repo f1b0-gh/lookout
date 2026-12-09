@@ -24,13 +24,17 @@ sha2.workspace = true
 lo-gnap-binding-host.workspace = true
 lo-gnap-host.workspace = true
 lo-gnap-as.workspace = true
-lo-gnap-client.workspace = true
+lo-gnap-client = {workspace = true, features = ["standalone", "appkey-es384"]}
+lo-crypto-profiles = {git = "https://github.com/f1b0-gh/lo-commons.git", rev = "d8ec0ab5369aaccebb2ea280cc8d7111c961fcb5"}
 lo-gnap-db.workspace = true
 lo-gnap-policy.workspace = true
 lo-gnap-jwt.workspace = true
 lo-appkey.workspace = true
+zeroize = "=1.9.1"
 lo-kernel.workspace = true
 lo-sig-appkey.workspace = true
+base64 = "=0.22.1"
+hex = "=0.4.3"
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["signal", "net", "time", "io-util"] }

@@ -14,6 +14,48 @@ and isolated text-to-SQL provider. See [source configuration](SOURCES.md) and th
 Nickel templates. Omitted services remain unavailable. Remote deployment,
 identity rotation and live configuration reload remain separate work.
 
+## Enrolled site alert reads
+
+A private `site_alerts_file` selects a read-only deployment. The normal `GET /api/alerts` requires the existing OIDC session, native `alerts.read` permission and active Lookout actor and team. All other investigation API routes refuse the request. Register the holder and resource server independently. The same incoming request must carry the holder's RFC 9421 ES384 proof and bound GNAP token. The resource server signs its online introspection with its own provisioned ES384 key and pins the authority TLS CA.
+
+The AS must confirm the currently signed operation for the exact tenant, resource, audience, action `read` and locally resolved actor UUID. This UUID comes from the authenticated browser's verified `(issuer, subject)` in Lookout. The test tenant-admin `TenantEntitlement` profile currently accepts an operation without an account. Such a token cannot release data through this browser route. A gateway or browser backend must pass the original signed request and session together. An unmodified browser or applicant CLI alone cannot provide both. The Cargo lockfile pins GNAP `f69d31748c7465fb9c8d2dc8b49edf677b4b71e7`, which extends `dcaecc15a17f43c4c20ed7104d7331e61d4eaec6` with private-CA introspection for an LO-bound presenter.
+
+Register the GNAP access description with type `lookout-site-alerts`, action `read`, the exact resource URI as its sole location and the scoped resource ID as its identifier. The private resource profile has these fields. Replace the illustrative values with the reviewed registration, custody paths, validity windows and source digest before activation.
+
+```json
+{
+  "applicant_issuer": "https://login.gnappy.org/realms/A",
+  "authority_origin": "https://gnap-0.gnappy.org",
+  "authority_ca_file": "/run/private/home/central-gnap-ca.pem",
+  "resource_server": "registered-rs-alias",
+  "resource_id": "lookout:tenant:A:site:site-a1:alerts",
+  "audience": "registered-resource-audience",
+  "resource_uri": "https://home.gnappy.org/lookout/api/alerts",
+  "source_profile": "/run/private/home/site-a1-publications.json",
+  "source_sha256": "sha256-of-exact-data-owner-file",
+  "presenter": {"file": "/run/private/home/rs-p384.pkcs8", "not_before": 0, "not_after": 1},
+  "holder": {"file": "/run/private/home/holder-public.sec1", "not_before": 0, "not_after": 1}
+}
+```
+
+For a site whose AS requires LO application keys, set both presenter and holder to the AppKey form. Both profiles trust only the supplied CA roots for introspection over TLS 1.3.
+
+```json
+{
+  "presenter": {
+    "trust": {"path": "/run/private/rs-trust.json", "sha256": "<approved SHA-256>"},
+    "scalar_file": "/run/private/rs-p384-scalar"
+  },
+  "holder": {
+    "trust": {"path": "/run/private/holder-trust.json", "sha256": "<approved SHA-256>"}
+  }
+}
+```
+
+Each independently pinned trust file uses the original client trust schema. It contains version 1, pinned binding and keyset files, an ordered array of pinned KEL event files, and an independent checkpoint with aid, sequence, digest, observed_at and valid_until. Register the holder and resource server separately under their approved LO parents. Give each a distinct P-384 signing key with application purpose and domain `hsig-lo-http-v1:<GNAP authority host>`. Keep the resource server’s raw 48-byte big-endian scalar in its private file. The holder retains its own signing key. Lookout checks both trust chains at startup, rejects mixed proof profiles, verifies each incoming signed request with the pinned holder and replay store, and signs introspection with the resource server’s bound key. The authority must admit both real registrations and confirm the exact current operation for the session’s actor and site. Supply renewed evidence through the protected deployment configuration before expiry.
+
+The source profile contains `tenant`, `site`, and a `publications` array of exact `publication_id`, `receipt_sha256` and `source_event_id` SHA-256 values admitted by the data owner for that site. The operator pins the file against the original acquisition and projection receipts. An empty array releases zero alerts. The SQL projection returns identifying and event metadata from matching findings. It omits unscoped cases, advice, context and source payload. Actor, membership and tenant registry rows stay locked through response delivery. Each new read performs live introspection. The current reply remains bounded to its original AS observation and authenticates the holder at every write.
+
 ## Configuration and lifecycle
 
 Use a canonical absolute configuration path, owned by the current Unix user with
@@ -141,3 +183,13 @@ The browser harness safeguards run with `python3 scripts/web.py run test`; type
 checking uses `python3 scripts/web.py run check`.
 
 Case indicator hunts use the authenticated investigation and the qualified hot log source. [Hunt deployment and source contract](HUNTS.md)
+
+## Commission the site reader
+
+Each holder owns its P-384 key. Run `lookout-server holder-key DIRECTORY` inside the assigned container and role-specific persistent volume. Use an absolute, private directory owned by the process. The result is the uncompressed SEC1 public point, encoded with unpadded base64url. Repeated and concurrent initializations preserve the key. Send this public point to the workload's independent LO controller to anchor an ES384 application binding on `hsig-lo-http-v1:gnap.gnappy.org`. Keep the scalar in its role volume.
+
+Use `site_alerts_staging_file` to select the future RS site profile while keeping authenticated investigation routes closed. The active `site_alerts_file` and the staging field are mutually exclusive. In the RS assignment set `custody` to `{"role":"resource_server","server_config":{"path":"/absolute/private/config.json","sha256":"…"}}`. The process opens the same site profile and presenter scalar as introspection. Both role assignments include the complete public catalogue `slot`, `tenant` and `deployment_uid`. The configured RS alias, resource, path and audience must match. The applicant's independently trusted public AppKey must differ from the RS point.
+
+For the client, run `lookout-server holder-agent DIRECTORY` in its own container. The Unix socket is private to the role. Its `DIRECTORY/assignment.json` uses `custody` with `role` equal to `client`, the client's pinned `trust` and `scalar_file` equal to `DIRECTORY/appkey.scalar`. A public-key inquiry works before LO returns the signed keyset. Only this container mounts the client bearer and private volume.
+
+Send a JSON request via stdin to the RS with `holder-enroll ASSIGNMENT` or `holder-renew ASSIGNMENT`. Enrollment takes `{"challenge":"…"}`. Preserve the exact public response bytes. Renewal takes `{"challenge":"…","dossier":"…"}`, using a fresh collector nonce and the unpadded base64url encoding of the original response bytes. The process verifies its original signature, binding, deployment and full slot before signing the digest. For the client, call `holder-query DIRECTORY` with the same fields and `method` equal to `enroll` or `renew`. A sole `method` of `public_key` requests the public point. The commissioning transport separately carries the role's short-lived projected bearer to the collector in a private channel. These commands produce public evidence. Authority registration and the reviewer's current decision are verified by the commissioning service.

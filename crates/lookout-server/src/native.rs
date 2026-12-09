@@ -5,8 +5,8 @@ mod lifecycle;
 mod owners;
 mod stores;
 #[cfg(test)]
-mod tests;
-mod trust;
+pub(crate) mod tests;
+pub(crate) mod trust;
 use crate::Result;
 use files::PinnedFile;
 use lifecycle::Enrollment;

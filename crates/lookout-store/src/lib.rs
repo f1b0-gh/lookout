@@ -27,6 +27,7 @@ mod read;
 pub mod registry;
 pub mod saved_search;
 
+pub mod site_alerts;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

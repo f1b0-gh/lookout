@@ -17,6 +17,7 @@
   # A configured provider also requires an admitted native catalogue at runtime.
   # generation_file = "/tmp/lookout/YOUR_RUN/backend/generation.json",
   # Original approved source / policy / control owners; startup never adopts them.
+  # site_alerts_file = "/tmp/lookout/YOUR_RUN/backend/site-alerts.json",
   # source_file = "/tmp/lookout/YOUR_RUN/backend/source.json",
   # Public SET-role trust from the same GNAP AS; see security-events.md.
   # security_events_file = "/tmp/lookout/YOUR_RUN/backend/security-events.json",

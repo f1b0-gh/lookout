@@ -54,7 +54,7 @@ pub(crate) fn seed() -> Result<[u8; 32]> {
     rand_core::OsRng.try_fill_bytes(&mut seed)?;
     Ok(seed)
 }
-fn event(
+pub(crate) fn event(
     sn: u64,
     prior: [u8; 32],
     key_digest: [u8; 32],

@@ -1,6 +1,10 @@
 use http::Request;
 use tokio::net::TcpStream;
 
+/// Origin-form target as received by the HTTP parser, before an optional native mount is stripped.
+#[derive(Clone)]
+pub(crate) struct ReceivedTarget(pub(crate) http::Uri);
+
 pub(crate) async fn serve(
     service: std::sync::Arc<crate::Service>,
     listener: tokio::net::TcpListener,
@@ -172,9 +176,15 @@ pub(crate) async fn read_request(
         return Err(invalid());
     }
     let method = parsed.method.ok_or_else(invalid)?;
+    let received: http::Uri = parsed
+        .path
+        .ok_or_else(invalid)?
+        .parse()
+        .map_err(|_| invalid())?;
     let mut builder = Request::builder()
         .method(method)
-        .uri(parsed.path.ok_or_else(invalid)?);
+        .uri(received.clone())
+        .extension(ReceivedTarget(received));
     let mut length = None;
     for header in parsed.headers {
         if header.name.eq_ignore_ascii_case("transfer-encoding")
