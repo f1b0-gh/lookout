@@ -13,11 +13,17 @@ use rustls::{
     },
 };
 use serde::Deserialize;
-use std::{io, io::Write as _, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{
+    io,
+    io::Write as _,
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 use tokio::net::TcpStream;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Config {
     worker_url: String,
@@ -31,8 +37,16 @@ pub(super) struct Peer {
     dns: DnsName<'static>,
     port: u16,
     pub(super) host: String,
+    config: Config,
+    credentials: Mutex<(rotation::Generation, Credentials)>,
+}
+
+mod rotation;
+
+#[derive(Clone)]
+struct Credentials {
     client: TlsConnector,
-    pub(super) server: TlsAcceptor,
+    server: TlsAcceptor,
 }
 
 fn endpoint(url: &str) -> io::Result<(DnsName<'static>, u16)> {
@@ -64,9 +78,8 @@ fn endpoint(url: &str) -> io::Result<(DnsName<'static>, u16)> {
     ))
 }
 
-impl Peer {
-    pub(super) fn load(config: &Config) -> io::Result<Self> {
-        let (dns, port) = endpoint(&config.worker_url)?;
+impl Credentials {
+    fn load(config: &Config, dns: &DnsName<'static>) -> io::Result<Self> {
         let mut roots = RootCertStore::empty();
         for cert in CertificateDer::pem_file_iter(&config.ca_file).map_err(io::Error::other)? {
             roots
@@ -111,17 +124,49 @@ impl Peer {
         server.send_tls13_tickets = 0;
         server.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
         Ok(Self {
-            host: format!("{}:{port}", dns.as_ref()),
-            dns,
-            port,
             server: TlsAcceptor::from(Arc::new(server)),
             client: TlsConnector::from(Arc::new(client)),
         })
     }
+}
+
+impl Peer {
+    pub(super) fn load(config: &Config) -> io::Result<Self> {
+        let (dns, port) = endpoint(&config.worker_url)?;
+        let generation = rotation::Generation::read(config)?;
+        let credentials = Credentials::load(config, &dns)?;
+        generation.confirm(config)?;
+        Ok(Self {
+            host: format!("{}:{port}", dns.as_ref()),
+            dns,
+            port,
+            config: config.clone(),
+            credentials: Mutex::new((generation, credentials)),
+        })
+    }
+
+    fn current(&self) -> io::Result<Credentials> {
+        let mut cached = self
+            .credentials
+            .lock()
+            .map_err(|_| io::Error::other("hunt TLS credential cache unavailable"))?;
+        let generation = rotation::Generation::read(&self.config)?;
+        if cached.0 != generation {
+            let credentials = Credentials::load(&self.config, &self.dns)?;
+            generation.confirm(&self.config)?;
+            *cached = (generation, credentials);
+        }
+        Ok(cached.1.clone())
+    }
+
+    pub(super) fn acceptor(&self) -> io::Result<TlsAcceptor> {
+        Ok(self.current()?.server)
+    }
 
     pub(super) async fn connect(&self) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
         let tcp = TcpStream::connect((self.dns.as_ref(), self.port)).await?;
-        self.client
+        self.current()?
+            .client
             .connect(ServerName::from(self.dns.clone()), tcp)
             .await
     }
