@@ -18,7 +18,7 @@ pub(super) enum Transport {
         _owner: OwnedSocket,
     },
     Https {
-        peer: tls::Peer,
+        peer: Arc<tls::Peer>,
         listener: TcpListener,
     },
 }
@@ -49,7 +49,7 @@ impl Transport {
                 let listener = std::net::TcpListener::bind(https.authority_listen)?;
                 listener.set_nonblocking(true)?;
                 Ok(Self::Https {
-                    peer,
+                    peer: Arc::new(peer),
                     listener: TcpListener::from_std(listener)?,
                 })
             }
@@ -62,10 +62,9 @@ impl Transport {
     pub(super) async fn accept(&self) -> io::Result<Pending> {
         match self {
             Self::Unix { listener, .. } => Ok(Pending::Unix(listener.accept().await?.0)),
-            Self::Https { peer, listener } => Ok(Pending::Https(
-                listener.accept().await?.0,
-                peer.server.clone(),
-            )),
+            Self::Https { peer, listener } => {
+                Ok(Pending::Https(listener.accept().await?.0, peer.clone()))
+            }
         }
     }
 
@@ -92,7 +91,7 @@ impl Transport {
 
 pub(super) enum Pending {
     Unix(UnixStream),
-    Https(TcpStream, tokio_rustls::TlsAcceptor),
+    Https(TcpStream, Arc<tls::Peer>),
 }
 
 impl Pending {
@@ -102,9 +101,9 @@ impl Pending {
                 peer(&stream)?;
                 Ok(Stream::Unix(stream))
             }
-            Self::Https(tcp, acceptor) => {
-                Ok(Stream::Https(Box::new(acceptor.accept(tcp).await?.into())))
-            }
+            Self::Https(tcp, peer) => Ok(Stream::Https(Box::new(
+                peer.acceptor()?.accept(tcp).await?.into(),
+            ))),
         }
     }
 }

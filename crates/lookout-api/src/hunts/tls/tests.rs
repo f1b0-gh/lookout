@@ -140,6 +140,7 @@ async fn exchange(client: &Peer, server: &Peer) -> io::Result<()> {
     let (server_tcp, _) = listener.accept().await?;
     let send = async {
         let mut tls = client
+            .current()?
             .client
             .connect(ServerName::from(client.dns.clone()), tcp)
             .await?;
@@ -151,7 +152,7 @@ async fn exchange(client: &Peer, server: &Peer) -> io::Result<()> {
         Ok::<(), io::Error>(())
     };
     let receive = async {
-        let mut tls = server.server.accept(server_tcp).await?;
+        let mut tls = server.acceptor()?.accept(server_tcp).await?;
         let mut request = [0; 7];
         tls.read_exact(&mut request).await?;
         assert_eq!(&request, b"request");
@@ -193,6 +194,37 @@ async fn requires_enrolled_peer_and_current_private_ca_in_both_roles() -> io::Re
     exchange(&rotated, &lookout).await
 }
 
+#[tokio::test]
+async fn renews_client_and_server_after_a_projected_volume_swap() -> io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let old = Pki::new()?;
+    let new = Pki::new()?;
+    let active = old.0.join("active");
+    symlink(&old.0, &active)?;
+    let lookout = old.peer("active/lookout", HUNTR, &active)?;
+    let previous = old.peer("huntr", LOOKOUT, &old.0)?;
+    let next = new.peer("huntr", LOOKOUT, &new.0)?;
+    exchange(&lookout, &previous).await?;
+    assert!(exchange(&next, &lookout).await.is_err());
+    let replacement = old.0.join("incoming");
+    let broken = old.0.join("mixed");
+    fs::create_dir(&broken)?;
+    symlink(new.0.join("ca.pem"), broken.join("ca.pem"))?;
+    symlink(new.0.join("lookout.pem"), broken.join("lookout.pem"))?;
+    symlink(old.0.join("lookout.key"), broken.join("lookout.key"))?;
+    symlink(&broken, &replacement)?;
+    fs::rename(&replacement, &active)?;
+    assert!(exchange(&lookout, &previous).await.is_err());
+    assert!(exchange(&previous, &lookout).await.is_err());
+    symlink(&new.0, &replacement)?;
+    fs::rename(replacement, &active)?;
+    exchange(&lookout, &next).await?;
+    exchange(&next, &lookout).await?;
+    assert!(exchange(&lookout, &previous).await.is_err());
+    assert!(exchange(&previous, &lookout).await.is_err());
+    Ok(())
+}
+
 #[test]
 fn accepts_only_fixed_dns_https_origins() {
     for origin in [
@@ -221,11 +253,10 @@ async fn authenticated_session_cannot_flush_withheld_ciphertext() -> io::Result<
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let tcp = TcpStream::connect(listener.local_addr()?).await?;
     let (other, _) = listener.accept().await?;
+    let (client_tls, server_tls) = (lookout.current()?.client, huntr.acceptor()?);
     let (mut client, mut server) = tokio::try_join!(
-        lookout
-            .client
-            .connect(ServerName::from(lookout.dns.clone()), tcp),
-        huntr.server.accept(other),
+        client_tls.connect(ServerName::from(lookout.dns.clone()), tcp),
+        server_tls.accept(other),
     )?;
     let released = records(client.get_mut().1, b"authorized")?;
     client.get_mut().0.write_all(&released).await?;
@@ -263,7 +294,7 @@ async fn callback_requires_client_certificate() -> io::Result<()> {
     let (other, _) = listener.accept().await?;
     let (_, accepted) = tokio::join!(
         client.connect(ServerName::try_from(LOOKOUT).unwrap(), tcp),
-        lookout.server.accept(other)
+        lookout.acceptor()?.accept(other)
     );
     assert!(accepted.is_err());
     Ok(())
@@ -313,7 +344,7 @@ async fn private_network_denial() -> io::Result<()> {
     let listener = TcpListener::bind(config.authority_listen).await?;
     let receive = async {
         let (tcp, _) = listener.accept().await?;
-        let mut tls = peer.server.accept(tcp).await?;
+        let mut tls = peer.acceptor()?.accept(tcp).await?;
         let request = crate::transport::read_request(&mut tls).await?;
         assert_eq!(request.method(), http::Method::POST);
         assert_eq!(request.uri(), "/v1/authority/check");
