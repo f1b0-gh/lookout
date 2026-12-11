@@ -3,6 +3,7 @@ use crate::{Error, Result, Store};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
+use tokio_postgres::types::Type;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -105,9 +106,9 @@ impl Store {
         self.client.batch_execute("BEGIN").await?;
         let retained: bool = self
             .client
-            .query_one(
+            .query_typed_one(
                 "SELECT lookout.retain_active_site_route($1) IS NOT NULL",
-                &[&tenant],
+                &[(&tenant, Type::TEXT)],
             )
             .await?
             .get(0);
@@ -120,9 +121,13 @@ impl Store {
     async fn scoped_publications(&self, scope: &SiteAlerts) -> Result<Value> {
         let rows = self
             .client
-            .query(
+            .query_typed(
                 include_str!("site_alerts.sql"),
-                &[&scope.tenant, &scope.site, &scope.publications],
+                &[
+                    (&scope.tenant, Type::TEXT),
+                    (&scope.site, Type::TEXT),
+                    (&scope.publications, Type::JSONB),
+                ],
             )
             .await?;
         let values = rows
