@@ -21,6 +21,24 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+fn browser_interaction(redirect: &str, enrolled_authority: &str) -> Option<String> {
+    let browser = if enrolled_authority == AUTHORITY {
+        "https://home.gnappy.org"
+    } else {
+        enrolled_authority
+    };
+    let (origin, handle) = redirect.split_once("/gnap/interact/")?;
+    if (origin != enrolled_authority && origin != browser)
+        || handle.len() != 64
+        || !handle
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
+        return None;
+    }
+    Some(format!("{browser}/gnap/interact/{handle}"))
+}
+
 const AUTHORITY: &str = "https://gnap.gnappy.org";
 const AUDIENCE: &str = "https://home.gnappy.org/lookout";
 const TTL: u64 = 600;
@@ -263,16 +281,10 @@ impl Owner {
                 ..
             }) => {
                 let redirect = presentation.redirect.ok_or("missing interactive URL")?;
-                let url = url::Url::parse(&redirect)?;
-                if url.origin().ascii_serialization() != self.origin
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.fragment().is_some()
-                    || !url.path().starts_with("/gnap/interact/")
-                {
+                let Some(redirect) = browser_interaction(&redirect, &self.origin) else {
                     self.flows.remove(&session);
                     return Ok(Reply::Refused);
-                }
+                };
                 grant.wait = not_before;
                 grant.redirect = Some(redirect.clone());
                 Ok(Reply::Interaction { redirect })
