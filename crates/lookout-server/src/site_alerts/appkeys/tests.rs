@@ -1,7 +1,7 @@
 use super::*;
 use crate::{native::tests::Directory, state::event};
 use lo_appkey::{Binding, KeySet};
-use lo_gnap_db::{Admission, Aes256Gcm, StoreOptions, object_store::memory::InMemory};
+use lo_gnap_db::{Admission, Aes256Gcm, StoreClock, StoreOptions, object_store::memory::InMemory};
 use lo_gnap_http::ProofMethod;
 use lo_kernel::{event::decode_event, signing::SlhDsaShake128sKey};
 use rand_chacha::ChaCha20Rng;
@@ -149,7 +149,7 @@ async fn verifies_anchored_holder_and_an_independent_introspection_presenter() {
         .unwrap();
     let rs_trust = trusted(&rs.trust, b"hsig-lo-http-v1:gnap.example").unwrap();
     let rs_verifier = HolderVerifier {
-        gate: gate(&rs_trust, Operation::AcceptLive),
+        gate: gate(&rs_trust, Operation::AcceptLive, SystemClock),
         trust: rs_trust,
         replay: store.clone(),
     };
@@ -167,5 +167,112 @@ async fn verifies_anchored_holder_and_an_independent_introspection_presenter() {
             .key_id(),
         rs.signer.key_id()
     );
+    store.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn operational_client_uses_only_current_observations_of_its_enrolled_head() {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+    struct Fixed(u64);
+    impl StoreClock for Fixed {
+        fn now(&self) -> std::result::Result<u64, lo_gnap_db::StoreError> {
+            Ok(self.0)
+        }
+    }
+    let dir = Directory::new();
+    let fixture: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../native/trust-fixtures/wic-operational.json"
+    ))
+    .unwrap();
+    let bytes = B64.decode(fixture["binding"].as_str().unwrap()).unwrap();
+    let binding = Binding::decode(&bytes).unwrap();
+    let start = binding.not_before() + 10;
+    let now = start + 35;
+    let pin = |name, bytes: &[u8]| {
+        let file = dir.file(name, bytes);
+        json!({"path":file.path,"sha256":file.sha256})
+    };
+    let anchor = json!({"aid":binding.aid().0,"sequence":fixture["head_sn"],
+        "digest":hex::decode(fixture["head_said"].as_str().unwrap()).unwrap(),
+        "observed_at":start, "valid_until":start+30});
+    let observation = dir.file("last-observation", &serde_json::to_vec(&anchor).unwrap());
+    let write = |head: &serde_json::Value| {
+        std::fs::write(&observation.path, serde_json::to_vec(head).unwrap()).unwrap()
+    };
+    let profile = json!({"version":3,"binding":pin("binding",&bytes),
+        "keyset":pin("keys",&B64.decode(fixture["keyset"].as_str().unwrap()).unwrap()),
+        "operational_packet":pin("packet",include_bytes!("../../native/trust-fixtures/wic-operational.packet")),
+        "checkpoint":anchor,"checkpoint_file":observation.path});
+    let config_file = dir.file("trust", &serde_json::to_vec(&profile).unwrap());
+    let config = ClientConfig::read(&config_file).expect("current operational observation profile");
+    let trust = Arc::new(
+        config
+            .load_profile(&Fixed(start), ApplicationProfile::Es384)
+            .unwrap()
+            .client,
+    );
+    let signer = SoftwareSigner::from_es384_scalar(&[7; 48], &bytes).unwrap();
+    let presenter = SoftwareSigner::from_es384_scalar(&[7; 48], &bytes)
+        .unwrap()
+        .with_algorithm_gate(gate(&trust, Operation::Sign, Fixed(now)));
+    let req = RequestEnvelope::new(
+        "GET",
+        "https://home.gnappy.org/lookout/api/alerts",
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let signed = || {
+        signer
+            .sign_envelope(&req, now, now + 25, "after-observation-renewal")
+            .unwrap()
+    };
+    let store = SlateGnapStore::provision_admitted(
+        "wic-renewal-test",
+        Arc::new(InMemory::new()),
+        Arc::new(Aes256Gcm::new([2; 32]).unwrap()),
+        Arc::new(Fixed(now)),
+        StoreOptions::default(),
+        Admission::default(),
+        [3; 32],
+    )
+    .await
+    .unwrap();
+    let accept = gate(&trust, Operation::AcceptLive, Fixed(now));
+    let clock = Fixed(now);
+    let verify = || trust.authenticate_with_gate(signed(), &clock, &store, accept.clone());
+    let sign = || presenter.sign_envelope(&req, now, now + 25, "observe-sign");
+    assert!(sign().is_err());
+    assert!(verify().await.is_err());
+    let mut fresh = anchor.clone();
+    fresh["observed_at"] = json!(now);
+    fresh["valid_until"] = json!(now + 60);
+    for (field, invalid) in [
+        ("aid", json!(vec![1; 32])),
+        ("sequence", json!(0)),
+        ("digest", json!(vec![0; 32])),
+        ("observed_at", json!(now + 1)),
+        ("valid_until", json!(now + 301)),
+    ] {
+        let mut bad = fresh.clone();
+        bad[field] = invalid;
+        write(&bad);
+        assert!(sign().is_err(), "{field}");
+        assert!(verify().await.is_err(), "{field}");
+    }
+    write(&fresh);
+    assert!(sign().is_ok());
+    assert_eq!(verify().await.unwrap().key_id(), signer.key_id());
+    assert!(
+        config
+            .load_profile(&clock, ApplicationProfile::Es384)
+            .is_ok()
+    );
+    // A formerly valid head observation cannot roll back the process floor.
+    fresh["observed_at"] = json!(now - 1);
+    write(&fresh);
+    assert!(sign().is_err());
+    std::fs::remove_file(&observation.path).unwrap();
+    assert!(sign().is_err());
     store.close().await.unwrap();
 }

@@ -136,7 +136,7 @@ pub(crate) fn load(path: &Path, config: &Config, store: Arc<SlateGnapStore>) -> 
     let grant = format!("{}/gnap/grant", profile.authority_origin);
     let options = HttpOptions {
         ca_pem: Some(private_read(&profile.authority_ca_file)?),
-        timeout: std::time::Duration::from_secs(3),
+        timeout: std::time::Duration::from_secs(20),
         response_limit: 65536,
     };
     let (verifier, authority) = match (&profile.presenter, &profile.holder) {

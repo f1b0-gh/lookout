@@ -18,7 +18,7 @@ use std::{io, path::Path, sync::Arc};
 use zeroize::Zeroizing;
 
 struct HolderVerifier {
-    trust: PinnedClient,
+    trust: Arc<PinnedClient>,
     replay: Arc<SlateGnapStore>,
     gate: Arc<dyn Gate>,
 }
@@ -41,7 +41,7 @@ impl CredentialVerifier for HolderVerifier {
     }
 }
 
-pub(super) fn trusted(pin: &PinnedFile, domain: &[u8]) -> Result<PinnedClient> {
+pub(super) fn trusted(pin: &PinnedFile, domain: &[u8]) -> Result<Arc<PinnedClient>> {
     let client = ClientConfig::read(pin)?
         .load_profile(&SystemClock, ApplicationProfile::Es384)?
         .client;
@@ -51,22 +51,25 @@ pub(super) fn trusted(pin: &PinnedFile, domain: &[u8]) -> Result<PinnedClient> {
             io::Error::other("site AppKey requires the enrolled ES384 application domain").into(),
         );
     }
-    Ok(client)
+    Ok(Arc::new(client))
 }
 
-pub(super) fn gate(trust: &PinnedClient, operation: Operation) -> Arc<dyn Gate> {
-    let (observed, until) = trust.trust_window();
-    Arc::new(move |r: Request| match SystemClock.now() {
-        Ok(now)
-            if (observed..until).contains(&now)
-                && r.algorithm == lo_crypto_profiles::Algorithm::Es384
-                && matches!(r.role, Role::HttpMessage | Role::Possession)
-                && r.operation == operation =>
+pub(super) fn gate(
+    trust: &Arc<PinnedClient>,
+    operation: Operation,
+    clock: impl StoreClock + 'static,
+) -> Arc<dyn Gate> {
+    let trust = Arc::clone(trust);
+    Arc::new(move |r: Request| {
+        if r.algorithm == lo_crypto_profiles::Algorithm::Es384
+            && matches!(r.role, Role::HttpMessage | Role::Possession)
+            && r.operation == operation
+            && trust.current_checkpoint(&clock).is_ok()
         {
             Decision::Accept
+        } else {
+            Decision::Reject
         }
-        Ok(_) => Decision::Reject,
-        Err(_) => Decision::Unknown,
     })
 }
 
@@ -95,8 +98,8 @@ pub(super) fn load(
         .try_into()
         .map_err(|_| io::Error::other("expected raw ES384 presenter scalar"))?;
     let signer = SoftwareSigner::from_es384_scalar(scalar, &binding.encode())?;
-    let signer = signer.with_algorithm_gate(gate(&presenter, Operation::Sign));
-    let holder_gate = gate(&holder, Operation::AcceptLive);
+    let signer = signer.with_algorithm_gate(gate(&presenter, Operation::Sign, SystemClock));
+    let holder_gate = gate(&holder, Operation::AcceptLive, SystemClock);
     Ok((
         Arc::new(HolderVerifier {
             trust: holder,
