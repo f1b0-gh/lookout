@@ -324,7 +324,7 @@ async fn exercise() -> Result<()> {
         .batch_execute("DROP SCHEMA IF EXISTS lookout CASCADE")
         .await?;
     lookout_store::migrate(&mut admin).await?;
-    admin.batch_execute("CREATE ROLE lookout_review_fixture NOLOGIN NOINHERIT;
+    admin.batch_execute("CREATE ROLE lookout_review_fixture LOGIN NOINHERIT;
         GRANT USAGE ON SCHEMA lookout TO lookout_review_fixture;
         GRANT SELECT ON lookout.registry_tenant,lookout.detectr_alert_overview TO lookout_review_fixture").await?;
     let initial=admin.query_one("SELECT has_function_privilege('lookout_review_fixture','lookout.retain_active_site_route(text)','EXECUTE'),has_any_column_privilege('lookout_review_fixture','lookout.registry_tenant','UPDATE')",&[]).await?;
@@ -397,7 +397,7 @@ async fn exercise() -> Result<()> {
     let host = fixture_host(auth.clone(), &issuer, clock).await?;
     config
         .application_name("lookout-reviewed-reader")
-        .options("-c role=lookout_review_fixture");
+        .user("lookout_review_fixture");
     let reader = lookout_api::EnrolledSiteAlerts {
         source,
         public_uri: URI.into(),
@@ -445,6 +445,18 @@ async fn exercise() -> Result<()> {
     );
     assert_eq!(rows[0]["detectr"]["site"], "site-a1");
     assert!(!String::from_utf8_lossy(&bytes).contains(foreign["publication_id"].as_str().unwrap()));
+    admin
+        .batch_execute("REVOKE EXECUTE ON FUNCTION lookout.retain_active_site_route(text) FROM lookout_review_fixture")
+        .await?;
+    let (status, body) = read(&origin, &alice, &holder, 8, path).await?;
+    assert_eq!(status, 503);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)?,
+        json!({"error":"unavailable"})
+    );
+    admin
+        .batch_execute("GRANT EXECUTE ON FUNCTION lookout.retain_active_site_route(text) TO lookout_review_fixture")
+        .await?;
     assert_eq!(read(&origin, &bob, &holder, 2, path).await?.0, 403);
     assert_eq!(read(&origin, &alice, &foreign_key, 3, path).await?.0, 403);
     assert_eq!(
