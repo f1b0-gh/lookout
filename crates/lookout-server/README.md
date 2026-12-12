@@ -204,3 +204,17 @@ The `workload_keyset` example constructs public input for this operation. Pass t
 For the client, run `lookout-server holder-agent DIRECTORY` in its own container. The Unix socket is private to the role. Its `DIRECTORY/assignment.json` uses `custody` with `role` equal to `client`, the client's pinned `trust` and `scalar_file` equal to `DIRECTORY/appkey.scalar`. A public-key inquiry works before LO returns the signed keyset. Only this container mounts the client bearer and private volume.
 
 Send a JSON request via stdin to the RS with `holder-enroll ASSIGNMENT` or `holder-renew ASSIGNMENT`. Enrollment takes `{"challenge":"…"}`. Preserve the exact public response bytes. Renewal takes `{"challenge":"…","dossier":"…"}`, using a fresh collector nonce and the unpadded base64url encoding of the original response bytes. The process verifies its original signature, binding, deployment and full slot before signing the digest. For the client, call `holder-query DIRECTORY` with the same fields and `method` equal to `enroll` or `renew`. A sole `method` of `public_key` requests the public point. The commissioning transport separately carries the role's short-lived projected bearer to the collector in a private channel. These commands produce public evidence. Authority registration and the reviewer's current decision are verified by the commissioning service.
+
+### Verify revocation for an open browser session
+
+The acceptance operator runs `lookout-server holder-query DIRECTORY` in the client holder. Keep the browser open on the reviewed application. Record a successful read of the selected alert or source log. On a private channel, bind that browser to the SHA-256 of its session cookie value and the SHA-256 of the full consent link it followed for that scope. Hash the exact ASCII bytes and encode each digest as lowercase hexadecimal. Keep cookies, interaction URLs and session references out of retained receipts.
+
+Send this JSON on standard input, with `scope` set to `alerts` or `source`.
+
+```json
+{"method":"grant_receipt","scope":"alerts","session_ref":"<session digest>","interaction_ref":"<interaction digest>"}
+```
+
+An `issued` response contains `grant_ref`, the SHA-256 of the authority's grant ID, and an `expires_at` Unix timestamp when known. After the operator authorizes withdrawal of this token, send the same selectors with `method` set to `revoke` and `expected_grant_ref` set to the returned digest. The holder signs the DELETE for token zero and records `revoked` after the authority returns 204. If the reply is lost, retry the same selectors and expected reference while the checkpoint is live. An unresolved revocation suspends reads for this grant.
+
+Repeat the original read in the same authenticated browser before expiry and record its status. Check that the other scope can still be read with its own grant. A separate session and grant are used for the second withdrawal.

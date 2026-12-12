@@ -1,6 +1,6 @@
 //! Private local socket for the independent client holder. The process never
 //! accepts a key path or a role selection from its caller.
-use super::{Challenge, LIMIT, evidence, public_key};
+use super::{Challenge, LIMIT, control, evidence, public_key};
 use crate::{
     Result,
     config::{private_directory, private_read},
@@ -21,7 +21,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
-    PublicKey,
+    PublicKey {},
     Enroll {
         challenge: String,
         #[serde(default)]
@@ -35,9 +35,16 @@ enum Request {
     },
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Inquiry {
+    Custody(Request),
+    Grant(control::Request),
+}
+
 fn command(directory: &Path, request: Request) -> Result<Vec<u8>> {
     let (challenge, dossier, source_event) = match request {
-        Request::PublicKey => return Ok(public_key(directory)?.into_bytes()),
+        Request::PublicKey {} => return Ok(public_key(directory)?.into_bytes()),
         Request::Enroll {
             challenge,
             source_event,
@@ -100,7 +107,7 @@ pub(super) fn serve(directory: &Path) -> Result<()> {
         .write(true)
         .open(directory.join("agent.lock"))?;
     lock.try_lock()?;
-    super::browser::start(directory)?;
+    let browser = super::browser::start(directory)?;
     if address.try_exists()? {
         if !fs::symlink_metadata(&address)?.file_type().is_socket() {
             return Err("invalid holder socket path".into());
@@ -112,7 +119,10 @@ pub(super) fn serve(directory: &Path) -> Result<()> {
     for connection in listener.incoming() {
         let mut stream = connection?;
         deadline(&stream)?;
-        let answer = bounded(&stream).and_then(|b| command(directory, files::decode(&b)?));
+        let answer = bounded(&stream).and_then(|bytes| match files::decode(&bytes)? {
+            Inquiry::Custody(request) => command(directory, request),
+            Inquiry::Grant(request) => control::query(browser.as_ref(), request),
+        });
         match answer {
             Ok(bytes) => {
                 let _ = stream.write_all(&[0]);
@@ -139,4 +149,34 @@ pub(super) fn query(directory: &Path) -> Result<()> {
     };
     io::stdout().lock().write_all(public)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lookout_api::site_browser::HolderRequest;
+
+    #[test]
+    fn grant_management_is_exclusive_to_the_private_holder_socket() {
+        for wire in [
+            br#"{"method":"grant_receipt","scope":"alerts","session_ref":"s","interaction_ref":"i"}"#.as_slice(),
+            br#"{"method":"revoke","scope":"source","session_ref":"s","interaction_ref":"i","expected_grant_ref":"g"}"#,
+        ] {
+            assert!(matches!(files::decode(wire), Ok(Inquiry::Grant(_))));
+            assert!(files::decode::<HolderRequest>(wire).is_err());
+        }
+        for wire in [
+            br#"{"method":"revoke","scope":"source","session_ref":"s","interaction_ref":"i"}"#.as_slice(),
+            br#"{"method":"grant_receipt","scope":"other","session_ref":"s","interaction_ref":"i"}"#,
+            br#"{"method":"public_key","scope":"alerts"}"#,
+            br#"{"session":"s","operation":"revoke"}"#,
+        ] {
+            assert!(files::decode::<Inquiry>(wire).is_err());
+            assert!(files::decode::<HolderRequest>(wire).is_err());
+        }
+        assert!(matches!(
+            files::decode(br#"{"method":"public_key"}"#),
+            Ok(Inquiry::Custody(Request::PublicKey {}))
+        ));
+    }
 }
