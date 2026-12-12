@@ -69,3 +69,59 @@ test('page reload resumes a pending grant and signing out cancels the next check
   assert.equal(app.state.session,null);
   assert.deepEqual(app.state.alerts,[]);
 });
+
+test('a temporary approval-check failure resumes the same request until the alerts load', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const redirect = 'https://home.gnappy.org/gnap/interact/' + 'a'.repeat(64);
+  let starts = 0, checks = 0;
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(session);
+    if (path === '/api/alerts') return checks === 3 ? Response.json([{id:'A1'}])
+      : Response.json({error:'site_grant_required'}, {status:403});
+    if (path === '/api/site-grant/start') {
+      starts++;
+      return Response.json({state:'interaction', redirect});
+    }
+    assert.equal(path, '/api/site-grant/continue');
+    checks++;
+    if (checks === 1) return Response.json({error:'unavailable'}, {status:503});
+    return Response.json({state:checks === 2 ? 'pending' : 'ready'});
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  await app.requestSiteGrant();
+  await app.continueSiteGrant();
+  assert.equal(app.state.notice?.kind, 'unavailable');
+  assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect});
+  t.mock.timers.tick(5000);
+  await setImmediate();
+  assert.equal(checks, 2);
+  assert.doesNotMatch(app.state.notice?.message ?? '', /open the access request and approve/i);
+  t.mock.timers.tick(5000);
+  await setImmediate();
+  assert.deepEqual(app.state.alerts.map(alert => alert.id), ['A1']);
+  assert.equal(starts, 1);
+});
+
+test('a refusal ends automatic checks after an unavailable approval check', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let checks = 0;
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(session);
+    if (path === '/api/alerts') return Response.json({error:'site_grant_pending'}, {status:403});
+    assert.equal(path, '/api/site-grant/continue');
+    checks++;
+    return checks === 1 ? new Response('Bad Gateway', {status:502})
+      : Response.json({error:'denied'}, {status:403});
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  await app.continueSiteGrant();
+  t.mock.timers.tick(5000);
+  await setImmediate();
+  assert.equal(app.state.notice?.kind, 'denied');
+  t.mock.timers.tick(15000);
+  await setImmediate();
+  assert.equal(checks, 2);
+  assert.deepEqual(app.state.alerts, []);
+});

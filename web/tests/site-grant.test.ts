@@ -40,6 +40,30 @@ test('a later denied inbox read clears the displayed rows',async ()=>{
   assert.deepEqual(app.state.alerts,[]);
 });
 
+test('a failed alert read after approval can be retried with Refresh', async t => {
+  let reads = 0, checks = 0;
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(alice);
+    if (path === '/api/site-grant/continue') {
+      checks++;
+      return Response.json({state:'ready'});
+    }
+    assert.equal(path, '/api/alerts');
+    reads++;
+    if (reads === 1) return Response.json({error:'site_grant_pending'}, {status:403});
+    if (reads === 2) return Response.json({error:'unavailable'}, {status:503});
+    return Response.json([{id:'A1'}]);
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  await app.continueSiteGrant();
+  assert.equal(app.state.siteGrant, null);
+  assert.match(app.state.notice?.message ?? '', /alerts.*Refresh/i);
+  await app.connect();
+  assert.deepEqual(app.state.alerts.map(alert => alert.id), ['A1']);
+  assert.equal(checks, 1);
+});
+
 test('checking early and refreshing keep the consent link for the same request', async t => {
   t.mock.timers.enable({apis:['setTimeout']});
   let checks = 0;
