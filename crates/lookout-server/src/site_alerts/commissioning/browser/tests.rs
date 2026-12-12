@@ -2,8 +2,7 @@ use super::super::tests::{ALERT_ID, site_assignment};
 use super::*;
 use serde_json::Value;
 
-#[tokio::test]
-async fn separate_grants_for_one_session_sign_only_the_appointed_source_uri() {
+fn test_owner(origin: String, http: HttpTransport) -> (Owner, lo_sig::VerificationKey) {
     let at = clock().unwrap();
     let scalar = [0x27; 48];
     let key = lo_sig::SigningKey::es384("test", scalar).unwrap();
@@ -26,14 +25,24 @@ async fn separate_grants_for_one_session_sign_only_the_appointed_source_uri() {
         )
         .unwrap()
     };
-    let mut owner = Owner {
+    let owner = Owner {
         signer,
-        origin: AUTHORITY.into(),
-        http: HttpTransport::new(HttpOptions::default()).unwrap(),
+        origin,
+        http,
         alerts: target(false, "1"),
         source: Some(target(true, "2")),
         flows: BTreeMap::new(),
     };
+    (owner, verifier)
+}
+
+#[tokio::test]
+async fn separate_grants_for_one_session_sign_only_the_appointed_source_uri() {
+    let at = clock().unwrap();
+    let (mut owner, verifier) = test_owner(
+        AUTHORITY.into(),
+        HttpTransport::new(HttpOptions::default()).unwrap(),
+    );
     let session = "c".repeat(64);
     let path = format!("/api/alerts/{ALERT_ID}/source-events/{}", "b".repeat(64));
     let read = |selected: Option<&str>| HolderRequest {
@@ -134,3 +143,29 @@ async fn separate_grants_for_one_session_sign_only_the_appointed_source_uri() {
     };
     assert!(headers.contains(&("authorization".into(), "GNAP inbox".into())));
 }
+
+#[test]
+fn management_reference_selects_only_token_zero_on_the_enrolled_authority() {
+    let grant_id = "a".repeat(64);
+    let path = format!("/gnap/token/{grant_id}/0");
+    let want = "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb";
+    assert_eq!(
+        management_reference(AUTHORITY, &format!("{AUTHORITY}{path}")).as_deref(),
+        Some(want)
+    );
+    for uri in [
+        format!("https://other.invalid{path}"),
+        format!("{AUTHORITY}.other.invalid{path}"),
+        format!("{AUTHORITY}@other.invalid{path}"),
+        format!("{AUTHORITY}{path}?a=b"),
+        format!("{AUTHORITY}{path}#x"),
+        format!("{AUTHORITY}/gnap/token/{grant_id}/1"),
+        format!("{AUTHORITY}/gnap/token/{grant_id}%2f0"),
+        format!("{AUTHORITY}/gnap/token/{}/0", grant_id.to_uppercase()),
+        format!("{AUTHORITY}/gnap/token/../{grant_id}/0"),
+    ] {
+        assert!(management_reference(AUTHORITY, &uri).is_none());
+    }
+}
+
+mod management;

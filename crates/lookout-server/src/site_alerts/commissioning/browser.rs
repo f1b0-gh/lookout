@@ -15,6 +15,7 @@ use lo_gnap_core::{Access, AccessDescription};
 use lookout_api::site_browser::{HolderRequest, HolderResponse as Reply, Operation};
 use serde::Deserialize;
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -39,6 +40,18 @@ fn browser_interaction(redirect: &str, enrolled_authority: &str) -> Option<Strin
     Some(format!("{browser}/gnap/interact/{handle}"))
 }
 
+fn fingerprint(value: &str) -> String {
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+fn management_reference(origin: &str, uri: &str) -> Option<String> {
+    let grant_id = uri
+        .strip_prefix(origin)?
+        .strip_prefix("/gnap/token/")?
+        .strip_suffix("/0")?;
+    routes::canonical_digest(grant_id).then(|| fingerprint(grant_id))
+}
+
 const TTL: u64 = 600;
 
 #[derive(Deserialize)]
@@ -57,8 +70,17 @@ struct Grant {
     retry: Option<PreparedRequest>,
     timeout_retries: u8,
     redirect: Option<String>,
+    interaction_ref: Option<String>,
+    grant_ref: Option<String>,
+    token_expires_at: Option<u64>,
+    revocation: Revocation,
     issued: bool,
     operation_seed: String,
+}
+enum Revocation {
+    Available,
+    Pending,
+    Confirmed,
 }
 struct Owner {
     signer: SoftwareSigner,
@@ -69,8 +91,9 @@ struct Owner {
     flows: BTreeMap<(String, Scope), Grant>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Scope {
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Scope {
     Alerts,
     Source,
 }
@@ -188,10 +211,93 @@ impl Owner {
             retry: Some(request),
             timeout_retries: 0,
             redirect: None,
+            interaction_ref: None,
+            grant_ref: None,
+            token_expires_at: None,
+            revocation: Revocation::Available,
             issued: false,
             operation_seed,
         })
     }
+    async fn manage(&mut self, req: super::control::Request) -> Result<super::control::Response> {
+        use super::control::{Request, Response};
+        let (session, scope, interaction, expected) = match req {
+            Request::GrantReceipt {
+                session_ref,
+                scope,
+                interaction_ref,
+            } => (session_ref, scope, interaction_ref, None),
+            Request::Revoke {
+                session_ref,
+                scope,
+                interaction_ref,
+                expected_grant_ref,
+            } => (
+                session_ref,
+                scope,
+                interaction_ref,
+                Some(expected_grant_ref),
+            ),
+        };
+        if !routes::canonical_digest(&session)
+            || !routes::canonical_digest(&interaction)
+            || expected
+                .as_deref()
+                .is_some_and(|s| !routes::canonical_digest(s))
+        {
+            return Err("invalid control reference".into());
+        }
+        let now = clock()?;
+        let grant = self
+            .flows
+            .get_mut(&(session, scope))
+            .filter(|g| {
+                g.expires > now && g.issued && g.interaction_ref.as_ref() == Some(&interaction)
+            })
+            .ok_or("no matching issued interaction")?;
+        let grant_ref = grant
+            .grant_ref
+            .as_ref()
+            .ok_or("missing management reference")?;
+        let Some(expected) = expected else {
+            if !matches!(grant.revocation, Revocation::Available) {
+                return Err("grant is under revocation".into());
+            }
+            if grant.token_expires_at.is_some_and(|expires| now >= expires) {
+                return Err("data token expired".into());
+            }
+            return Ok(Response::Issued {
+                grant_ref: grant_ref.clone(),
+                expires_at: grant
+                    .token_expires_at
+                    .map(|expires| expires.min(grant.expires)),
+            });
+        };
+        if &expected != grant_ref {
+            return Err("grant reference differs".into());
+        }
+        if !matches!(grant.revocation, Revocation::Confirmed) {
+            // Retries use the same operation ID, token, endpoint and unsigned envelope.
+            let request = grant
+                .flow
+                .revoke(0, now)?
+                .with_operation_id(&op_id(&grant.operation_seed, grant.next))?;
+            if management_reference(&self.origin, &request.envelope().uri).as_ref()
+                != Some(grant_ref)
+            {
+                return Err("unmatched management endpoint".into());
+            }
+            // Cancellation after send may hide a committed DELETE. New reads wait for resolution.
+            grant.revocation = Revocation::Pending;
+            let response = self.http.send(&request, &self.signer).await?;
+            grant.flow.accept_revocation(0, response.status)?;
+            grant.revocation = Revocation::Confirmed;
+        }
+        Ok(Response::Revoked {
+            grant_ref: expected,
+        })
+    }
+
     async fn dispatch(&mut self, req: HolderRequest) -> Result<Reply> {
         if !routes::canonical_digest(&req.session) {
             return Err("invalid session reference".into());
@@ -212,6 +318,16 @@ impl Owner {
         let session = (req.session, scope);
         let at = clock()?;
         self.flows.retain(|_, g| g.expires > at);
+        if let Some(grant) = self.flows.get(&session) {
+            match grant.revocation {
+                Revocation::Pending => return Ok(Reply::Unavailable),
+                Revocation::Confirmed if matches!(req.operation, Operation::Start) => {
+                    self.flows.remove(&session);
+                }
+                Revocation::Confirmed => return Ok(Reply::Required),
+                Revocation::Available => {}
+            }
+        }
         if !self.flows.contains_key(&session) {
             if !matches!(req.operation, Operation::Start) {
                 return Ok(Reply::Required);
@@ -352,6 +468,7 @@ impl Grant {
                     return Ok(Reply::Refused);
                 };
                 self.wait = not_before;
+                self.interaction_ref = Some(fingerprint(&redirect));
                 self.redirect = Some(redirect.clone());
                 Ok(Reply::Interaction { redirect })
             }
@@ -362,6 +479,12 @@ impl Grant {
             Ok(Event::Tokens { tokens }) if matches!(tokens.as_slice(),[t] if t.index==0 && !t.token.is_bearer() && t.token.access.as_slice()==std::slice::from_ref(&target.right)) =>
             {
                 self.issued = true;
+                self.token_expires_at = tokens.first().and_then(|t| t.expires_at);
+                self.grant_ref = tokens
+                    .first()
+                    .and_then(|t| t.token.manage.as_ref())
+                    .filter(|m| m.access_token.is_some())
+                    .and_then(|m| management_reference(origin, &m.uri));
                 self.redirect = None;
                 Ok(Reply::Ready)
             }
@@ -370,21 +493,22 @@ impl Grant {
     }
 }
 fn op_id(seed: &str, n: u32) -> String {
-    use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     digest.update(b"lookout-site-grant-v1\0");
     digest.update(seed.as_bytes());
     digest.update(n.to_be_bytes());
     format!("{:x}", digest.finalize())
 }
-pub(super) fn start(directory: &Path) -> Result<()> {
+pub(super) fn start(
+    directory: &Path,
+) -> Result<Option<tokio::sync::mpsc::Sender<super::control::Call>>> {
     use std::{
         fs,
         os::unix::fs::{FileTypeExt, PermissionsExt},
     };
     let path = directory.join("browser.json");
     if !path.try_exists()? {
-        return Ok(());
+        return Ok(None);
     }
     let profile: Profile = files::decode(&private_read(&path)?)?;
     lookout_api::site_browser::SiteBrowser::new(&profile.socket)?;
@@ -409,6 +533,7 @@ pub(super) fn start(directory: &Path) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
+    let (control, mut private) = tokio::sync::mpsc::channel::<super::control::Call>(1);
     std::thread::Builder::new()
         .name("lookout-site-browser".into())
         .spawn(move || {
@@ -420,7 +545,23 @@ pub(super) fn start(directory: &Path) -> Result<()> {
                 let Ok(listener) = tokio::net::UnixListener::from_std(listener) else {
                     return;
                 };
-                while let Ok((mut stream, _)) = listener.accept().await {
+                loop {
+                    let mut stream = tokio::select! {
+                        Some(call) = private.recv() => {
+                            let result = if tokio::time::Instant::now() < call.deadline {
+                                tokio::time::timeout_at(call.deadline, owner.manage(call.request))
+                                    .await.ok().and_then(Result::ok)
+                            } else {
+                                None
+                            };
+                            let _ = call.reply.send(result);
+                            continue;
+                        }
+                        connection = listener.accept() => match connection {
+                            Ok((stream, _)) => stream,
+                            Err(_) => break,
+                        }
+                    };
                     let mut input = vec![];
                     let answer = timeout(Duration::from_secs(23), async {
                         (&mut stream).take(1025).read_to_end(&mut input).await?;
@@ -440,7 +581,7 @@ pub(super) fn start(directory: &Path) -> Result<()> {
                 }
             });
         })?;
-    Ok(())
+    Ok(Some(control))
 }
 
 #[cfg(test)]
