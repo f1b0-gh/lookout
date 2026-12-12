@@ -708,7 +708,7 @@ impl Reply {
                     .as_mut()
                     .ok_or_else(|| io::Error::other("site database lock unavailable"))?;
                 tokio::select! { biased; _ = driver => Err(io::Error::other("site database lock ended")),
-                result = send(reviewed_site::ReviewedSocket::new(stream,grant), &header,&self.body) => result }
+                result = send(reviewed_site::ReviewedSocket::new(stream,grant,reviewed_site::Destination::Browser), &header,&self.body) => result }
             }
             Some(ReplyLease::SiteRead(lease, mut membership)) => {
                 let driver = membership
