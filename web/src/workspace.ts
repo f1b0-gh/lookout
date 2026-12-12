@@ -44,6 +44,16 @@ export type AppliedProposal = {id:string;from:string;to:string;sql:string;expire
 export type SearchReceipt = {id:string;revision:number;request_key:string;deleted:boolean};
 type Mutation = { kind: 'case' | 'evidence' | 'question' | 'search' | 'search-delete'; path: string; body: string; team?:string };
 type SiteGrant = {state:'required'|'checking'|'pending'|'ready'} | {state:'interaction';redirect:string};
+type GrantView = SiteGrant | {state:'rate_limited'; retryAt:number};
+
+function rateLimitNotice(retryAt: number, source: boolean) {
+  const wait = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
+  const check = source ? 'Check source log approval' : 'Check approval';
+  return new Failure('info', wait > 0
+    ? `The access service is limiting requests. Wait ${wait} ${wait === 1 ? 'second' : 'seconds'}, then select ${check}.`
+    : `Select ${check} to resume the same request.`);
+}
+
 export function sourcePath(alert: Pick<Alert, 'id' | 'detectr'> | undefined): string | null {
   const occurrence = alert?.detectr?.source_event_id;
   if (!alert?.detectr?.site || !occurrence || !/^[0-9a-f]{64}$/.test(occurrence)
@@ -59,7 +69,7 @@ function publicInteraction(raw: string): string {
   return 'https://home.gnappy.org' + interaction[1];
 }
 
-export type State = { sourceGrant: (SiteGrant & {path:string}) | null; sourceContent: string | null; siteGrant: SiteGrant | null; ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
+export type State = { sourceGrant: (GrantView & {path:string}) | null; sourceContent: string | null; siteGrant: GrantView | null; ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
   execution: Execution | null; evidence: Evidence | null; saved: Saved | null;
   catalogue:Catalogue|null;sqlProposal:SqlProposal|null;appliedProposal:AppliedProposal|null;
   savedSearches:SavedSearch[];searchNextAfter:string|null;loadedSearch:SavedSearch|null;searchReceipt:SearchReceipt|null;
@@ -126,7 +136,8 @@ export class Workspace {
     }, 5000);
   }
   #unconfirmedSiteGrant(action: 'start'|'continue', recoverOnFailure: boolean) {
-    if (!this.state.siteGrant || this.state.siteGrant.state === 'required') {
+    const previous = this.state.siteGrant;
+    if (!previous || previous.state === 'required' || previous.state === 'rate_limited') {
       this.#update({siteGrant:{state:'checking'}});
     }
     if (recoverOnFailure) this.#scheduleSiteGrantCheck(false);
@@ -157,6 +168,11 @@ export class Workspace {
 
   async #request<T>(path: string, generation: number, body?: string, csrf = this.state.session?.csrf): Promise<T> {
     const grantCommand = path === '/api/site-grant/start' || path === '/api/site-grant/continue';
+    const source = sourcePath(this.state.alerts.find(alert => alert.id === this.state.selectedAlertId));
+    const sourceCommand = source !== null && (path === source+'/grant/start' || path === source+'/grant/continue');
+    const previous = sourceCommand ? this.state.sourceGrant : this.state.siteGrant;
+    if ((grantCommand || sourceCommand) && previous?.state === 'rate_limited' && Date.now() < previous.retryAt)
+      throw rateLimitNotice(previous.retryAt, sourceCommand);
     const method = body !== undefined ? 'POST' : 'GET';
     try {
       const response = await this.#fetch(path, {
@@ -168,6 +184,17 @@ export class Workspace {
       });
       if (generation !== this.#generation) throw new Stale();
       if (response.status === 401) throw new Failure('session', 'Your session ended. Sign in to continue.');
+      if (response.status === 429 && (grantCommand || sourceCommand)) {
+        // The holder normalizes Retry-After to whole seconds and enforces it across documents.
+        const header = response.headers.get('Retry-After');
+        const seconds = header !== null && /^[0-9]+$/.test(header) ? Number(header) : 5;
+        const retryAt = Math.min(Number.MAX_SAFE_INTEGER, Date.now() + seconds * 1000);
+        // Only the holder knows whether GNAP replaced or ended the continuation.
+        const limited = {state:'rate_limited' as const, retryAt};
+        if (sourceCommand) this.#update({sourceGrant:{...limited, path:source}, sourceContent:null});
+        else this.#update({siteGrant:limited});
+        throw rateLimitNotice(retryAt, sourceCommand);
+      }
       if (response.status === 204) return undefined as T;
       if ([502, 503, 504].includes(response.status)) {
         // A relay failure can arrive after the holder accepted the operation.
@@ -182,9 +209,13 @@ export class Workspace {
       if (value.error === 'outcome_unknown') throw new Failure('unknown', 'Confirmation was lost. The operation may have been saved.');
       if (value.error === 'authority_changed') throw new Failure('denied', 'Permissions changed. Reload access before reopening this case.', true);
       if (response.status === 403) {
-        const source = sourcePath(this.state.alerts.find(alert => alert.id === this.state.selectedAlertId));
         if (source && (path === source || path.startsWith(source + '/grant/'))) {
           const previous = this.state.sourceGrant;
+          if (path === source && previous?.state === 'rate_limited' &&
+              (value.error === 'site_grant_pending' || value.error === 'site_grant_required')) {
+            this.#update({sourceContent:null});
+            throw rateLimitNotice(previous.retryAt, true);
+          }
           const state = value.error === 'site_grant_required' ? {state:'required' as const}
             : value.error === 'site_grant_pending' ? (previous?.state === 'interaction' ? previous : {state:'pending' as const})
             : null;
@@ -192,6 +223,12 @@ export class Workspace {
           if (state) throw new Failure('info', state.state === 'required' ? 'Request access to read this source log.' : 'Source log approval is pending.');
         }
         if (path === '/api/alerts' || grantCommand) {
+          const previous = this.state.siteGrant;
+          if (path === '/api/alerts' && previous?.state === 'rate_limited' &&
+              (value.error === 'site_grant_pending' || value.error === 'site_grant_required')) {
+            this.#update({...empty(), session:this.state.session, ready:true, busy:true, siteGrant:previous});
+            throw rateLimitNotice(previous.retryAt, false);
+          }
           const siteGrant: SiteGrant | null = value.error === 'site_grant_required' ? {state:'required'}
             : value.error === 'site_grant_pending'
               ? (this.state.siteGrant?.state === 'interaction' ? this.state.siteGrant : {state:'pending'}) : null;

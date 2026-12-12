@@ -210,3 +210,65 @@ test('persistent approval failures stop until an explicit check resumes the same
   assert.deepEqual(app.state.alerts.map(alert => alert.id), ['A1']);
   assert.deepEqual({starts,checks}, {starts:1,checks:3});
 });
+
+test('a throttled grant waits across Refresh and shows the interaction confirmed by the holder', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'], now:Date.UTC(2026,0,1)});
+  const redirect = 'https://home.gnappy.org/gnap/interact/' + 'a'.repeat(64);
+  const calls: string[] = [];
+  let approved = false, resumed = false;
+  const replacement = 'https://home.gnappy.org/gnap/interact/' + 'b'.repeat(64);
+  const app = new Workspace(async target => {
+    const route = String(target);
+    if (route === '/auth/session') return Response.json(session);
+    if (route === '/api/alerts') return approved ? Response.json([{id:'A1'}])
+      : Response.json({error:'site_grant_pending'}, {status:403});
+    calls.push(route);
+    if (route.endsWith('/start')) return Response.json({state:'interaction',redirect});
+    if (resumed && !approved) return Response.json({state:'interaction', redirect:replacement});
+    return approved ? Response.json({state:'ready'})
+      : Response.json({error:'site_grant_rate_limited'}, {status:429,headers:{'Retry-After':'12'}});
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  await app.requestSiteGrant();
+  await app.continueSiteGrant();
+  assert.match(app.state.notice?.message ?? '', /12 seconds/);
+  await app.connect();
+  await app.continueSiteGrant();
+  t.mock.timers.tick(11999);
+  await setImmediate();
+  await app.continueSiteGrant();
+  assert.deepEqual(calls, ['/api/site-grant/start','/api/site-grant/continue']);
+  assert.ok(app.state.siteGrant && !('redirect' in app.state.siteGrant));
+  t.mock.timers.tick(60001);
+  await setImmediate();
+  assert.equal(calls.length, 2);
+  resumed = true; await app.continueSiteGrant();
+  assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect:replacement});
+  approved = true;
+  await app.continueSiteGrant();
+  assert.deepEqual(app.state.alerts.map(alert=>alert.id), ['A1']);
+  assert.deepEqual(calls, ['/api/site-grant/start','/api/site-grant/continue','/api/site-grant/continue','/api/site-grant/continue']);
+});
+
+test('a permission refusal or session change clears the throttled interaction', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'], now:Date.UTC(2026,0,1)});
+  let denied = false, subject = 'alice', starts = 0;
+  const app = new Workspace(async target => {
+    if (target === '/auth/session') return Response.json({...session, subject});
+    if (target === '/api/alerts') return Response.json({error:denied ? 'denied' : 'site_grant_required'}, {status:403});
+    assert.equal(target, '/api/site-grant/start');
+    starts++;
+    return new Response(null, {status:429});
+  });
+  t.after(() => app.dispose());
+  await app.connect(); await app.requestSiteGrant();
+  assert.match(app.state.notice?.message ?? '', /5 seconds/);
+  denied = true; await app.connect();
+  assert.equal(app.state.siteGrant, null);
+  assert.equal(app.state.notice?.kind, 'denied');
+  denied = false; await app.connect(); await app.requestSiteGrant();
+  subject = 'second-subject'; await app.connect();
+  assert.deepEqual(app.state.siteGrant, {state:'required'});
+  assert.equal(starts, 2);
+});
