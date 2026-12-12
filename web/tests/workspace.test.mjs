@@ -885,3 +885,36 @@ test('after a lost start the same consent can open in either tab before approval
     assert.deepEqual(consentMethods.filter(method => method !== 'GET'), ['POST']);
   } finally { await context.close(); }
 });
+
+test('Refresh opens the approved card after a cold read fails and removes it on refusal', async () => {
+  const page = await browser.newPage();
+  let approved = false, status = 503;
+  let checks = 0;
+  try {
+    await page.route('**/auth/session', route => route.fulfill({json:{issuer:'local',subject:'alice',csrf:'csrf',expires_at:4102444800}}));
+    await page.route('**/api/alerts', route => {
+      if (!approved) return route.fulfill({status:403,json:{error:'site_grant_pending'}});
+      if (status !== 200) return route.fulfill({status,body:''});
+      return route.fulfill({json:[{id:alertId,title:'Approved A1 finding',source:'Detectr',cases:[],detectr:{site:'A1'}}]});
+    });
+    await page.route('**/api/site-grant/continue', route => {
+      checks++;
+      approved = true;
+      return route.fulfill({json:{state:'ready'}});
+    });
+    await page.goto(origin);
+    await page.getByRole('button',{name:'Check approval'}).click();
+    await page.getByText('Lookout could not load the alerts.',{exact:false}).waitFor();
+    status = 200;
+    const refresh = page.getByRole('button',{name:'Refresh'});
+    await refresh.click();
+    const card = page.getByRole('heading',{name:'Approved A1 finding'});
+    await card.waitFor({timeout:5000});
+    assert.equal(checks,1);
+    status = 403;
+    await refresh.click();
+    await page.getByText('Access refused under your current permissions.').waitFor();
+    assert.equal(await card.count(),0);
+    assert.equal(await page.getByRole('button',{name:/Approved A1 finding/}).count(),0);
+  } finally { await page.close(); }
+});

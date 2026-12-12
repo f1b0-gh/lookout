@@ -36,7 +36,7 @@ export type Evidence = { id: string; label: string; rows: Row[]; actor: { id: st
   notes: { id: string; body: string; recorded_at: string; actor: { id: string; name: string } }[];
   notes_has_more: boolean; availability: 'available' };
 export type Saved = { evidence_id: string; note_id: string; revision: number };
-export type Notice = { kind: 'info' | 'denied' | 'unavailable' | 'unknown' | 'session' | 'invalid'; message: string; authorityChanged?: boolean };
+export type Notice = { kind: 'info' | 'denied' | 'unavailable' | 'unknown' | 'session' | 'invalid'; message: string; inboxRead?: boolean; authorityChanged?: boolean };
 export type SavedSearch = {id:string;team_id:string;owner_id:string;visibility:'private'|'team';title:string;sql:string;revision:number;updated_by:string;updated_at:string};
 export type SqlProposal = {id:string|null;proposal:{kind:'candidate';sql:string;assumptions:string[]}|{kind:'needs_clarification';message:string};reference_time:string;expires_in_seconds:number;catalogue_digest:string;from:string;to:string;expiresAt:number};
 export type Catalogue = {relation:string;columns:{name:string;data_type:string}[];digest:string;generation:{available:boolean;provider:string|null}};
@@ -59,7 +59,7 @@ function publicInteraction(raw: string): string {
   return 'https://home.gnappy.org' + interaction[1];
 }
 
-export type State = { sourceGrant: SiteGrant | null; sourceContent: string | null; siteGrant: SiteGrant | null; ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
+export type State = { sourceGrant: (SiteGrant & {path:string}) | null; sourceContent: string | null; siteGrant: SiteGrant | null; ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
   execution: Execution | null; evidence: Evidence | null; saved: Saved | null;
   catalogue:Catalogue|null;sqlProposal:SqlProposal|null;appliedProposal:AppliedProposal|null;
   savedSearches:SavedSearch[];searchNextAfter:string|null;loadedSearch:SavedSearch|null;searchReceipt:SearchReceipt|null;
@@ -172,7 +172,7 @@ export class Workspace {
         if (path === '/api/alerts')
           throw new Failure('unavailable', 'Lookout could not load the alerts. Select Refresh in the inbox to try again.');
       }
-      const value = await response.json();
+      const value = response.status === 403 ? (await response.json().catch(() => null)) ?? {} : await response.json();
       if (generation !== this.#generation) throw new Stale();
       if (response.ok) return value as T;
       // Never display raw diagnostics or interpolate them into HTML.
@@ -185,21 +185,18 @@ export class Workspace {
           const state = value.error === 'site_grant_required' ? {state:'required' as const}
             : value.error === 'site_grant_pending' ? (previous?.state === 'interaction' ? previous : {state:'pending' as const})
             : null;
-          this.#update({sourceGrant:state, sourceContent:null});
+          this.#update({sourceGrant:state ? {...state,path:source} : null, sourceContent:null});
           if (state) throw new Failure('info', state.state === 'required' ? 'Request access to read this source log.' : 'Source log approval is pending.');
         }
-        if (path === '/api/site-grant/continue' && value.error === 'site_grant_required') {
-          this.#update({siteGrant:{state:'required'}});
-          throw new Failure('denied','There is no current access request. Select Request site alert access to continue.');
-        }
-        if (grantCommand) this.#update({siteGrant:null});
-        if (path === '/api/alerts') {
+        if (path === '/api/alerts' || grantCommand) {
           const siteGrant: SiteGrant | null = value.error === 'site_grant_required' ? {state:'required'}
             : value.error === 'site_grant_pending'
               ? (this.state.siteGrant?.state === 'interaction' ? this.state.siteGrant : {state:'pending'}) : null;
           this.#update({...empty(),session:this.state.session,ready:true,busy:true,siteGrant});
           if (siteGrant && siteGrant.state !== 'required') this.#scheduleSiteGrantCheck();
           else this.#stopSiteGrantPolling();
+          if (path === '/api/site-grant/continue' && siteGrant?.state === 'required')
+            throw new Failure('denied','There is no current access request. Select Request site alert access to continue.');
           if (siteGrant) throw new Failure('denied', siteGrant.state === 'required'
             ? 'Reading these alerts requires a site access grant.' : 'Your site access request is awaiting approval.');
         }
@@ -268,7 +265,7 @@ export class Workspace {
       } catch (error) {
         if (!(error instanceof Failure) || !['unknown','unavailable'].includes(error.notice.kind)) throw error;
         if (!this.state.sourceGrant || this.state.sourceGrant.state === 'required') {
-          this.#update({sourceGrant:{state:'checking'}});
+          this.#update({sourceGrant:{state:'checking',path}});
         }
         throw new Failure('unavailable','Lookout could not confirm the source log request. Select Check source log approval to check the same request.');
       }
@@ -276,7 +273,7 @@ export class Workspace {
       else if (grant.state !== 'ready' && grant.state !== 'pending') throw new Failure('invalid','Invalid source log approval status.');
       ready = grant.state === 'ready';
       const previous = this.state.sourceGrant;
-      this.#update({sourceGrant:ready ? null : grant.state === 'pending' && previous?.state === 'interaction' ? previous : grant});
+      this.#update({sourceGrant:ready ? null : grant.state === 'pending' && previous?.state === 'interaction' ? previous : {...grant,path}});
     });
     if (ready) await this.openSourceEvent();
   }
@@ -287,7 +284,6 @@ export class Workspace {
     await this.siteGrantCommand('continue');
   }
   private async siteGrantCommand(action:'start'|'continue') {
-    let ready = false;
     await this.#run(async generation => {
       if (!this.state.session) return;
       this.#stopSiteGrantPolling();
@@ -297,7 +293,7 @@ export class Workspace {
       } else if (grant.state !== 'ready' && grant.state !== 'pending') {
         throw new Failure('unavailable','The access request is unavailable.');
       }
-      ready = grant.state === 'ready';
+      const ready = grant.state === 'ready';
       const previous = this.state.siteGrant;
       const view = grant.state === 'pending' && previous?.state === 'interaction' ? previous : grant;
       this.#update({siteGrant:ready ? null : view, notice:ready ? null : {kind:'info',message:grant.state === 'interaction'
@@ -305,9 +301,16 @@ export class Workspace {
         : view.state === 'pending'
           ? 'GNAP reports that approval is pending. Select Show access request to review it, or keep this tab open if you already submitted your decision.'
           : 'GNAP reports that approval is pending. If you already submitted your decision, keep this tab open. This inbox checks again automatically.'}});
-      if (!ready) this.#scheduleSiteGrantCheck();
+      if (ready) this.#reconnectRequested = true;
+      else this.#scheduleSiteGrantCheck();
     });
-    if (ready) await this.connect();
+  }
+  #inboxFailure(error: unknown): never {
+    if (error instanceof Failure) {
+      error.notice.inboxRead = true;
+      this.#update({alerts:[]});
+    }
+    throw error;
   }
   async connect() {
     if (this.state.busy) { this.#reconnectRequested = true; return; }
@@ -319,7 +322,7 @@ export class Workspace {
       catch (error) {
         // Anonymous discovery is expected; losing an established session is not.
         if (firstVisit && error instanceof Failure && error.notice.kind === 'session') return;
-        throw error;
+        this.#inboxFailure(error);
       }
       if (!Number.isFinite(session.expires_at) || session.expires_at * 1000 <= Date.now()
           || !session.csrf || !session.subject || !session.issuer)
@@ -328,9 +331,13 @@ export class Workspace {
         || this.state.session.subject !== session.subject || this.state.session.issuer !== session.issuer);
       if (changed) this.#update({ ...empty(), busy: true });
       this.#update({ session });
-      const alerts = await this.#request<Alert[]>('/api/alerts', generation);
-      const selectedPath = (rows: Alert[]) => sourcePath(rows.find(row => row.id === this.state.selectedAlertId));
-      this.#update({ alerts, siteGrant:null, sourceGrant:selectedPath(alerts) && selectedPath(alerts) === selectedPath(this.state.alerts) ? this.state.sourceGrant : null });
+      const alerts = await this.#request<Alert[]>('/api/alerts', generation)
+        .catch(error => this.#inboxFailure(error));
+      const selected = alerts.find(row => row.id === this.state.selectedAlertId);
+      this.#update({ alerts, siteGrant:null,
+        sourceGrant:this.state.sourceGrant?.path === sourcePath(selected) ? this.state.sourceGrant : null,
+        ...(this.state.notice?.inboxRead ? {notice:null} : {}),
+      });
       this.#stopSiteGrantPolling();
       const open = this.state.case;
       if (open?.alert.detectr) {
