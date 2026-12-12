@@ -96,10 +96,11 @@ impl ReviewedSite {
                 vec![target.right()],
             )
             .await
-            .map_err(|_| unavailable(false))?;
+            .map_err(crate::site_alerts::introspection_error)?;
         match observation.decision_at(now().map_err(|_| unavailable(false))?) {
             Ok(AccessDecision::Accept) => Ok(observation.into_owned()),
-            Ok(AccessDecision::Reject) => Err(error(403, "denied")),
+            Ok(AccessDecision::Reject) => Err(crate::site_alerts::grant_denied()),
+            Err(cause) => Err(crate::site_alerts::introspection_error(cause)),
             _ => Err(unavailable(false)),
         }
     }

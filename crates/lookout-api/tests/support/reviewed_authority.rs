@@ -24,6 +24,10 @@ pub const ALLOW: u8 = 0;
 pub const FOREIGN_SITE: u8 = 1;
 pub const REVOKE_AFTER_SELECT: u8 = 2;
 pub const WITHDRAWN: u8 = 3;
+pub const FOREIGN_AUDIENCE: u8 = 4;
+pub const AS_ERROR: u8 = 5;
+pub const MALFORMED_RESPONSE: u8 = 6;
+pub const INCONSISTENT_AUDIENCE: u8 = 7;
 
 pub struct Decision {
     pub source_uri: String,
@@ -63,13 +67,14 @@ impl Decision {
         } else {
             (RESOURCE, "lookout-site-alerts", URI, BINDING)
         };
-        let operation = json!({"tenant":"A","audience":AUDIENCE,"action":"read","resource":resource,"body_sha256":Sha256::digest([]).as_slice()});
+        let mut operation = json!({"tenant":"A","audience":AUDIENCE,"action":"read","resource":resource,"body_sha256":Sha256::digest([]).as_slice()});
         let rights =
             json!([{"type":kind,"actions":["read"],"locations":[uri],"identifier":resource}]);
         if request["lo_operation"] != operation || request["access"] != rights {
             return Ok(json!({"active":false}));
         }
         if verified.token().is_some()
+            || request["proof"] != "httpsig"
             || request["resource_server"] != ALIAS
             || request["lo_want_reviewed_subject"] != true
             || (!source && request["access_token"] != "fixture-bound-token")
@@ -79,6 +84,11 @@ impl Decision {
         }
         self.observations.fetch_add(1, Ordering::SeqCst);
         let mode = self.mode.load(Ordering::SeqCst);
+        match mode {
+            AS_ERROR => return Ok(json!({"error":"invalid_request"})),
+            MALFORMED_RESPONSE => return Ok(json!({"active":"yes"})),
+            _ => {}
+        }
         if mode == REVOKE_AFTER_SELECT {
             // The grant is withdrawn after this request's exact SQL statement finishes,
             // while its registry row is still locked and before any response data is sent.
@@ -100,8 +110,15 @@ impl Decision {
         } else {
             "site-a1"
         };
+        let audience = match mode {
+            FOREIGN_AUDIENCE | INCONSISTENT_AUDIENCE => "https://other.example",
+            _ => AUDIENCE,
+        };
+        if mode == FOREIGN_AUDIENCE {
+            operation["audience"] = json!(audience);
+        }
         Ok(
-            json!({"active":true,"iss":format!("{}/gnap/grant",self.issuer),"aud":AUDIENCE,"key":self.holder,
+            json!({"active":true,"iss":format!("{}/gnap/grant",self.issuer),"aud":audience,"key":self.holder,
             "exp":super::now()+60,"access":rights,"lo_operation":operation,"lo_reviewed_subject":{
                 "principal":{"issuer":self.issuer,"subject":"alice"},"application_id":"lookout","binding_id":binding,"site":site,"resource_server":ALIAS}}),
         )
@@ -189,6 +206,11 @@ impl Gateway {
                             {
                                 decision.introspect(req).await.map(|body| {
                                     http::Response::builder()
+                                        .status(if body.get("error").is_some() {
+                                            400
+                                        } else {
+                                            200
+                                        })
                                         .header("content-type", "application/json")
                                         .body(Full::new(Bytes::from(body.to_string())))
                                         .unwrap()

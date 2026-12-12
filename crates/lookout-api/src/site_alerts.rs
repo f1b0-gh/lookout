@@ -8,6 +8,30 @@ use lo_gnap_http::{RequestEnvelope, credential::CredentialVerifier};
 use lookout_store::site_alerts::SiteAlerts;
 use std::sync::Arc;
 
+// A contextual refusal can mean an inactive token or insufficient rights at this RS.
+// Challenge without disclosing which condition or which other resource would succeed.
+pub(super) fn grant_denied() -> Reply {
+    challenge(http::StatusCode::FORBIDDEN)
+}
+
+fn challenge(status: http::StatusCode) -> Reply {
+    let mut reply = error(status.as_u16(), "denied");
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::WWW_AUTHENTICATE,
+        http::HeaderValue::from_static("GNAP"),
+    );
+    reply.headers = Some(Box::new(headers));
+    reply
+}
+
+pub(super) fn introspection_error(cause: lo_gnap_client::Error) -> Reply {
+    match cause {
+        lo_gnap_client::Error::Binding | lo_gnap_client::Error::Expired => grant_denied(),
+        _ => unavailable(false),
+    }
+}
+
 pub struct EnrolledSiteAlerts {
     pub source: SiteAlerts,
     pub public_uri: String,
@@ -38,14 +62,15 @@ impl EnrolledSiteAlerts {
             .authority
             .observe_operation_for_account(&proof, route, account, vec![right])
             .await
-            .map_err(|_| unavailable(false))?;
+            .map_err(introspection_error)?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|_| unavailable(false))?
             .as_secs();
         match observed.decision_at(now) {
             Ok(AccessDecision::Accept) => Ok(observed.into_owned()),
-            Ok(AccessDecision::Reject) => Err(error(403, "denied")),
+            Ok(AccessDecision::Reject) => Err(grant_denied()),
+            Err(cause) => Err(introspection_error(cause)),
             _ => Err(unavailable(false)),
         }
     }
@@ -61,10 +86,10 @@ impl EnrolledSiteAlerts {
             .await
             .map_err(|error| match error {
                 lo_gnap_http::ProofError::Unknown(_) => unavailable(false),
-                _ => crate::error(403, "denied"),
+                _ => challenge(http::StatusCode::UNAUTHORIZED),
             })?;
         if proof.token().is_none() {
-            return Err(error(403, "denied"));
+            return Err(challenge(http::StatusCode::UNAUTHORIZED));
         }
         Ok(proof)
     }
@@ -125,8 +150,22 @@ fn resource_envelope(
         .iter()
         .map(|(key, value)| (key.as_str().to_owned(), value.as_bytes().to_vec()))
         .collect();
-    RequestEnvelope::new("GET", public_uri, headers, Vec::new())
-        .map_err(|_| error(400, "invalid_request"))
+    RequestEnvelope::new("GET", public_uri, headers, Vec::new()).map_err(|_| {
+        let fields = request.headers().get_all(http::header::AUTHORIZATION);
+        let mut credentials = fields.iter();
+        if credentials.next().is_some_and(|field| {
+            field
+                .to_str()
+                .ok()
+                .and_then(lo_gnap_core::gnap_authorization_token)
+                .is_none()
+        }) || credentials.next().is_some()
+        {
+            challenge(http::StatusCode::UNAUTHORIZED)
+        } else {
+            error(400, "invalid_request")
+        }
+    })
 }
 
 #[cfg(test)]

@@ -340,7 +340,19 @@ impl Service {
             }
             return site
                 .read(&self.auth, &self.database, session, &request)
-                .await;
+                .await
+                .map_err(|mut reply| {
+                    if request
+                        .extensions()
+                        .get::<site_browser::HolderPresentation>()
+                        .is_some()
+                        && let Some(headers) = &mut reply.headers
+                        && headers.remove(http::header::WWW_AUTHENTICATE).is_some()
+                    {
+                        reply.status = StatusCode::FORBIDDEN;
+                    }
+                    reply
+                });
         }
         if self.site_alerts.is_some()
             && (request.method() != Method::GET

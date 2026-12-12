@@ -258,13 +258,27 @@ async fn read_with_token(
     path: &str,
     token: &str,
 ) -> Result<(u16, Vec<u8>)> {
+    let (status, body, _) = presented_read(origin, session, signer, seq, path, token).await?;
+    Ok((status, body))
+}
+async fn presented_read(
+    origin: &str,
+    session: &lookout_auth::Session,
+    signer: &SoftwareSigner,
+    seq: u64,
+    path: &str,
+    token: &str,
+) -> Result<(u16, Vec<u8>, bool)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let address = origin.strip_prefix("http://").ok_or("loopback reader")?;
     let public = format!("{AUDIENCE}{path}");
     let target = RequestEnvelope::new(
         "GET",
         &public,
-        vec![("authorization".into(), format!("GNAP {token}").into_bytes())],
+        vec![(
+            "authorization".into(),
+            format!("gNaP   {token}").into_bytes(),
+        )],
         vec![],
     )?;
     let at = now();
@@ -290,7 +304,7 @@ async fn read_with_token(
     )
     .await??;
     if received.is_empty() {
-        return Ok((0, received));
+        return Ok((0, received, false));
     }
     let boundary = received
         .windows(4)
@@ -301,7 +315,10 @@ async fn read_with_token(
         .nth(1)
         .ok_or("HTTP status")?
         .parse()?;
-    Ok((status, received[boundary + 4..].to_vec()))
+    let challenge = std::str::from_utf8(&received[..boundary])?
+        .lines()
+        .any(|line| line.eq_ignore_ascii_case("www-authenticate: GNAP"));
+    Ok((status, received[boundary + 4..].to_vec(), challenge))
 }
 #[test]
 fn reviewed_read_returns_only_site_data_and_withdrawal_stops_publication() -> Result<()> {
@@ -490,8 +507,14 @@ async fn exercise() -> Result<()> {
             &holder,
         ),
     ] {
-        let (status, body) = read_with_token(&origin, account, key, seq, path, token).await?;
-        assert_eq!(status, 403);
+        let (status, body, challenge) =
+            presented_read(&origin, account, key, seq, path, token).await?;
+        assert_eq!(status, if seq == 13 { 401 } else { 403 });
+        assert_eq!(
+            challenge,
+            seq != 14,
+            "only an enrolled resource is challenged"
+        );
         assert!(!String::from_utf8_lossy(&body).contains(log));
     }
     let (status, body) =
@@ -517,13 +540,58 @@ async fn exercise() -> Result<()> {
             &[],
         )
         .await?;
-    decision.mode.store(WITHDRAWN, Ordering::SeqCst);
-    assert_eq!(
-        read_with_token(&origin, &alice, &holder, 16, &event_path, SOURCE_TOKEN)
-            .await?
-            .0,
-        403
+    for mode in [WITHDRAWN, FOREIGN_AUDIENCE] {
+        decision.mode.store(mode, Ordering::SeqCst);
+        let (status, _, challenge) = presented_read(
+            &origin,
+            &alice,
+            &holder,
+            u64::from(mode) + 16,
+            &event_path,
+            SOURCE_TOKEN,
+        )
+        .await?;
+        assert_eq!(status, 403, "authority mode {mode}");
+        assert!(challenge);
+    }
+    for mode in [AS_ERROR, MALFORMED_RESPONSE, INCONSISTENT_AUDIENCE] {
+        decision.mode.store(mode, Ordering::SeqCst);
+        let (status, body, challenge) = presented_read(
+            &origin,
+            &alice,
+            &holder,
+            u64::from(mode) + 16,
+            &event_path,
+            SOURCE_TOKEN,
+        )
+        .await?;
+        assert_eq!(status, 503, "authority mode {mode}");
+        assert!(!challenge);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&body)?,
+            json!({"error":"unavailable"})
+        );
+    }
+    let direct = http
+        .get(format!("{origin}{path}"))
+        .header("host", "client.example");
+    let anonymous = direct.try_clone().ok_or("repeatable GET")?.send().await?;
+    assert_eq!(anonymous.status(), 401);
+    assert!(!anonymous.headers().contains_key("www-authenticate"));
+    let authenticated = direct.header(
+        "cookie",
+        format!("__Host-lookout_session={}", alice.token().expose()),
     );
+    for fields in [vec![], vec!["GNAP a=b"], vec!["GNAP a", "GNAP b"]] {
+        let mut request = authenticated.try_clone().ok_or("repeatable GET")?;
+        for field in fields {
+            request = request.header("authorization", field);
+        }
+        let denied = request.send().await?;
+        assert_eq!(denied.status(), 401);
+        assert_eq!(denied.headers()["www-authenticate"], "GNAP");
+    }
+
     decision.mode.store(ALLOW, Ordering::SeqCst);
     admin
         .batch_execute("REVOKE EXECUTE ON FUNCTION lookout.retain_active_site_route(text) FROM lookout_review_fixture")
@@ -538,7 +606,7 @@ async fn exercise() -> Result<()> {
         .batch_execute("GRANT EXECUTE ON FUNCTION lookout.retain_active_site_route(text) TO lookout_review_fixture")
         .await?;
     assert_eq!(read(&origin, &bob, &holder, 2, path).await?.0, 403);
-    assert_eq!(read(&origin, &alice, &foreign_key, 3, path).await?.0, 403);
+    assert_eq!(read(&origin, &alice, &foreign_key, 3, path).await?.0, 401);
     assert_eq!(
         read(&origin, &alice, &holder, 4, "/api/cases").await?.0,
         403

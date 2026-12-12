@@ -57,6 +57,10 @@ fn browser_operation<'a>(
 }
 
 pub struct SiteBrowser(PathBuf);
+
+// The holder, rather than the browser, is the GNAP client on this request.
+#[derive(Clone, Debug)]
+pub(super) struct HolderPresentation;
 impl SiteBrowser {
     pub fn new(path: &Path) -> std::io::Result<Self> {
         if !path.is_absolute()
@@ -150,6 +154,7 @@ impl SiteBrowser {
                 {
                     return Err(unavailable(false));
                 }
+                request.extensions_mut().insert(HolderPresentation);
                 Ok(None)
             }
             (_, HolderResponse::Required) => Err(error(403, "site_grant_required")),
