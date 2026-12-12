@@ -42,7 +42,7 @@ export type Catalogue = {relation:string;columns:{name:string;data_type:string}[
 export type AppliedProposal = {id:string;from:string;to:string;sql:string;expiresAt:number};
 export type SearchReceipt = {id:string;revision:number;request_key:string;deleted:boolean};
 type Mutation = { kind: 'case' | 'evidence' | 'question' | 'search' | 'search-delete'; path: string; body: string; team?:string };
-type SiteGrant = {state:'required'|'pending'|'ready'} | {state:'interaction';redirect:string};
+type SiteGrant = {state:'required'|'checking'|'pending'|'ready'} | {state:'interaction';redirect:string};
 export type State = { siteGrant: SiteGrant | null; ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
   execution: Execution | null; evidence: Evidence | null; saved: Saved | null;
   catalogue:Catalogue|null;sqlProposal:SqlProposal|null;appliedProposal:AppliedProposal|null;
@@ -102,11 +102,21 @@ export class Workspace {
     this.#siteGrantTimer = setTimeout(() => {
       this.#siteGrantTimer = undefined;
       if (generation !== this.#generation || !this.state.session ||
-          !['interaction', 'pending'].includes(this.state.siteGrant?.state ?? '')) return;
+          !['checking', 'interaction', 'pending'].includes(this.state.siteGrant?.state ?? '')) return;
       if (this.state.session.expires_at * 1000 <= Date.now()) { this.expire(); return; }
       if (this.state.busy || this.state.pending) { this.#scheduleSiteGrantCheck(); return; }
       void this.continueSiteGrant();
     }, 5000);
+  }
+  #unconfirmedSiteGrant(path: string) {
+    if (!this.state.siteGrant || this.state.siteGrant.state === 'required') {
+      this.#update({siteGrant:{state:'checking'}});
+    }
+    this.#scheduleSiteGrantCheck();
+    const message = path === '/api/site-grant/start'
+      ? 'Lookout could not confirm the access request.'
+      : 'Lookout could not check approval.';
+    return new Failure('unavailable', message + ' Keep this tab open. It will check the same request again automatically.');
   }
   #clear() {
     this.#stopSiteGrantPolling();
@@ -127,6 +137,7 @@ export class Workspace {
   }
 
   async #request<T>(path: string, generation: number, body?: string, csrf = this.state.session?.csrf): Promise<T> {
+    const grantCommand = path === '/api/site-grant/start' || path === '/api/site-grant/continue';
     const method = body !== undefined ? 'POST' : 'GET';
     try {
       const response = await this.#fetch(path, {
@@ -139,28 +150,24 @@ export class Workspace {
       if (generation !== this.#generation) throw new Stale();
       if (response.status === 401) throw new Failure('session', 'Your session ended. Sign in to continue.');
       if (response.status === 204) return undefined as T;
-      const inboxUnavailable = [502, 503, 504].includes(response.status)
-        && (path === '/api/site-grant/continue' || path === '/api/alerts');
-      // The relay can return a plain-text gateway error instead of the API's JSON.
-      const value = inboxUnavailable ? await response.json().catch(() => ({})) : await response.json();
+      if ([502, 503, 504].includes(response.status)) {
+        // A relay failure can arrive after the holder accepted the operation.
+        if (grantCommand) throw this.#unconfirmedSiteGrant(path);
+        if (path === '/api/alerts')
+          throw new Failure('unavailable', 'Lookout could not load the alerts. Select Refresh in the inbox to try again.');
+      }
+      const value = await response.json();
       if (generation !== this.#generation) throw new Stale();
       if (response.ok) return value as T;
       // Never display raw diagnostics or interpolate them into HTML.
       if (value.error === 'outcome_unknown') throw new Failure('unknown', 'Confirmation was lost. The operation may have been saved.');
       if (value.error === 'authority_changed') throw new Failure('denied', 'Permissions changed. Reload access before reopening this case.', true);
-      if (inboxUnavailable) {
-        if (path === '/api/alerts')
-          throw new Failure('unavailable', 'Lookout could not load the alerts. Select Refresh in the inbox to try again.');
-        if (['interaction', 'pending'].includes(this.state.siteGrant?.state ?? '')) {
-          this.#scheduleSiteGrantCheck();
-          throw new Failure('unavailable', 'Lookout could not check approval. Keep this tab open. It will check the same request again automatically.');
-        }
-      }
       if (response.status === 403) {
         if (path === '/api/site-grant/continue' && value.error === 'site_grant_required') {
           this.#update({siteGrant:{state:'required'}});
-          throw new Failure('denied','This access request expired. Request site alert access again.');
+          throw new Failure('denied','There is no current access request. Select Request site alert access to continue.');
         }
+        if (grantCommand) this.#update({siteGrant:null});
         if (path === '/api/alerts') {
           const siteGrant: SiteGrant | null = value.error === 'site_grant_required' ? {state:'required'}
             : value.error === 'site_grant_pending'
@@ -179,6 +186,8 @@ export class Workspace {
     } catch (error) {
       if (generation !== this.#generation || error instanceof Stale) throw new Stale();
       if (error instanceof Failure) throw error;
+      if (grantCommand && (error instanceof TypeError || error instanceof DOMException && error.name === 'TimeoutError'))
+        throw this.#unconfirmedSiteGrant(path);
       throw new Failure(method === 'POST' ? 'unknown' : 'unavailable', method === 'POST'
         ? 'Confirmation was lost. The operation may have been saved.'
         : 'Could not read this information. Check your connection and try again.');
@@ -235,7 +244,9 @@ export class Workspace {
       const view = grant.state === 'pending' && previous?.state === 'interaction' ? previous : grant;
       this.#update({siteGrant:ready ? null : view, notice:ready ? null : {kind:'info',message:grant.state === 'interaction'
         ? 'Open the access request and review it with the account you used for Lookout. After you submit your decision, return to this tab. The inbox checks again automatically.'
-        : 'GNAP reports that approval is pending. If you already submitted your decision, keep this tab open. This inbox checks again automatically.'}});
+        : view.state === 'pending'
+          ? 'GNAP reports that approval is pending. Select Show access request to review it, or keep this tab open if you already submitted your decision.'
+          : 'GNAP reports that approval is pending. If you already submitted your decision, keep this tab open. This inbox checks again automatically.'}});
       if (!ready) this.#scheduleSiteGrantCheck();
     });
     if (ready) await this.connect();

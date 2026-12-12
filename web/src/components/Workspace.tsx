@@ -135,7 +135,11 @@ function SignedIn(props: { app: Controller; state: () => State }) {
             <button type="button" disabled={blocked()} onClick={()=>void props.app.requestSiteGrant()}>Show access request</button>
           </Show>
           <Show when={grant().state === 'interaction' && 'redirect' in grant() && (grant() as {redirect:string}).redirect}>{href =>
-            <a href={href()} target="_blank" rel="noopener noreferrer">Open access request</a>}</Show>
+            <><a href={href()} target="_blank" rel="noopener noreferrer">Open access request</a>
+              <details><summary>Consent window missing?</summary>
+                <a href={href()} rel="noreferrer">Open access request in this tab</a>
+                <p>After reviewing the request, use Back to return to the inbox.</p>
+              </details></>}</Show>
           <button type="button" disabled={blocked()} onClick={()=>void props.app.continueSiteGrant()}>Check approval</button>
         </>}>
           <button type="button" disabled={blocked()} onClick={()=>void props.app.requestSiteGrant()}>Request site alert access</button>

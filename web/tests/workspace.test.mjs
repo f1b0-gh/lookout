@@ -784,3 +784,63 @@ test('case revision shows ordered Ursus occurrences and clears them on denial', 
     assert.equal(await table.count(),0);
   } finally { await page.close(); }
 });
+
+test('after a lost start the same consent can open in either tab before approval loads A1', async () => {
+  const context = await browser.newContext();
+  const consentURL = 'https://home.gnappy.org/gnap/interact/' + 'c'.repeat(64);
+  let starts = 0, checks = 0, approved = false, ready = false;
+  const consentMethods = [];
+  try {
+    await context.route('**/auth/session', route => route.fulfill({json:{
+      issuer:'local', subject:'alice', csrf:'session-csrf', expires_at:4102444800
+    }}));
+    await context.route('**/api/alerts', route => ready
+      ? route.fulfill({json:[{id:alertId,title:'Site A1 alert',source:'site-a1',cases:[]}]})
+      : route.fulfill({status:403,json:{error:starts ? 'site_grant_pending' : 'site_grant_required'}}));
+    await context.route('**/api/site-grant/start', route => {
+      starts++;
+      return route.fulfill({status:503,body:'Service unavailable'});
+    });
+    await context.route('**/api/site-grant/continue', route => {
+      checks++;
+      ready = approved;
+      return route.fulfill({json:ready ? {state:'ready'} : {state:'interaction',redirect:consentURL}});
+    });
+    await context.route(consentURL, route => {
+      const method = route.request().method();
+      consentMethods.push(method);
+      if (method === 'POST') approved = true;
+      return route.fulfill({contentType:'text/html', body:approved
+        ? 'Decision recorded' : '<form method="post"><button>Approve A1</button></form>'});
+    });
+
+    const inbox = await context.newPage();
+    await inbox.goto(origin);
+    await inbox.getByRole('button', {name:'Request site alert access'}).click();
+    await inbox.getByText('Lookout could not confirm the access request.', {exact:false}).waitFor();
+    assert.equal(await inbox.getByRole('button', {name:'Show access request'}).count(), 0);
+    await inbox.getByRole('button', {name:'Check approval'}).click();
+    const [popup] = await Promise.all([
+      inbox.waitForEvent('popup'),
+      inbox.getByRole('link', {name:'Open access request',exact:true}).click()
+    ]);
+    await popup.getByRole('button', {name:'Approve A1'}).waitFor();
+    assert.equal(await inbox.locator('.alert-card').count(), 0);
+    await popup.close();
+
+    await inbox.getByText('Consent window missing?').click();
+    await inbox.getByRole('link', {name:'Open access request in this tab'}).click();
+    const approve = inbox.getByRole('button', {name:'Approve A1'});
+    await approve.waitFor();
+    assert.deepEqual(consentMethods, ['GET','GET']);
+    await approve.click();
+    await inbox.getByText('Decision recorded').waitFor();
+    await inbox.goBack();
+    await inbox.goBack();
+    await inbox.getByRole('button', {name:'Check approval'}).click();
+    await inbox.getByRole('button', {name:/Site A1 alert/}).waitFor();
+    assert.equal(starts, 1);
+    assert.ok(checks >= 2);
+    assert.deepEqual(consentMethods.filter(method => method !== 'GET'), ['POST']);
+  } finally { await context.close(); }
+});
