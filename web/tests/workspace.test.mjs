@@ -41,28 +41,33 @@ const rows = [{ id: 1, owner: 'alice' }, { id: 5, owner: 'alice' }];
 test('a linked site alert opens only its approved source and renders the log as text', async () => {
   const context = await browser.newContext();
   const event = 'e'.repeat(64);
-  const path = `/api/alerts/${alertId}/source-events/${event}`;
+  const resource = `/api/alerts/${alertId}/source-events/${event}`;
   const content = '<Event><img src=x onerror="window.injected=true"></Event>';
   let allowed = false;
   try {
     await context.route('**/auth/session', route => route.fulfill({json:{issuer:'local',subject:'alice',csrf:'csrf',expires_at:4102444800}}));
     await context.route('**/api/alerts', route => route.fulfill({json:[{
       id:alertId,title:'A1 finding',source:'Detectr',cases:[],
-      detectr:{site:'A1',publication_id:'a'.repeat(64),source_event_id:event,source_event_path:path},
+      detectr:{site:'A1',publication_id:'a'.repeat(64),source_event_id:event,source_event_path:resource},
     }]}));
-    await context.route('**'+path, route => allowed
+    await context.route('**'+resource, route => allowed
       ? route.fulfill({json:{alert_id:alertId,source_event_id:event,content}})
       : route.fulfill({status:403,json:{error:'site_grant_required'}}));
-    await context.route('**'+path+'/grant/start', route => route.fulfill({json:{state:'interaction',redirect:'https://gnap.gnappy.org/gnap/interact/'+'b'.repeat(64)}}));
-    await context.route('**'+path+'/grant/continue', route => {
+    await context.route('**'+resource+'/grant/start', route => route.fulfill({json:{state:'interaction',redirect:'https://gnap.gnappy.org/gnap/interact/'+'b'.repeat(64)}}));
+    await context.route('**'+resource+'/grant/continue', route => {
       allowed = true;
       return route.fulfill({json:{state:'ready'}});
     });
     const page = await context.newPage();
-    await page.goto(origin);
+    const mounted = origin+'/team-lookout/';
+    await context.route(mounted, async route => route.fulfill({contentType:'text/html',body:await readFile(path.resolve('dist/index.html'))}));
+    await page.goto(mounted);
+    await page.getByRole('button',{name:/A1 finding/}).click();
+    assert.equal(page.url(), mounted);
+    assert.equal(await page.getByRole('link',{name:'Open source log',exact:true}).evaluate(node=>node.href), mounted+resource.slice(1));
     await page.getByRole('link',{name:'Open source log',exact:true}).click();
     await page.getByRole('button',{name:'Request source log access'}).click();
-    const consent = page.getByRole('link',{name:'Open source log access request'});
+    const consent = page.getByRole('link',{name:'Open source log access request',exact:true});
     assert.equal(await consent.getAttribute('href'), 'https://home.gnappy.org/gnap/interact/'+'b'.repeat(64));
     await page.getByRole('button',{name:'Check source log approval'}).click();
     assert.equal(await page.locator('pre').innerText(),content);

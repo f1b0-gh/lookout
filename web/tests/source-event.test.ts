@@ -45,3 +45,24 @@ test('the card accepts only its exact server-provided relative path', () => {
     assert.equal(sourcePath({...alert,detectr:{...alert.detectr!,source_event_path:candidate}}),null);
   }
 });
+
+test('a lost source request can be checked without repeating start', async () => {
+  const grantCalls: string[] = [];
+  const app = new Workspace(async target => {
+    const route = String(target);
+    if (route === '/auth/session') return Response.json({issuer:'realm',subject:'alice',csrf:'csrf',expires_at:4102444800});
+    if (route === '/api/alerts') return Response.json([{id,detectr:{site:'A1',source_event_id:event,source_event_path:path}}]);
+    if (route === path) return Response.json({error:'site_grant_required'}, {status:403});
+    grantCalls.push(route);
+    if (route.endsWith('/start')) return new Response('Service unavailable',{status:503});
+    return Response.json({state:'interaction',redirect:'https://gnap.gnappy.org/gnap/interact/'+'b'.repeat(64)});
+  });
+  try {
+    await app.connect(); app.selectAlert(id); await app.openSourceEvent();
+    await app.sourceGrantCommand('start');
+    assert.equal(app.state.sourceGrant?.state,'checking');
+    await app.sourceGrantCommand('continue');
+    assert.equal(app.state.sourceGrant?.state,'interaction');
+    assert.deepEqual(grantCalls,[path+'/grant/start',path+'/grant/continue']);
+  } finally {app.dispose();}
+});

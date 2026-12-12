@@ -25,6 +25,9 @@ const originText = (origin: Execution['origin']) => !origin || origin.kind==='un
 const cell = (value: unknown) => value === null ? 'null' : typeof value === 'object' ? JSON.stringify(value) : String(value ?? '');
 const caseFragment = /^#case\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 const returnKey = 'lookout.return-case';
+function replaceFragment(fragment = '') {
+  history.replaceState(null, '', location.pathname + fragment);
+}
 function rememberCase() {
   // Only a validated navigation destination crosses the OIDC redirect. No
   // session, CSRF, query result or draft is persisted in browser storage.
@@ -47,7 +50,7 @@ export default function Workspace() {
         sessionStorage.removeItem(returnKey);
       } catch { /* Use the current fragment when storage is unavailable. */ }
       const match = caseFragment.exec(destination);
-      if (match) { history.replaceState(null, '', `/${destination}`); void app.openCase(match[1]); }
+      if (match) { replaceFragment(destination); void app.openCase(match[1]); }
     };
     void app.connect().then(openLink);
     const focus = () => { if (app.state.session) void app.connect(); };
@@ -122,9 +125,9 @@ function SignedIn(props: { app: Controller; state: () => State }) {
   const first=createMemo(()=>!props.state().busy && !props.state().notice && !active() ? props.state().alerts[0]?.id : null);
   createEffect(()=>first(),id=>{if(id && !caseFragment.test(location.hash)) props.app.selectAlert(id);});
   const created=createMemo(()=>props.state().createdCaseId);
-  createEffect(()=>created(),id=>{if(id)history.replaceState(null,'',`/#case/${id}`);});
-  const choose=(id:string)=>{if(blocked())return;props.app.selectAlert(id);history.replaceState(null,'','/');};
-  const open=async(id:string)=>{await props.app.openCase(id);if(props.state().case?.id===id)history.replaceState(null,'',`/#case/${id}`);};
+  createEffect(()=>created(),id=>{if(id)replaceFragment(`#case/${id}`);});
+  const choose=(id:string)=>{if(blocked())return;props.app.selectAlert(id);replaceFragment();};
+  const open=async(id:string)=>{await props.app.openCase(id);if(props.state().case?.id===id)replaceFragment(`#case/${id}`);};
   const filtered=()=>props.state().alerts.filter(a=>`${a.title} ${a.source} ${a.external_id} ${a.cases.map(c=>c.title).join(' ')}`.toLowerCase().includes(search().toLowerCase()));
   return <div class="workspace-grid">
     <aside class="inbox" aria-label="Alert inbox">
@@ -167,7 +170,8 @@ function SignedIn(props: { app: Controller; state: () => State }) {
                   <button disabled={blocked()} type="button" onClick={()=>void props.app.sourceGrantCommand('start')}>Request source log access</button>
                 </Show>
                 <Show when={grant().state === 'interaction' && (grant() as {redirect:string}).redirect}>{href =>
-                  <a href={href()} target="_blank" rel="noopener noreferrer">Open source log access request</a>}</Show>
+                  <><a href={href()} target="_blank" rel="noopener noreferrer">Open source log access request</a>
+                  <details><summary>Access window unavailable?</summary><a href={href()} rel="noreferrer">Open source log access request in this tab</a></details></>}</Show>
                 <Show when={grant().state !== 'required'}>
                   <button disabled={blocked()} type="button" onClick={()=>void props.app.sourceGrantCommand('continue')}>Check source log approval</button>
                 </Show>

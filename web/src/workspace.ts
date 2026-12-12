@@ -262,7 +262,16 @@ export class Workspace {
     await this.#run(async generation => {
       const path = sourcePath(this.state.alerts.find(alert => alert.id === this.state.selectedAlertId));
       if (!path) return;
-      const grant = await this.#request<SiteGrant>(path+'/grant/'+action, generation, '');
+      let grant: SiteGrant;
+      try {
+        grant = await this.#request<SiteGrant>(path+'/grant/'+action, generation, '');
+      } catch (error) {
+        if (!(error instanceof Failure) || !['unknown','unavailable'].includes(error.notice.kind)) throw error;
+        if (!this.state.sourceGrant || this.state.sourceGrant.state === 'required') {
+          this.#update({sourceGrant:{state:'checking'}});
+        }
+        throw new Failure('unavailable','Lookout could not confirm the source log request. Select Check source log approval to check the same request.');
+      }
       if (grant.state === 'interaction') grant.redirect = publicInteraction(grant.redirect);
       else if (grant.state !== 'ready' && grant.state !== 'pending') throw new Failure('invalid','Invalid source log approval status.');
       ready = grant.state === 'ready';
