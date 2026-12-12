@@ -2,6 +2,52 @@ use super::super::quota::{Cooldown, Quota};
 use super::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
+type CapturedRequest = (String, String, Option<String>, Vec<u8>);
+
+async fn respond(
+    listener: tokio::net::TcpListener,
+    tls: tokio_rustls::TlsAcceptor,
+    responses: impl IntoIterator<Item = (&'static str, &'static str, String)>,
+) -> Vec<CapturedRequest> {
+    let mut received = Vec::new();
+    for (status, extra, body) in responses {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut reader = BufReader::new(tls.accept(socket).await.unwrap());
+        let mut first = String::new();
+        reader.read_line(&mut first).await.unwrap();
+        let mut headers = BTreeMap::new();
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).await.unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            let (name, value) = line.split_once(':').unwrap();
+            headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+        }
+        assert!(headers.contains_key("signature") && headers.contains_key("signature-input"));
+        let length = headers
+            .get("content-length")
+            .map_or(0, |v| v.parse().unwrap());
+        let mut payload = vec![0; length];
+        reader.read_exact(&mut payload).await.unwrap();
+        let extra = extra.replace("{operation}", &headers["gnap-operation-id"]);
+        received.push((
+            first,
+            headers["gnap-operation-id"].clone(),
+            headers.get("authorization").cloned(),
+            payload,
+        ));
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
+        reader.get_mut().shutdown().await.unwrap();
+    }
+    received
+}
+
 #[tokio::test]
 async fn throttled_start_resumes_the_same_operation_without_crossing_scopes() {
     let (listener, tls, origin, http) = test_authority().await;
@@ -32,44 +78,7 @@ async fn throttled_start_resumes_the_same_operation_without_crossing_scopes() {
             json!({"error":"user_denied"}).to_string(),
         ),
     ];
-    let server = tokio::spawn(async move {
-        let mut received = Vec::new();
-        for (status, extra, body) in responses {
-            let (socket, _) = listener.accept().await.unwrap();
-            let mut reader = BufReader::new(tls.accept(socket).await.unwrap());
-            let mut first = String::new();
-            reader.read_line(&mut first).await.unwrap();
-            let mut headers = BTreeMap::new();
-            loop {
-                let mut line = String::new();
-                assert!(reader.read_line(&mut line).await.unwrap() > 0);
-                if line == "\r\n" {
-                    break;
-                }
-                let (name, value) = line.split_once(':').unwrap();
-                headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
-            }
-            assert!(headers.contains_key("signature") && headers.contains_key("signature-input"));
-            let length = headers
-                .get("content-length")
-                .map_or(0, |v| v.parse().unwrap());
-            let mut payload = vec![0; length];
-            reader.read_exact(&mut payload).await.unwrap();
-            received.push((
-                first,
-                headers["gnap-operation-id"].clone(),
-                headers.get("authorization").cloned(),
-                payload,
-            ));
-            let reply = format!(
-                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\n\r\n{body}",
-                body.len()
-            );
-            reader.get_mut().write_all(reply.as_bytes()).await.unwrap();
-            reader.get_mut().shutdown().await.unwrap();
-        }
-        received
-    });
+    let server = tokio::spawn(respond(listener, tls, responses));
     let wire = |reply| serde_json::to_value(reply).unwrap();
     let limited = json!({"state":"rate_limited","retry_after":1});
     assert_eq!(
@@ -229,4 +238,94 @@ async fn cooldown_can_outlast_grant_expiry_without_retaining_credentials() {
         Reply::Required
     ));
     assert!(owner.flows.is_empty());
+}
+
+#[tokio::test]
+async fn a_conflicting_continuation_can_only_resume_its_original_operation() {
+    let (listener, tls, origin, http) = test_authority().await;
+    let (mut owner, _) = test_owner(origin.clone(), http);
+    let redirect = format!("{origin}/gnap/interact/{}", "a".repeat(64));
+    let continuation = format!("{origin}/gnap/continue/{}", "a".repeat(64));
+    let pending = json!({"continue":{"uri":continuation,"access_token":{"value":"original","access":["control"]},"wait":0}});
+    let mut interact = pending.clone();
+    interact["interact"] = json!({"redirect":redirect});
+    let responses = [
+        ("200 OK", "", interact.to_string()),
+        ("409 Conflict", "", String::new()),
+        ("409 Conflict", "", String::new()),
+        ("200 OK", "", pending.to_string()),
+        (
+            "200 OK",
+            "GNAP-Operation-ID: other\r\n",
+            pending.to_string(),
+        ),
+        (
+            "200 OK",
+            "GNAP-Operation-ID: {operation}\r\nGNAP-Operation-ID: {operation}\r\n",
+            pending.to_string(),
+        ),
+        (
+            "200 OK",
+            "GNAP-Operation-ID: {operation}\r\n",
+            pending.to_string(),
+        ),
+        (
+            "403 Forbidden",
+            "",
+            json!({"error":"user_denied"}).to_string(),
+        ),
+    ];
+    let server = tokio::spawn(respond(listener, tls, responses));
+    let operation = |op| HolderRequest {
+        session: "d".repeat(64),
+        operation: op,
+        source_event: None,
+    };
+    assert!(matches!(
+        owner.dispatch(operation(Operation::Start)).await.unwrap(),
+        Reply::Interaction { .. }
+    ));
+    assert!(matches!(
+        owner
+            .dispatch(operation(Operation::Continue))
+            .await
+            .unwrap(),
+        Reply::Conflict
+    ));
+    for _ in 0..3 {
+        assert!(matches!(
+            owner
+                .dispatch(operation(Operation::Continue))
+                .await
+                .unwrap(),
+            Reply::Unavailable
+        ));
+        assert!(matches!(
+            owner.dispatch(operation(Operation::Read)).await.unwrap(),
+            Reply::Pending
+        ));
+    }
+    assert!(matches!(
+        owner
+            .dispatch(operation(Operation::Continue))
+            .await
+            .unwrap(),
+        Reply::Pending
+    ));
+    assert!(matches!(
+        owner
+            .dispatch(operation(Operation::Continue))
+            .await
+            .unwrap(),
+        Reply::Refused
+    ));
+    assert!(matches!(
+        owner.dispatch(operation(Operation::Read)).await.unwrap(),
+        Reply::Required
+    ));
+    let requests = server.await.unwrap();
+    assert!(requests[1..7].iter().all(|request| request == &requests[1]));
+    assert_eq!(requests[1].2.as_deref(), Some("GNAP original"));
+    assert_ne!(requests[0].1, requests[1].1);
+    assert_ne!(requests[1].1, requests[7].1);
 }

@@ -109,3 +109,29 @@ test('a throttled source start checks the same occurrence after its delay', asyn
   assert.deepEqual(grants, [path+'/grant/start', path+'/grant/continue']);
   assert.equal(app.state.sourceContent, '<Event/>');
 });
+
+test('a source conflict withholds the log and resumes from its own Check', async t => {
+  const calls: string[] = [];
+  let checks = 0;
+  const app = new Workspace(async target => {
+    const route = String(target);
+    calls.push(route);
+    if (route === '/auth/session') return Response.json({issuer:'realm',subject:'alice',csrf:'csrf',expires_at:4102444800});
+    if (route === '/api/alerts') return Response.json([{id,detectr:{site:'A1',source_event_id:event,source_event_path:path}}]);
+    if (route === path + '/grant/continue') return ++checks === 1
+      ? Response.json({error:'site_grant_conflict'}, {status:409}) : Response.json({state:'ready'});
+    if (route === path && checks === 2) return Response.json({alert_id:id,source_event_id:event,content:'source'});
+    assert.fail('unexpected route');
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  app.selectAlert(id);
+  await app.sourceGrantCommand('continue');
+  assert.deepEqual(app.state.sourceGrant, {state:'checking',path});
+  assert.equal(app.state.sourceContent, null);
+  assert.match(app.state.notice?.message ?? '', /Select Check source log approval/);
+  assert.equal(app.state.alerts[0]?.id, id);
+  await app.sourceGrantCommand('continue');
+  assert.equal(app.state.sourceContent, 'source');
+  assert.deepEqual(calls, ['/auth/session','/api/alerts',path+'/grant/continue',path+'/grant/continue',path]);
+});

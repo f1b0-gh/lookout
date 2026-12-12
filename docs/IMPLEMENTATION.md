@@ -172,6 +172,10 @@ On transport throttling, the grant start and continuation routes return HTTP 429
 during that interval reads the remaining delay from the holder. Once it elapses,
 the holder can retransmit the original prepared operation. A validated GNAP error
 with a replacement continuation uses the replacement URI, token and wait.
+If a continuation returns HTTP 409, the holder re-signs the same prepared
+operation once while it is valid. Only a response that echoes its operation ID
+once can advance that request after a conflict. A persistent conflict returns
+HTTP 409 with `site_grant_conflict` and leaves the next check to the user.
 A terminal GNAP error ends the current operation. Data reads still require an
 issued, bound access token and successful resource-server authorization.
 

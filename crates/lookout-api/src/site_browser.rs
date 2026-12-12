@@ -32,6 +32,7 @@ pub enum HolderResponse {
     Ready,
     Refused,
     Unavailable,
+    Conflict,
     RateLimited { retry_after: u64 },
     Interaction { redirect: String },
     Proof { headers: Vec<(String, String)> },
@@ -166,6 +167,9 @@ impl SiteBrowser {
                 let headers = reply.headers.get_or_insert_with(Default::default);
                 headers.insert(http::header::RETRY_AFTER, HeaderValue::from(retry_after));
                 Err(reply)
+            }
+            (Operation::Start | Operation::Continue, HolderResponse::Conflict) => {
+                Err(error(409, "site_grant_conflict"))
             }
             (_, HolderResponse::Required) => Err(error(403, "site_grant_required")),
             (Operation::Read, HolderResponse::Pending | HolderResponse::Interaction { .. }) => {
