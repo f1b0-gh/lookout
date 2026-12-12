@@ -72,6 +72,7 @@ class Failure extends Error {
   constructor(kind: Notice['kind'], message: string, authorityChanged = false) { super(message); this.notice = { kind, message, ...(authorityChanged ? {authorityChanged:true} : {}) }; }
 }
 class Stale extends Error {}
+class GrantReplyUnavailable extends Error {}
 const validQuery=(q:Query)=>{
   const from=Date.parse(q.from),to=Date.parse(q.to);
   return !!q.sql.trim() && new TextEncoder().encode(q.sql).length<=32768
@@ -112,7 +113,7 @@ export class Workspace {
     clearTimeout(this.#siteGrantTimer);
     this.#siteGrantTimer = undefined;
   }
-  #scheduleSiteGrantCheck() {
+  #scheduleSiteGrantCheck(recoverOnFailure = true) {
     this.#stopSiteGrantPolling();
     const generation = this.#generation;
     this.#siteGrantTimer = setTimeout(() => {
@@ -120,19 +121,21 @@ export class Workspace {
       if (generation !== this.#generation || !this.state.session ||
           !['checking', 'interaction', 'pending'].includes(this.state.siteGrant?.state ?? '')) return;
       if (this.state.session.expires_at * 1000 <= Date.now()) { this.expire(); return; }
-      if (this.state.busy || this.state.pending) { this.#scheduleSiteGrantCheck(); return; }
-      void this.continueSiteGrant();
+      if (this.state.busy || this.state.pending) { this.#scheduleSiteGrantCheck(recoverOnFailure); return; }
+      void this.siteGrantCommand('continue', recoverOnFailure);
     }, 5000);
   }
-  #unconfirmedSiteGrant(path: string) {
+  #unconfirmedSiteGrant(action: 'start'|'continue', recoverOnFailure: boolean) {
     if (!this.state.siteGrant || this.state.siteGrant.state === 'required') {
       this.#update({siteGrant:{state:'checking'}});
     }
-    this.#scheduleSiteGrantCheck();
-    const message = path === '/api/site-grant/start'
+    if (recoverOnFailure) this.#scheduleSiteGrantCheck(false);
+    const message = action === 'start'
       ? 'Lookout could not confirm the access request.'
       : 'Lookout could not check approval.';
-    return new Failure('unavailable', message + ' Keep this tab open. It will check the same request again automatically.');
+    return new Failure('unavailable', message + (recoverOnFailure
+      ? ' Keep this tab open. It will check the same request again automatically.'
+      : ' Select Check approval to check the same request again.'));
   }
   #clear() {
     this.#stopSiteGrantPolling();
@@ -168,7 +171,7 @@ export class Workspace {
       if (response.status === 204) return undefined as T;
       if ([502, 503, 504].includes(response.status)) {
         // A relay failure can arrive after the holder accepted the operation.
-        if (grantCommand) throw this.#unconfirmedSiteGrant(path);
+        if (grantCommand) throw new GrantReplyUnavailable();
         if (path === '/api/alerts')
           throw new Failure('unavailable', 'Lookout could not load the alerts. Select Refresh in the inbox to try again.');
       }
@@ -207,9 +210,9 @@ export class Workspace {
       throw new Failure('unavailable', 'This information is unavailable. Try reading it again later.');
     } catch (error) {
       if (generation !== this.#generation || error instanceof Stale) throw new Stale();
-      if (error instanceof Failure) throw error;
+      if (error instanceof Failure || error instanceof GrantReplyUnavailable) throw error;
       if (grantCommand && (error instanceof TypeError || error instanceof DOMException && error.name === 'TimeoutError'))
-        throw this.#unconfirmedSiteGrant(path);
+        throw new GrantReplyUnavailable();
       throw new Failure(method === 'POST' ? 'unknown' : 'unavailable', method === 'POST'
         ? 'Confirmation was lost. The operation may have been saved.'
         : 'Could not read this information. Check your connection and try again.');
@@ -283,11 +286,17 @@ export class Workspace {
   async continueSiteGrant() {
     await this.siteGrantCommand('continue');
   }
-  private async siteGrantCommand(action:'start'|'continue') {
+  private async siteGrantCommand(action:'start'|'continue', recoverOnFailure = true) {
     await this.#run(async generation => {
       if (!this.state.session) return;
       this.#stopSiteGrantPolling();
-      const grant = await this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
+      let grant: SiteGrant;
+      try {
+        grant = await this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
+      } catch (error) {
+        if (error instanceof GrantReplyUnavailable) throw this.#unconfirmedSiteGrant(action, recoverOnFailure);
+        throw error;
+      }
       if (grant.state === 'interaction') {
         grant.redirect = publicInteraction(grant.redirect);
       } else if (grant.state !== 'ready' && grant.state !== 'pending') {
