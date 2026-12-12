@@ -13,7 +13,7 @@ test('a missing site grant starts one same-origin CSRF protected request, then r
       Response.json({error:'site_grant_required'},{status:403});
     assert.equal(init?.method,'POST');
     assert.equal(new Headers(init?.headers).get('x-csrf-token'),'csrf-a');
-    if (path === '/api/site-grant/start') return Response.json({state:'interaction',redirect:'https://gnap.gnappy.org/gnap/interact/example'});
+    if (path === '/api/site-grant/start') return Response.json({state:'interaction',redirect:'https://gnap.gnappy.org/gnap/interact/'+'a'.repeat(64)});
     assert.equal(path,'/api/site-grant/continue');
     issued = true;
     return Response.json({state:'ready'});

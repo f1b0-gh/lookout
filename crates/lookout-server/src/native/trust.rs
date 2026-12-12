@@ -11,7 +11,9 @@ use lo_gnap_http::{
     authenticate_request_for_key_with_gate,
 };
 use lo_gnap_jwt::native::{JwtIssuer, VerificationKey};
+use lo_sig_appkey::TrustedCheckpoint;
 use serde::Deserialize;
+use std::{path::PathBuf, sync::Mutex};
 
 fn time(clock: &dyn StoreClock, observed: u64, until: u64, floor: u64) -> Result<u64, Error> {
     let now = clock.now()?;
@@ -31,6 +33,52 @@ struct Checkpoint {
     valid_until: u64,
 }
 
+impl From<&Checkpoint> for TrustedCheckpoint {
+    fn from(cp: &Checkpoint) -> Self {
+        Self {
+            aid: lo_kernel::Aid(cp.aid),
+            head: (lo_kernel::Sn(cp.sequence), cp.digest),
+            observed_at: cp.observed_at,
+            valid_until: cp.valid_until,
+        }
+    }
+}
+
+/// A separately observed timestamp can renew the same enrolled head.
+/// Rotation and revocation require validation of a new packet and binding.
+struct LiveObservation {
+    path: PathBuf,
+    latest: Mutex<(u64, u64)>,
+}
+
+impl LiveObservation {
+    fn read(
+        &self,
+        anchor: &TrustedCheckpoint,
+        clock: &dyn StoreClock,
+    ) -> Result<TrustedCheckpoint, Error> {
+        let mut latest = self
+            .latest
+            .lock()
+            .map_err(|_| "Observation lock unavailable")?;
+        let candidate: Checkpoint = files::decode(&files::read_private(&self.path, 4096)?)?;
+        let next = TrustedCheckpoint::from(&candidate);
+        time(clock, next.observed_at, next.valid_until, 0)?;
+        if next.aid != anchor.aid
+            || next.head != anchor.head
+            || next.valid_until - next.observed_at > 300
+            || next.observed_at < latest.0
+            || (next.observed_at == latest.0 && next.valid_until != latest.1)
+        {
+            return Err(
+                "Observation differs from the enrolled head or its current time window".into(),
+            );
+        }
+        *latest = (next.observed_at, next.valid_until);
+        Ok(next)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientConfig {
@@ -41,6 +89,7 @@ pub struct ClientConfig {
     events: Vec<PinnedFile>,
     operational_packet: Option<PinnedFile>,
     checkpoint: Checkpoint,
+    checkpoint_file: Option<PathBuf>,
 }
 
 /// Public holder identity and the same validated trust for request signatures.
@@ -58,8 +107,16 @@ impl ClientConfig {
     }
     fn validate(&self) -> Result<(), Error> {
         let supported = match self.version {
-            1 => self.operational_packet.is_none() && (1..=256).contains(&self.events.len()),
-            2 => self.operational_packet.is_some() && self.events.is_empty(),
+            1 => {
+                self.checkpoint_file.is_none()
+                    && self.operational_packet.is_none()
+                    && (1..=256).contains(&self.events.len())
+            }
+            2 | 3 => {
+                self.operational_packet.is_some()
+                    && self.events.is_empty()
+                    && (self.version == 3) == self.checkpoint_file.is_some()
+            }
             _ => false,
         };
         if !supported {
@@ -77,19 +134,25 @@ impl ClientConfig {
         profile: lo_appkey::ApplicationProfile,
     ) -> Result<ClientTrust, Error> {
         self.validate()?;
-        let cp = &self.checkpoint;
-        let now = time(clock, cp.observed_at, cp.valid_until, 0)?;
+        let mut checkpoint = TrustedCheckpoint::from(&self.checkpoint);
+        let observation = self.checkpoint_file.as_ref().map(|path| LiveObservation {
+            path: path.clone(),
+            latest: Mutex::new((checkpoint.observed_at, checkpoint.valid_until)),
+        });
+        if let Some(live) = &observation {
+            if profile != lo_appkey::ApplicationProfile::Es384
+                || checkpoint.observed_at >= checkpoint.valid_until
+            {
+                return Err("Live observations require a pinned operational ES384 head".into());
+            }
+            checkpoint = live.read(&checkpoint, clock)?;
+        }
+        let now = time(clock, checkpoint.observed_at, checkpoint.valid_until, 0)?;
         let binding = lo_appkey::Binding::decode(&self.binding.read(1700)?)?;
         if binding.profile() != profile {
             return Err("Client binding differs from the selected application key profile".into());
         }
         let keyset = lo_appkey::KeySet::decode(&self.keyset.read(131_072)?)?;
-        let checkpoint = lo_sig_appkey::TrustedCheckpoint {
-            aid: lo_kernel::Aid(cp.aid),
-            head: (lo_kernel::Sn(cp.sequence), cp.digest),
-            observed_at: cp.observed_at,
-            valid_until: cp.valid_until,
-        };
         let request = lo_appkey::Request {
             aid: checkpoint.aid,
             key_id: binding.id(),
@@ -97,7 +160,7 @@ impl ClientConfig {
             domain: binding.domain(),
             now,
         };
-        let client = if let Some(packet) = &self.operational_packet {
+        let mut client = if let Some(packet) = &self.operational_packet {
             PinnedClient::from_operational(binding, keyset, packet, checkpoint, now)?
         } else {
             let mut remaining = 262_144;
@@ -119,17 +182,9 @@ impl ClientConfig {
         };
         // KEL verification may outlive its original window or the application
         // key. Recheck both without deriving a new checkpoint or expiry.
-        let now = time(clock, cp.observed_at, cp.valid_until, now)?;
-        if client.keyset.authorize(lo_appkey::Request {
-            aid: client.binding.aid(),
-            purpose: lo_appkey::Purpose::Application,
-            key_id: client.binding.id(),
-            domain: client.binding.domain(),
-            now,
-        }) != lo_appkey::Decision::Accept
-        {
-            return Err("SQL client key expired during trust validation".into());
-        }
+        client.observation = observation;
+        let current = client.current_checkpoint(clock)?;
+        time(clock, current.observed_at, current.valid_until, now)?;
         Ok(ClientTrust {
             key_id: lo_sig_appkey::key_id(&client.binding),
             client,
@@ -214,15 +269,34 @@ pub struct PinnedClient {
     binding: lo_appkey::Binding,
     keyset: lo_appkey::KeySet,
     evidence: ClientEvidence,
-    checkpoint: lo_sig_appkey::TrustedCheckpoint,
+    checkpoint: TrustedCheckpoint,
+    observation: Option<LiveObservation>,
 }
 impl PinnedClient {
     pub(crate) fn binding(&self) -> &lo_appkey::Binding {
         &self.binding
     }
 
-    pub(crate) fn trust_window(&self) -> (u64, u64) {
-        (self.checkpoint.observed_at, self.checkpoint.valid_until)
+    pub(crate) fn current_checkpoint(
+        &self,
+        clock: &dyn StoreClock,
+    ) -> Result<TrustedCheckpoint, Error> {
+        let cp = match &self.observation {
+            Some(live) => live.read(&self.checkpoint, clock)?,
+            None => self.checkpoint.clone(),
+        };
+        let now = time(clock, cp.observed_at, cp.valid_until, 0)?;
+        if self.keyset.authorize(lo_appkey::Request {
+            aid: self.binding.aid(),
+            purpose: lo_appkey::Purpose::Application,
+            key_id: self.binding.id(),
+            domain: self.binding.domain(),
+            now,
+        }) != lo_appkey::Decision::Accept
+        {
+            return Err("Application key is no longer authorized".into());
+        }
+        Ok(cp)
     }
 
     /// Explicit scheduled controller custody, never an analyst credential.
@@ -269,6 +343,9 @@ impl PinnedClient {
         replay: &(dyn lo_sig::AsyncReplayStore<Error = StoreError> + Send),
         gate: std::sync::Arc<dyn lo_crypto_profiles::policy::Gate>,
     ) -> Result<AuthenticatedRequest, ProofError> {
+        let checkpoint = self
+            .current_checkpoint(clock)
+            .map_err(|_| ProofError::Binding)?;
         let refs: Vec<&[u8]>;
         let view = match &self.evidence {
             ClientEvidence::Direct(events) => {
@@ -276,7 +353,7 @@ impl PinnedClient {
                 lo_sig_appkey::VerificationView::Direct(lo_sig_appkey::View {
                     aid: self.binding.aid(),
                     domain: self.binding.domain(),
-                    checkpoint: Some(&self.checkpoint),
+                    checkpoint: Some(&checkpoint),
                     evidence: Some(lo_sig_appkey::Evidence {
                         keyset: &self.keyset,
                         events: &refs,
@@ -287,7 +364,7 @@ impl PinnedClient {
                 lo_sig_appkey::VerificationView::Operational(lo_sig_appkey::OperationalView {
                     aid: self.binding.aid(),
                     domain: self.binding.domain(),
-                    checkpoint: Some(&self.checkpoint),
+                    checkpoint: Some(&checkpoint),
                     evidence: Some(lo_sig_appkey::OperationalEvidence {
                         keyset: &self.keyset,
                         resolver,
@@ -384,6 +461,7 @@ impl PinnedClient {
             keyset,
             evidence,
             checkpoint,
+            observation: None,
         })
     }
 }

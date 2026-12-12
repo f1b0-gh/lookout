@@ -37,6 +37,7 @@ async fn verifies_a_signed_request_with_the_guarded_operational_packet_and_indep
     let packet = include_bytes!("trust-fixtures/wic-operational.packet");
     let mut profile = ClientConfig {
         version: 2,
+        checkpoint_file: None,
         binding: dir.file("binding", &bytes),
         keyset: dir.file("keys", &decode("keyset")),
         events: vec![],

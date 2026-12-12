@@ -98,27 +98,37 @@ impl PinnedFile {
         if limit == 0 || limit > 1_048_576 || self.sha256 == [0; 32] {
             return Err("Invalid SQL startup input pin or budget".into());
         }
-        let before = canonical(&self.path)?;
-        if !before.is_file() || before.len() == 0 || before.len() > limit as u64 {
-            return Err("SQL startup input is not a bounded regular file".into());
-        }
-        let file = File::open(&self.path)?;
-        let opened = file.metadata()?;
-        private(&opened)?;
-        if !opened.is_file() || opened.dev() != before.dev() || opened.ino() != before.ino() {
-            return Err("SQL startup input changed while opening".into());
-        }
-        let mut bytes = Vec::new();
-        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-        if bytes.is_empty()
-            || bytes.len() > limit
-            || <[u8; 32]>::from(Sha256::digest(&bytes)) != self.sha256
-        {
+        let bytes = read_private(&self.path, limit)?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) != self.sha256 {
             return Err("SQL startup input differs from its independent pin".into());
         }
         Ok(bytes)
     }
 }
+
+/// Read the opened private inode once, including across atomic file replacement.
+pub(super) fn read_private(path: &Path, limit: usize) -> Result<Vec<u8>, Error> {
+    if limit == 0 || limit > 1_048_576 {
+        return Err("Invalid private input budget".into());
+    }
+    let before = canonical(path)?;
+    if !before.is_file() || before.len() == 0 || before.len() > limit as u64 {
+        return Err("SQL startup input is not a bounded regular file".into());
+    }
+    let file = File::open(path)?;
+    let opened = file.metadata()?;
+    private(&opened)?;
+    if !opened.is_file() || opened.dev() != before.dev() || opened.ino() != before.ino() {
+        return Err("SQL startup input changed while opening".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.is_empty() || bytes.len() > limit {
+        return Err("Private input exceeds its byte budget".into());
+    }
+    Ok(bytes)
+}
+
 pub(crate) fn unique(bytes: &[u8]) -> Result<serde_json::Value, Error> {
     strict_json::parse(std::str::from_utf8(bytes)?)
         .map_err(|_| "Invalid or ambiguous SQL startup document".into())

@@ -21,6 +21,24 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+fn browser_interaction(redirect: &str, enrolled_authority: &str) -> Option<String> {
+    let browser = if enrolled_authority == AUTHORITY {
+        "https://home.gnappy.org"
+    } else {
+        enrolled_authority
+    };
+    let (origin, handle) = redirect.split_once("/gnap/interact/")?;
+    if (origin != enrolled_authority && origin != browser)
+        || handle.len() != 64
+        || !handle
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
+        return None;
+    }
+    Some(format!("{browser}/gnap/interact/{handle}"))
+}
+
 const AUTHORITY: &str = "https://gnap.gnappy.org";
 const AUDIENCE: &str = "https://home.gnappy.org/lookout";
 const TTL: u64 = 600;
@@ -38,6 +56,7 @@ struct Grant {
     wait: u64,
     next: u32,
     retry: Option<PreparedRequest>,
+    timeout_retries: u8,
     redirect: Option<String>,
     issued: bool,
     operation_seed: String,
@@ -74,10 +93,14 @@ impl Owner {
         let scalar = Zeroizing::new(private_read(scalar_file)?);
         let signer =
             SoftwareSigner::from_es384_scalar(scalar.as_slice().try_into()?, &binding.encode())?
-                .with_algorithm_gate(appkeys::gate(&trusted, CryptoOp::Sign));
+                .with_algorithm_gate(appkeys::gate(
+                    &trusted,
+                    CryptoOp::Sign,
+                    lo_gnap_db::SystemClock,
+                ));
         let http = HttpTransport::new_pinned(HttpOptions {
             ca_pem: Some(profile.authority_ca.read(65536)?),
-            timeout: Duration::from_secs(3),
+            timeout: Duration::from_secs(20),
             response_limit: 65536,
         })?;
         let uri = format!("{AUDIENCE}/api/alerts");
@@ -125,6 +148,7 @@ impl Owner {
             wait: at,
             next: 1,
             retry: Some(request),
+            timeout_retries: 0,
             redirect: None,
             issued: false,
             operation_seed,
@@ -197,15 +221,59 @@ impl Owner {
         }
         let request = grant.retry.as_ref().ok_or("missing grant request")?;
         // A transport failure can follow a committed operation. Keep its exact bytes and ID.
-        let response = self.http.send(request, &self.signer).await?;
+        let sent = std::time::Instant::now();
+        let response = match self.http.send(request, &self.signer).await {
+            Ok(response) => response,
+            Err(error) => {
+                let timeout = matches!(&error, lo_gnap_client::Error::TransportFailure(f)
+                    if f.kind() == lo_gnap_client::TransportError::Timeout);
+                eprintln!(
+                    "lookout_grant transport_timeout={} elapsed_ms={}",
+                    timeout,
+                    sent.elapsed().as_millis()
+                );
+                if timeout
+                    && matches!(req.operation, Operation::Continue)
+                    && grant.next > 1
+                    && grant.timeout_retries < 2
+                {
+                    // Keep the exact pending request for a poll after a possibly committed timeout.
+                    grant.timeout_retries += 1;
+                    grant.wait = clock()?.saturating_add(5);
+                    return Ok(Reply::Pending);
+                }
+                return Err(error.into());
+            }
+        };
         if matches!(response.status, 429 | 500..=599) {
+            eprintln!(
+                "lookout_grant upstream_status={} elapsed_ms={}",
+                response.status,
+                sent.elapsed().as_millis()
+            );
             return Ok(Reply::Unavailable);
+        }
+        if grant.timeout_retries > 0 && matches!(response.status, 200 | 201) {
+            let expected = op_id(&grant.operation_seed, grant.next - 1);
+            let mut receipt = response
+                .headers
+                .iter()
+                .filter(|(name, _)| name == "gnap-operation-id");
+            if receipt
+                .next()
+                .is_none_or(|(_, value)| value != expected.as_bytes())
+                || receipt.next().is_some()
+            {
+                eprintln!("lookout_grant recovery_receipt=uncorrelated");
+                return Ok(Reply::Unavailable);
+            }
         }
         let now = clock()?;
         let event = grant
             .flow
             .receive(response.status, response.protocol_body()?, now);
         grant.retry = None;
+        grant.timeout_retries = 0;
         match event {
             Ok(Event::Interaction {
                 presentation,
@@ -213,16 +281,10 @@ impl Owner {
                 ..
             }) => {
                 let redirect = presentation.redirect.ok_or("missing interactive URL")?;
-                let url = url::Url::parse(&redirect)?;
-                if url.origin().ascii_serialization() != self.origin
-                    || !url.username().is_empty()
-                    || url.password().is_some()
-                    || url.fragment().is_some()
-                    || !url.path().starts_with("/gnap/interact/")
-                {
+                let Some(redirect) = browser_interaction(&redirect, &self.origin) else {
                     self.flows.remove(&session);
                     return Ok(Reply::Refused);
-                }
+                };
                 grant.wait = not_before;
                 grant.redirect = Some(redirect.clone());
                 Ok(Reply::Interaction { redirect })
@@ -297,7 +359,7 @@ pub(super) fn start(directory: &Path) -> Result<()> {
                 };
                 while let Ok((mut stream, _)) = listener.accept().await {
                     let mut input = vec![];
-                    let answer = timeout(Duration::from_secs(8), async {
+                    let answer = timeout(Duration::from_secs(23), async {
                         (&mut stream).take(1025).read_to_end(&mut input).await?;
                         if input.len() > 1024 {
                             return Err::<Reply, _>("oversized browser operation".into());

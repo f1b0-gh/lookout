@@ -185,10 +185,10 @@ export class Workspace {
       if (!this.state.session) return;
       const grant = await this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
       if (grant.state === 'interaction') {
-        const redirect = new URL(grant.redirect);
-        if (redirect.origin !== 'https://gnap.gnappy.org' || redirect.username || redirect.password ||
-            redirect.hash || !redirect.pathname.startsWith('/gnap/interact/'))
+        const interaction = /^https:\/\/(?:gnap|home)\.gnappy\.org(\/gnap\/interact\/[0-9a-f]{64})$/.exec(grant.redirect);
+        if (!interaction || interaction[0] !== grant.redirect)
           throw new Failure('invalid','The access request returned an invalid interaction.');
+        grant.redirect = 'https://home.gnappy.org' + interaction[1];
       } else if (grant.state !== 'ready' && grant.state !== 'pending') {
         throw new Failure('unavailable','The access request is unavailable.');
       }
