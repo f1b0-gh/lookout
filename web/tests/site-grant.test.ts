@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {setImmediate} from 'node:timers/promises';
 import { Workspace } from '../src/workspace.ts';
 
 const alice = {issuer:'https://login.example/realms/A',subject:'alice',csrf:'csrf-a',expires_at:4102444800};
@@ -39,7 +40,8 @@ test('a later denied inbox read clears the displayed rows',async ()=>{
   assert.deepEqual(app.state.alerts,[]);
 });
 
-test('checking early and refreshing keep the consent link for the same request', async () => {
+test('checking early and refreshing keep the consent link for the same request', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
   let checks = 0;
   let started = false;
   const redirect = 'https://home.gnappy.org/gnap/interact/' + 'a'.repeat(64);
@@ -57,14 +59,17 @@ test('checking early and refreshing keep the consent link for the same request',
   await app.connect();
   await app.requestSiteGrant();
   await app.continueSiteGrant();
+  t.mock.timers.tick(5000);
+  await setImmediate();
   assert.equal(checks, 2);
   assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect});
-  assert.match(app.state.notice?.message ?? '', /still pending/);
+  assert.match(app.state.notice?.message ?? '', /checks again automatically/);
   await app.connect();
   assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect});
 });
 
-test('one check reads alerts after the holder wait and recovers an expired request', async () => {
+test('one check reads alerts after the holder wait and recovers an expired request', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
   let polls = 0;
   let expired = false;
   const app = new Workspace(async path => {
@@ -77,6 +82,8 @@ test('one check reads alerts after the holder wait and recovers an expired reque
   });
   await app.connect();
   await app.continueSiteGrant();
+  t.mock.timers.tick(5000);
+  await setImmediate();
   assert.equal(app.state.alerts[0]?.id, 'A1');
   assert.equal(app.state.siteGrant, null);
   expired = true;
