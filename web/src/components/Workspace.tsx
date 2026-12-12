@@ -131,6 +131,9 @@ function SignedIn(props: { app: Controller; state: () => State }) {
       <div class="section-title"><h2>Alerts</h2><button class="quiet" disabled={blocked()} onClick={()=>void props.app.connect()} type="button">Refresh</button></div>
       <Show when={props.state().siteGrant}>{grant => <div class="site-access">
         <Show when={grant().state === 'required'} fallback={<>
+          <Show when={grant().state === 'pending'}>
+            <button type="button" disabled={blocked()} onClick={()=>void props.app.requestSiteGrant()}>Show access request</button>
+          </Show>
           <Show when={grant().state === 'interaction' && 'redirect' in grant() && (grant() as {redirect:string}).redirect}>{href =>
             <a href={href()} target="_blank" rel="noopener noreferrer">Open access request</a>}</Show>
           <button type="button" disabled={blocked()} onClick={()=>void props.app.continueSiteGrant()}>Check approval</button>

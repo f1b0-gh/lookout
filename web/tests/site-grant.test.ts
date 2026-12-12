@@ -38,3 +38,48 @@ test('a later denied inbox read clears the displayed rows',async ()=>{
   await app.connect();
   assert.deepEqual(app.state.alerts,[]);
 });
+
+test('checking early and refreshing keep the consent link for the same request', async () => {
+  let checks = 0;
+  let started = false;
+  const redirect = 'https://home.gnappy.org/gnap/interact/' + 'a'.repeat(64);
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(alice);
+    if (path === '/api/alerts') return Response.json({error:started ? 'site_grant_pending' : 'site_grant_required'},{status:403});
+    if (path === '/api/site-grant/start') {
+      started = true;
+      return Response.json({state:'interaction', redirect});
+    }
+    assert.equal(path, '/api/site-grant/continue');
+    checks++;
+    return Response.json({state:'pending'});
+  });
+  await app.connect();
+  await app.requestSiteGrant();
+  await app.continueSiteGrant();
+  assert.equal(checks, 2);
+  assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect});
+  assert.match(app.state.notice?.message ?? '', /still pending/);
+  await app.connect();
+  assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect});
+});
+
+test('one check reads alerts after the holder wait and recovers an expired request', async () => {
+  let polls = 0;
+  let expired = false;
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(alice);
+    if (path === '/api/alerts') return polls === 2 ? Response.json([{id:'A1'}]) :
+      Response.json({error:'site_grant_pending'}, {status:403});
+    assert.equal(path, '/api/site-grant/continue');
+    if (expired) return Response.json({error:'site_grant_required'},{status:403});
+    return Response.json({state:++polls === 1 ? 'pending' : 'ready'});
+  });
+  await app.connect();
+  await app.continueSiteGrant();
+  assert.equal(app.state.alerts[0]?.id, 'A1');
+  assert.equal(app.state.siteGrant, null);
+  expired = true;
+  await app.continueSiteGrant();
+  assert.deepEqual(app.state.siteGrant, {state:'required'});
+});
