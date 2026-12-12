@@ -267,7 +267,13 @@ impl Service {
         } else {
             20
         };
+        let protected_read =
+            (self.reviewed_site.is_some() || self.site_alerts.is_some() || self.site_alerts_staged)
+                && site_alerts::is_resource_read(&request);
         match tokio::time::timeout(Duration::from_secs(budget), self.route(request)).await {
+            Ok(Err(reply)) if protected_read && reply.status == StatusCode::UNAUTHORIZED => {
+                site_alerts::with_challenge(reply)
+            }
             Ok(Ok(reply)) | Ok(Err(reply)) => reply,
             Err(_) => unavailable(mutation),
         }

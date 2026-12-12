@@ -15,14 +15,31 @@ pub(super) fn grant_denied() -> Reply {
 }
 
 fn challenge(status: http::StatusCode) -> Reply {
-    let mut reply = error(status.as_u16(), "denied");
-    let mut headers = http::HeaderMap::new();
-    headers.insert(
+    with_challenge(error(status.as_u16(), "denied"))
+}
+
+pub(super) fn with_challenge(mut reply: Reply) -> Reply {
+    reply.headers.get_or_insert_with(Default::default).insert(
         http::header::WWW_AUTHENTICATE,
         http::HeaderValue::from_static("GNAP"),
     );
-    reply.headers = Some(Box::new(headers));
     reply
+}
+
+/// Classify the route family without consulting a linked alert or occurrence.
+pub(super) fn is_resource_read(request: &Request<Vec<u8>>) -> bool {
+    let path = request.uri().path();
+    request.method() == Method::GET
+        && (path == "/api/alerts"
+            || path
+                .strip_prefix("/api/alerts/")
+                .and_then(|tail| tail.split_once("/source-events/"))
+                .is_some_and(|(alert, event)| {
+                    !alert.is_empty()
+                        && !alert.contains('/')
+                        && !event.is_empty()
+                        && !event.contains('/')
+                }))
 }
 
 pub(super) fn introspection_error(cause: lo_gnap_client::Error) -> Reply {

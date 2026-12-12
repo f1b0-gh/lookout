@@ -258,12 +258,12 @@ async fn read_with_token(
     path: &str,
     token: &str,
 ) -> Result<(u16, Vec<u8>)> {
-    let (status, body, _) = presented_read(origin, session, signer, seq, path, token).await?;
+    let (status, body, _) = presented_read(origin, Some(session), signer, seq, path, token).await?;
     Ok((status, body))
 }
 async fn presented_read(
     origin: &str,
-    session: &lookout_auth::Session,
+    session: Option<&lookout_auth::Session>,
     signer: &SoftwareSigner,
     seq: u64,
     path: &str,
@@ -283,11 +283,16 @@ async fn presented_read(
     )?;
     let at = now();
     let signed = signer.sign_envelope(&target, at, at + 30, &format!("{seq:032x}"))?;
-    let mut request = format!(
-        "GET {path} HTTP/1.1\r\nHost: client.example\r\nCookie: __Host-lookout_session={}\r\n",
-        session.token().expose()
-    )
-    .into_bytes();
+    let mut request = format!("GET {path} HTTP/1.1\r\nHost: client.example\r\n").into_bytes();
+    if let Some(session) = session {
+        request.extend_from_slice(
+            format!(
+                "Cookie: __Host-lookout_session={}\r\n",
+                session.token().expose()
+            )
+            .as_bytes(),
+        );
+    }
     for (key, value) in signed.headers {
         request.extend_from_slice(key.as_bytes());
         request.extend_from_slice(b": ");
@@ -508,7 +513,7 @@ async fn exercise() -> Result<()> {
         ),
     ] {
         let (status, body, challenge) =
-            presented_read(&origin, account, key, seq, path, token).await?;
+            presented_read(&origin, Some(account), key, seq, path, token).await?;
         assert_eq!(status, if seq == 13 { 401 } else { 403 });
         assert_eq!(
             challenge,
@@ -544,7 +549,7 @@ async fn exercise() -> Result<()> {
         decision.mode.store(mode, Ordering::SeqCst);
         let (status, _, challenge) = presented_read(
             &origin,
-            &alice,
+            Some(&alice),
             &holder,
             u64::from(mode) + 16,
             &event_path,
@@ -558,7 +563,7 @@ async fn exercise() -> Result<()> {
         decision.mode.store(mode, Ordering::SeqCst);
         let (status, body, challenge) = presented_read(
             &origin,
-            &alice,
+            Some(&alice),
             &holder,
             u64::from(mode) + 16,
             &event_path,
@@ -572,13 +577,35 @@ async fn exercise() -> Result<()> {
             json!({"error":"unavailable"})
         );
     }
-    let direct = http
-        .get(format!("{origin}{path}"))
-        .header("host", "client.example");
-    let anonymous = direct.try_clone().ok_or("repeatable GET")?.send().await?;
-    assert_eq!(anonymous.status(), 401);
-    assert!(!anonymous.headers().contains_key("www-authenticate"));
-    let authenticated = direct.header(
+    decision.mode.store(ALLOW, Ordering::SeqCst);
+    let direct = |path: &str| {
+        http.get(format!("{origin}{path}"))
+            .header("host", "client.example")
+    };
+    let unknown = format!("/api/alerts/{parent}/source-events/{}", "0".repeat(64));
+    assert_ne!(unknown, event_path);
+    let before = decision.observations.load(Ordering::SeqCst);
+    for (seq, path, token) in [
+        (30, path, "fixture-bound-token"),
+        (31, event_path.as_str(), SOURCE_TOKEN),
+        (32, unknown.as_str(), SOURCE_TOKEN),
+    ] {
+        let anonymous = direct(path).send().await?;
+        assert_eq!(anonymous.status(), 401);
+        assert_eq!(anonymous.headers()["www-authenticate"], "GNAP");
+        let anonymous_body = anonymous.bytes().await?;
+        assert_eq!(
+            serde_json::from_slice::<Value>(&anonymous_body)?,
+            json!({"error":"invalid_session"})
+        );
+        let (status, body, challenge) =
+            presented_read(&origin, None, &holder, seq, path, token).await?;
+        assert_eq!(status, 401);
+        assert!(challenge);
+        assert_eq!(body.as_slice(), anonymous_body.as_ref());
+    }
+    assert_eq!(decision.observations.load(Ordering::SeqCst), before);
+    let authenticated = direct(path).header(
         "cookie",
         format!("__Host-lookout_session={}", alice.token().expose()),
     );
