@@ -12,7 +12,7 @@ use std::{
 };
 use tokio::net::TcpStream;
 mod socket;
-pub(super) use socket::ReviewedSocket;
+pub(super) use socket::{Destination, ReviewedSocket};
 
 pub struct ReviewedSite {
     pub(super) browser: Option<crate::site_browser::SiteBrowser>,
@@ -96,7 +96,14 @@ impl ReviewedSite {
         let stream = TcpStream::connect(db.address)
             .await
             .map_err(|_| unavailable(false))?;
-        let connection = match db.open(ReviewedSocket::new(stream, grant.clone())).await {
+        let connection = match db
+            .open(ReviewedSocket::new(
+                stream,
+                grant.clone(),
+                Destination::Database,
+            ))
+            .await
+        {
             Ok(connection) => connection,
             Err(error) => return Err(grant.database_failure(error).await),
         };
@@ -164,13 +171,13 @@ impl ReadGrant {
     }
     fn publish<T>(
         &self,
-        current: &OwnedResourceObservation,
+        current: Option<&OwnedResourceObservation>,
         effect: impl FnOnce() -> T,
     ) -> io::Result<T> {
         self.auth
             .with_session(&self.session, || {
                 let at = now()?;
-                for authority in [&self.initial, current] {
+                for authority in std::iter::once(&self.initial).chain(current) {
                     if authority.decision_at(at).map_err(|_| denied())? != AccessDecision::Accept {
                         return Err(denied());
                     }

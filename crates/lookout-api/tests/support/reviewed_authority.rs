@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::{
     Arc,
-    atomic::{AtomicU8, Ordering},
+    atomic::{AtomicU8, AtomicUsize, Ordering},
 };
 use tokio::net::TcpListener;
 
@@ -25,6 +25,7 @@ pub const WITHDRAWN: u8 = 3;
 
 pub struct Decision {
     pub mode: AtomicU8,
+    pub observations: AtomicUsize,
     pub issuer: String,
     pub holder: String,
     pub verifier: Arc<dyn CredentialVerifier>,
@@ -59,6 +60,7 @@ impl Decision {
         {
             return Err(fail("unexpected signed RS request"));
         }
+        self.observations.fetch_add(1, Ordering::SeqCst);
         let mode = self.mode.load(Ordering::SeqCst);
         if mode == REVOKE_AFTER_SELECT {
             // The grant is withdrawn after this request's exact SQL statement finishes,

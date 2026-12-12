@@ -363,6 +363,7 @@ async fn exercise() -> Result<()> {
     let (foreign_key, _) = credential(0x53, replay)?;
     let decision = Arc::new(Decision {
         mode: AtomicU8::new(ALLOW),
+        observations: Default::default(),
         issuer: issuer.clone(),
         holder: holder.key_id(),
         verifier: rs_verifier,
@@ -437,6 +438,7 @@ async fn exercise() -> Result<()> {
     let path = "/api/alerts";
     let (status, bytes) = read(&origin, &alice, &holder, 1, path).await?;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(decision.observations.load(Ordering::SeqCst), 2);
     let rows: Value = serde_json::from_slice(&bytes)?;
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert_eq!(
@@ -483,7 +485,9 @@ async fn exercise() -> Result<()> {
         );
     }
     assert_eq!(decision.mode.load(Ordering::SeqCst), WITHDRAWN);
+    let before = decision.observations.load(Ordering::SeqCst);
     assert_eq!(read(&origin, &alice, &holder, 7, path).await?.0, 403);
+    assert_eq!(decision.observations.load(Ordering::SeqCst) - before, 1);
     let actors: i64 = admin
         .query_one("SELECT count(*) FROM lookout.actor", &[])
         .await?

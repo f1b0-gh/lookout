@@ -13,41 +13,57 @@ use tokio::{
 };
 
 type Refresh = Pin<Box<dyn Future<Output = io::Result<OwnedResourceObservation>> + Send>>;
-/// Recheck the retained grant before each database or response write, including a retry after Pending.
+/// The private database stages one scoped read under its admission observation.
+/// Each write to the browser needs a new online decision, including after backpressure.
 pub(crate) struct ReviewedSocket {
     stream: TcpStream,
     grant: Arc<ReadGrant>,
+    destination: Destination,
     refresh: Option<Refresh>,
     failed: bool,
 }
+pub(crate) enum Destination {
+    Database,
+    Browser,
+}
 impl ReviewedSocket {
-    pub(crate) fn new(stream: TcpStream, grant: Arc<ReadGrant>) -> Self {
+    pub(crate) fn new(stream: TcpStream, grant: Arc<ReadGrant>, destination: Destination) -> Self {
         Self {
             stream,
             grant,
+            destination,
             refresh: None,
             failed: false,
         }
     }
-    fn guarded<T>(
-        &mut self,
-        cx: &mut Context<'_>,
-        poll: impl FnOnce(Pin<&mut TcpStream>, &mut Context<'_>) -> Poll<io::Result<T>>,
-    ) -> Poll<io::Result<T>> {
+    fn write(&mut self, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         if self.failed {
             return Poll::Ready(Err(denied()));
         }
-        let future = self.refresh.get_or_insert_with(|| {
-            let grant = self.grant.clone();
-            Box::pin(async move { grant.refresh().await })
-        });
-        let observation = ready!(future.as_mut().poll(cx));
-        self.refresh = None;
-        let outcome = observation.and_then(|obs| {
-            self.grant
-                .publish(&obs, || poll(Pin::new(&mut self.stream), cx))
-        });
-        match outcome {
+        let current = match self.destination {
+            Destination::Database => None,
+            Destination::Browser => {
+                if self.refresh.is_none() {
+                    ready!(self.stream.poll_write_ready(cx))?;
+                }
+                let future = self.refresh.get_or_insert_with(|| {
+                    let grant = self.grant.clone();
+                    Box::pin(async move { grant.refresh().await })
+                });
+                let observation = ready!(future.as_mut().poll(cx));
+                self.refresh = None;
+                match observation {
+                    Ok(observation) => Some(observation),
+                    Err(error) => {
+                        self.failed = true;
+                        return Poll::Ready(Err(error));
+                    }
+                }
+            }
+        };
+        match self.grant.publish(current.as_ref(), || {
+            Pin::new(&mut self.stream).poll_write(cx, &buf[..buf.len().min(65536)])
+        }) {
             Ok(result) => result,
             Err(error) => {
                 self.failed = true;
@@ -71,14 +87,12 @@ impl AsyncWrite for ReviewedSocket {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.guarded(cx, |out, cx| {
-            out.poll_write(cx, &buf[..buf.len().min(65536)])
-        })
+        self.write(cx, buf)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.guarded(cx, |out, cx| out.poll_flush(cx))
+        Pin::new(&mut self.stream).poll_flush(cx)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.guarded(cx, |out, cx| out.poll_shutdown(cx))
+        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
