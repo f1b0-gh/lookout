@@ -92,6 +92,7 @@ test('a temporary approval-check failure resumes the same request until the aler
   await app.requestSiteGrant();
   await app.continueSiteGrant();
   assert.equal(app.state.notice?.kind, 'unavailable');
+  assert.match(app.state.notice?.message ?? '', /Lookout could not check approval\./);
   assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect});
   t.mock.timers.tick(5000);
   await setImmediate();
@@ -124,4 +125,54 @@ test('a refusal ends automatic checks after an unavailable approval check', asyn
   await setImmediate();
   assert.equal(checks, 2);
   assert.deepEqual(app.state.alerts, []);
+});
+
+test('a 503 starting access checks the retained grant without starting another', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let starts = 0, checks = 0;
+  const redirect = 'https://home.gnappy.org/gnap/interact/' + 'b'.repeat(64);
+  const app = new Workspace(async (path, init) => {
+    if (path === '/auth/session') return Response.json(session);
+    if (path === '/api/alerts') return Response.json({error:'site_grant_required'}, {status:403});
+    assert.equal(init?.method, 'POST');
+    assert.equal(new Headers(init?.headers).get('x-csrf-token'), 'csrf-a');
+    if (path === '/api/site-grant/start') {
+      starts++;
+      return new Response('Service unavailable', {status:503});
+    }
+    assert.equal(path, '/api/site-grant/continue');
+    checks++;
+    return Response.json({state:'interaction', redirect});
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  await app.requestSiteGrant();
+  assert.deepEqual(app.state.siteGrant, {state:'checking'});
+  assert.deepEqual(app.state.alerts, []);
+  t.mock.timers.tick(5000);
+  await setImmediate();
+  assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect});
+  assert.deepEqual({starts,checks}, {starts:1,checks:1});
+});
+
+test('a lost start followed by an absent holder request requires another user action', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const operations: string[] = [];
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(session);
+    if (path === '/api/alerts') return Response.json({error:'site_grant_required'}, {status:403});
+    operations.push(String(path));
+    if (path === '/api/site-grant/start') throw new TypeError('fetch failed');
+    return Response.json({error:'site_grant_required'}, {status:403});
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  await app.requestSiteGrant();
+  t.mock.timers.tick(5000);
+  await setImmediate();
+  assert.deepEqual(app.state.siteGrant, {state:'required'});
+  assert.match(app.state.notice?.message ?? '', /no current access request/);
+  t.mock.timers.tick(10000);
+  await setImmediate();
+  assert.deepEqual(operations, ['/api/site-grant/start', '/api/site-grant/continue']);
 });
