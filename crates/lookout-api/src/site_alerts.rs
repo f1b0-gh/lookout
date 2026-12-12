@@ -16,15 +16,24 @@ pub struct EnrolledSiteAlerts {
     pub authority: IntrospectionClient,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ReadTarget<'a> {
+    pub(super) path: &'a str,
+    pub(super) uri: &'a str,
+    pub(super) resource: &'a str,
+    pub(super) kind: &'static str,
+}
+
 impl EnrolledSiteAlerts {
     pub(crate) async fn account_read(
         &self,
         request: &Request<Vec<u8>>,
         account: &str,
     ) -> Result<OwnedResourceObservation, Reply> {
-        let proof = self.proof(request).await?;
-        let right = self.right();
-        let route = self.route();
+        let target = self.inbox();
+        let proof = self.proof(request, target).await?;
+        let right = target.right();
+        let route = target.route(self.source.tenant());
         let observed = self
             .authority
             .observe_operation_for_account(&proof, route, account, vec![right])
@@ -43,8 +52,9 @@ impl EnrolledSiteAlerts {
     pub(crate) async fn proof(
         &self,
         request: &Request<Vec<u8>>,
+        target: ReadTarget<'_>,
     ) -> Result<lo_gnap_http::AuthenticatedRequest, Reply> {
-        let wire = resource_envelope(&self.public_uri, request)?;
+        let wire = resource_envelope(target.uri, target.path, request)?;
         let proof = self
             .verifier
             .authenticate(wire)
@@ -58,31 +68,43 @@ impl EnrolledSiteAlerts {
         }
         Ok(proof)
     }
-    pub(crate) fn right(&self) -> Access {
+    pub(super) fn inbox(&self) -> ReadTarget<'_> {
+        ReadTarget {
+            path: "/api/alerts",
+            uri: &self.public_uri,
+            resource: &self.resource_id,
+            kind: "lookout-site-alerts",
+        }
+    }
+}
+
+impl<'a> ReadTarget<'a> {
+    pub(super) fn right(&self) -> Access {
         Access::Description(AccessDescription {
-            kind: "lookout-site-alerts".into(),
+            kind: self.kind.into(),
             actions: vec!["read".into()],
-            locations: vec![self.public_uri.clone()],
+            locations: vec![self.uri.to_owned()],
             datatypes: Vec::new(),
-            identifier: Some(self.resource_id.clone()),
+            identifier: Some(self.resource.to_owned()),
             privileges: Vec::new(),
         })
     }
-    pub(crate) fn route(&self) -> OperationRoute<'_> {
+    pub(super) fn route(&self, tenant: &'a str) -> OperationRoute<'a> {
         OperationRoute {
-            tenant: self.source.tenant(),
+            tenant,
             action: "read",
-            resource: &self.resource_id,
+            resource: self.resource,
         }
     }
 }
 
 fn resource_envelope(
     public_uri: &str,
+    path: &str,
     request: &Request<Vec<u8>>,
 ) -> Result<RequestEnvelope, Reply> {
     if request.method() != Method::GET
-        || request.uri().path_and_query().map(|p| p.as_str()) != Some("/api/alerts")
+        || request.uri().path_and_query().map(|p| p.as_str()) != Some(path)
         || !request.body().is_empty()
     {
         return Err(error(403, "denied"));
@@ -149,7 +171,7 @@ mod tests {
                 .body(body.as_bytes().to_vec())
                 .unwrap();
             assert_eq!(
-                resource_envelope(registered, &request).is_ok(),
+                resource_envelope(registered, "/api/alerts", &request).is_ok(),
                 ok,
                 "{incoming} {method} {internal}"
             );
@@ -158,6 +180,6 @@ mod tests {
             .uri("/api/alerts")
             .body(Vec::new())
             .unwrap();
-        assert!(resource_envelope(registered, &without_received_target).is_err());
+        assert!(resource_envelope(registered, "/api/alerts", &without_received_target).is_err());
     }
 }

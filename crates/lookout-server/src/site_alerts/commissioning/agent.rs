@@ -22,15 +22,31 @@ use std::{
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     PublicKey,
-    Enroll { challenge: String },
-    Renew { challenge: String, dossier: String },
+    Enroll {
+        challenge: String,
+        #[serde(default)]
+        source_event: bool,
+    },
+    Renew {
+        challenge: String,
+        dossier: String,
+        #[serde(default)]
+        source_event: bool,
+    },
 }
 
 fn command(directory: &Path, request: Request) -> Result<Vec<u8>> {
-    let (challenge, dossier) = match request {
+    let (challenge, dossier, source_event) = match request {
         Request::PublicKey => return Ok(public_key(directory)?.into_bytes()),
-        Request::Enroll { challenge } => (challenge, None),
-        Request::Renew { challenge, dossier } => (challenge, Some(dossier)),
+        Request::Enroll {
+            challenge,
+            source_event,
+        } => (challenge, None, source_event),
+        Request::Renew {
+            challenge,
+            dossier,
+            source_event,
+        } => (challenge, Some(dossier), source_event),
     };
     let assignment: super::Assignment =
         files::decode(&private_read(&directory.join("assignment.json"))?)?;
@@ -39,6 +55,18 @@ fn command(directory: &Path, request: Request) -> Result<Vec<u8>> {
             if scalar_file == &directory.join("appkey.scalar") => {}
         _ => return Err("client agent requires its own appointed private key".into()),
     }
+    let assignment = if source_event {
+        super::routes::client_source(directory, &assignment)?
+    } else {
+        if assignment
+            .slot
+            .validate(&assignment.tenant, super::Role::Client)?
+            != super::Route::Alerts
+        {
+            return Err("alert slot required".into());
+        }
+        assignment
+    };
     let renewal = dossier.is_some();
     evidence(&assignment, Challenge { challenge, dossier }, renewal)
 }

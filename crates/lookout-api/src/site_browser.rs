@@ -20,6 +20,8 @@ pub enum Operation {
 pub struct HolderRequest {
     pub session: String,
     pub operation: Operation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_event: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -32,6 +34,26 @@ pub enum HolderResponse {
     Unavailable,
     Interaction { redirect: String },
     Proof { headers: Vec<(String, String)> },
+}
+
+fn browser_operation<'a>(
+    method: &Method,
+    path: &str,
+    registered_source: Option<&'a str>,
+) -> Option<(Operation, Option<&'a str>)> {
+    let source = match (method, path) {
+        (&Method::GET, "/api/alerts") => return Some((Operation::Read, None)),
+        (&Method::POST, "/api/site-grant/start") => return Some((Operation::Start, None)),
+        (&Method::POST, "/api/site-grant/continue") => return Some((Operation::Continue, None)),
+        _ => registered_source?,
+    };
+    let operation = match (method, path.strip_prefix(source)?) {
+        (&Method::GET, "") => Operation::Read,
+        (&Method::POST, "/grant/start") => Operation::Start,
+        (&Method::POST, "/grant/continue") => Operation::Continue,
+        _ => return None,
+    };
+    Some((operation, Some(source)))
 }
 
 pub struct SiteBrowser(PathBuf);
@@ -50,11 +72,13 @@ impl SiteBrowser {
     async fn exchange(
         &self,
         operation: Operation,
+        source_event: Option<&str>,
         session: &Session,
     ) -> Result<HolderResponse, Reply> {
         let wire = serde_json::to_vec(&HolderRequest {
             session: format!("{:x}", Sha256::digest(session.token().expose().as_bytes())),
             operation,
+            source_event: source_event.map(str::to_owned),
         })
         .map_err(|_| unavailable(false))?;
         let mut socket = tokio::net::UnixStream::connect(&self.0)
@@ -82,29 +106,26 @@ impl SiteBrowser {
         auth: &std::sync::Arc<BrowserAuth>,
         session: &Session,
         request: &mut Request<Vec<u8>>,
+        registered_source: Option<&str>,
     ) -> Result<Option<Reply>, Reply> {
         let path = request
             .uri()
             .path_and_query()
             .map(|p| p.as_str())
             .unwrap_or_default();
-        let operation = match (request.method(), path) {
-            (&Method::POST, "/api/site-grant/start") => Operation::Start,
-            (&Method::POST, "/api/site-grant/continue") => Operation::Continue,
-            (&Method::GET, "/api/alerts")
-                if PROOF_HEADERS
-                    .iter()
-                    .any(|name| request.headers().contains_key(*name)) =>
-            {
-                return Ok(None);
-            }
-            (&Method::GET, "/api/alerts") => Operation::Read,
-            _ => return Err(error(403, "denied")),
-        };
+        let (operation, source) = browser_operation(request.method(), path, registered_source)
+            .ok_or_else(|| error(403, "denied"))?;
+        if matches!(operation, Operation::Read)
+            && PROOF_HEADERS
+                .iter()
+                .any(|name| request.headers().contains_key(*name))
+        {
+            return Ok(None);
+        }
         if !request.body().is_empty() {
             return Err(error(400, "invalid_request"));
         }
-        let reply = self.exchange(operation, session).await?;
+        let reply = self.exchange(operation, source, session).await?;
         auth.with_session(session, || ())
             .map_err(|_| error(401, "invalid_session"))?;
         match (operation, reply) {
@@ -185,4 +206,38 @@ pub(super) async fn deliver(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_registered_occurrence_selects_its_own_grant() {
+        let source = "/api/alerts/card/source-events/occurrence";
+        let start = format!("{source}/grant/start");
+        let check = format!("{source}/grant/continue");
+        for (method, path) in [
+            (&Method::GET, source),
+            (&Method::POST, start.as_str()),
+            (&Method::POST, check.as_str()),
+        ] {
+            assert!(
+                matches!(browser_operation(method, path, Some(source)), Some((_, Some(selected))) if selected == source)
+            );
+            assert!(browser_operation(method, path, None).is_none());
+        }
+        for (method, path) in [
+            (&Method::GET, start.as_str()),
+            (&Method::POST, source),
+            (&Method::HEAD, source),
+            (&Method::GET, "/api/alerts/card/source-events/other"),
+            (&Method::POST, "/grant/start"),
+        ] {
+            assert!(browser_operation(method, path, Some(source)).is_none());
+        }
+        assert!(matches!(
+            browser_operation(&Method::GET, "/api/alerts", Some(source)),
+            Some((Operation::Read, None))
+        ));
+    }
 }

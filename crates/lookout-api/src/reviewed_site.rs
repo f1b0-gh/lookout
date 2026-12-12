@@ -12,11 +12,15 @@ use std::{
 };
 use tokio::net::TcpStream;
 mod socket;
+mod source_event;
+use crate::site_alerts::ReadTarget;
 pub(super) use socket::{Destination, ReviewedSocket};
+use source_event::SourceEvent;
 
 pub struct ReviewedSite {
     pub(super) browser: Option<crate::site_browser::SiteBrowser>,
     reader: EnrolledSiteAlerts,
+    source_event: Option<SourceEvent>,
     issuer: String,
     binding_id: String,
     resource_server: String,
@@ -30,6 +34,7 @@ impl ReviewedSite {
     ) -> Self {
         Self {
             browser: None,
+            source_event: None,
             reader,
             issuer,
             binding_id,
@@ -43,19 +48,52 @@ impl ReviewedSite {
         self.browser = Some(browser);
         self
     }
+    pub fn with_source_event(
+        mut self,
+        alert_id: String,
+        occurrence: String,
+        binding_id: String,
+        content: String,
+    ) -> io::Result<Self> {
+        if binding_id == self.binding_id {
+            return Err(io::Error::other("source and inbox bindings must differ"));
+        }
+        self.source_event = Some(SourceEvent::new(
+            &self.reader,
+            alert_id,
+            occurrence,
+            binding_id,
+            content,
+        )?);
+        Ok(self)
+    }
+    pub(super) fn source_path(&self) -> Option<&str> {
+        self.source_event.as_ref().map(|event| event.target().path)
+    }
+    fn read_target(&self, binding: &str) -> Result<ReadTarget<'_>, Reply> {
+        if binding == self.binding_id {
+            return Ok(self.reader.inbox());
+        }
+        self.source_event
+            .as_ref()
+            .filter(|event| event.binding_id == binding)
+            .map(SourceEvent::target)
+            .ok_or_else(|| error(403, "denied"))
+    }
     async fn observe(
         &self,
         proof: &AuthenticatedRequest,
         expected: &ReviewedSubject,
     ) -> Result<OwnedResourceObservation, Reply> {
+        let target = self.read_target(&expected.binding_id)?;
         let observation = self
             .reader
             .authority
             .observe_operation_for_reviewed_subject(
                 proof,
-                self.reader.route(),
+                target.route(self.reader.source.tenant()),
                 expected,
-                vec![self.reader.right()],
+                vec![target.right()],
             )
             .await
             .map_err(|_| unavailable(false))?;
@@ -76,11 +114,18 @@ impl ReviewedSite {
         if principal.issuer != self.issuer {
             return Err(error(403, "denied"));
         }
-        let proof = self.reader.proof(request).await?;
+        let path = request.uri().path();
+        let event = self
+            .source_event
+            .as_ref()
+            .filter(|event| path == event.target().path);
+        let binding = event.map_or(self.binding_id.as_str(), |event| event.binding_id.as_str());
+        let target = self.read_target(binding)?;
+        let proof = self.reader.proof(request, target).await?;
         let expected = ReviewedSubject {
             principal: principal.clone(),
             application_id: "lookout".into(),
-            binding_id: self.binding_id.clone(),
+            binding_id: binding.to_owned(),
             site: self.reader.source.site().into(),
             resource_server: self.resource_server.clone(),
         };
@@ -107,11 +152,11 @@ impl ReviewedSite {
             Ok(connection) => connection,
             Err(error) => return Err(grant.database_failure(error).await),
         };
-        let rows = match connection
+        let mut rows = match connection
             .store
             .reviewed_site_alerts(
                 &self.reader.source,
-                self.reader.route().tenant,
+                self.reader.source.tenant(),
                 &grant.expected.site,
             )
             .await
@@ -119,9 +164,22 @@ impl ReviewedSite {
             Ok(rows) => rows,
             Err(err) => return Err(grant.database_failure(storage_error(err, false)).await),
         };
+        let body = if let Some(event) = event {
+            event
+                .projected_row(&mut rows)
+                .ok_or_else(|| error(403, "denied"))?;
+            event.response()
+        } else {
+            if let Some(event) = &self.source_event
+                && let Some(row) = event.projected_row(&mut rows)
+            {
+                row["detectr"]["source_event_path"] = event.target().path.into();
+            }
+            rows
+        };
         Ok(Reply {
             status: StatusCode::OK,
-            body: rows.to_string().into_bytes(),
+            body: body.to_string().into_bytes(),
             lease: Some(ReplyLease::Reviewed(grant, Box::new(connection))),
             headers: None,
             _cause: None,

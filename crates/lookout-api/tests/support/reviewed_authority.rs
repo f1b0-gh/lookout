@@ -18,12 +18,16 @@ pub const URI: &str = "https://client.example/api/alerts";
 pub const RESOURCE: &str = "lookout:tenant:A:site:site-a1:alerts";
 pub const ALIAS: &str = "fixture-lookout-resource-server";
 pub const BINDING: &str = "lookout-site-a1-alert-read";
+pub const SOURCE_BINDING: &str = "lookout-site-a1-source-read";
+pub const SOURCE_TOKEN: &str = "source-bound-token";
 pub const ALLOW: u8 = 0;
 pub const FOREIGN_SITE: u8 = 1;
 pub const REVOKE_AFTER_SELECT: u8 = 2;
 pub const WITHDRAWN: u8 = 3;
 
 pub struct Decision {
+    pub source_uri: String,
+    pub source_resource: String,
     pub mode: AtomicU8,
     pub observations: AtomicUsize,
     pub issuer: String,
@@ -48,14 +52,27 @@ impl Decision {
         )?;
         let verified = self.verifier.authenticate(wire).await?;
         let request: Value = serde_json::from_slice(&body)?;
-        let operation = json!({"tenant":"A","audience":AUDIENCE,"action":"read","resource":RESOURCE,"body_sha256":Sha256::digest([]).as_slice()});
-        let rights = json!([{"type":"lookout-site-alerts","actions":["read"],"locations":[URI],"identifier":RESOURCE}]);
+        let source = request["access_token"] == SOURCE_TOKEN;
+        let (resource, kind, uri, binding) = if source {
+            (
+                self.source_resource.as_str(),
+                "lookout-source-event",
+                self.source_uri.as_str(),
+                SOURCE_BINDING,
+            )
+        } else {
+            (RESOURCE, "lookout-site-alerts", URI, BINDING)
+        };
+        let operation = json!({"tenant":"A","audience":AUDIENCE,"action":"read","resource":resource,"body_sha256":Sha256::digest([]).as_slice()});
+        let rights =
+            json!([{"type":kind,"actions":["read"],"locations":[uri],"identifier":resource}]);
+        if request["lo_operation"] != operation || request["access"] != rights {
+            return Ok(json!({"active":false}));
+        }
         if verified.token().is_some()
             || request["resource_server"] != ALIAS
             || request["lo_want_reviewed_subject"] != true
-            || request["lo_operation"] != operation
-            || request["access_token"] != "fixture-bound-token"
-            || request["access"] != rights
+            || (!source && request["access_token"] != "fixture-bound-token")
             || request.get("lo_reviewed_subject").is_some()
         {
             return Err(fail("unexpected signed RS request"));
@@ -86,7 +103,7 @@ impl Decision {
         Ok(
             json!({"active":true,"iss":format!("{}/gnap/grant",self.issuer),"aud":AUDIENCE,"key":self.holder,
             "exp":super::now()+60,"access":rights,"lo_operation":operation,"lo_reviewed_subject":{
-                "principal":{"issuer":self.issuer,"subject":"alice"},"application_id":"lookout","binding_id":BINDING,"site":site,"resource_server":ALIAS}}),
+                "principal":{"issuer":self.issuer,"subject":"alice"},"application_id":"lookout","binding_id":binding,"site":site,"resource_server":ALIAS}}),
         )
     }
 }

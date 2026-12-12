@@ -1,5 +1,5 @@
 //! Grant state remains in the same container as its enrolled client key.
-use super::{Assignment, Custody, DOMAIN};
+use super::{ALERT_BINDING, AUDIENCE, AUTHORITY, Assignment, Custody, DOMAIN, Role, Route, routes};
 use crate::site_alerts::appkeys;
 use crate::{
     Result,
@@ -39,8 +39,6 @@ fn browser_interaction(redirect: &str, enrolled_authority: &str) -> Option<Strin
     Some(format!("{browser}/gnap/interact/{handle}"))
 }
 
-const AUTHORITY: &str = "https://gnap.gnappy.org";
-const AUDIENCE: &str = "https://home.gnappy.org/lookout";
 const TTL: u64 = 600;
 
 #[derive(Deserialize)]
@@ -48,6 +46,7 @@ const TTL: u64 = 600;
 struct Profile {
     authority_ca: files::PinnedFile,
     resource_reference: String,
+    source_resource_reference: Option<String>,
     socket: PathBuf,
 }
 struct Grant {
@@ -65,10 +64,47 @@ struct Owner {
     signer: SoftwareSigner,
     http: HttpTransport,
     origin: String,
+    alerts: Target,
+    source: Option<Target>,
+    flows: BTreeMap<(String, Scope), Grant>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Scope {
+    Alerts,
+    Source,
+}
+
+struct Target {
     reference: String,
     uri: String,
     right: Access,
-    flows: BTreeMap<String, Grant>,
+}
+
+impl Target {
+    fn new(assignment: &Assignment, reference: &str) -> Result<Self> {
+        if !lo_gnap_core::valid_resource_reference(reference) {
+            return Err("invalid registered resource reference".into());
+        }
+        let route = assignment.slot.validate(&assignment.tenant, Role::Client)?;
+        let kind = match route {
+            Route::Alerts => "lookout-site-alerts",
+            Route::Source { .. } => "lookout-source-event",
+        };
+        let uri = format!("{AUDIENCE}{}", route.path());
+        Ok(Self {
+            reference: reference.into(),
+            right: Access::Description(AccessDescription {
+                kind: kind.into(),
+                actions: vec!["read".into()],
+                locations: vec![uri.clone()],
+                datatypes: vec![],
+                privileges: vec![],
+                identifier: Some(assignment.slot.binding.resource_id.clone()),
+            }),
+            uri,
+        })
+    }
 }
 fn clock() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
@@ -83,9 +119,9 @@ impl Owner {
         if scalar_file != &directory.join("appkey.scalar")
             || a.tenant != "A"
             || a.slot.site != "site-a1"
-            || a.slot.binding.binding_id != "lookout-site-a1-alert-read"
+            || a.slot.binding.binding_id != ALERT_BINDING
             || a.slot.binding.audience != AUDIENCE
-            || !lo_gnap_core::valid_resource_reference(&profile.resource_reference)
+            || a.slot.validate(&a.tenant, Role::Client)? != Route::Alerts
         {
             return Err("site browser assignment differs".into());
         }
@@ -103,29 +139,31 @@ impl Owner {
             timeout: Duration::from_secs(20),
             response_limit: 65536,
         })?;
-        let uri = format!("{AUDIENCE}/api/alerts");
+        let source = if let Some(reference) = &profile.source_resource_reference {
+            if reference == &profile.resource_reference {
+                return Err("source and alert must use distinct registered references".into());
+            }
+            Some(Target::new(
+                &routes::client_source(directory, &a)?,
+                reference,
+            )?)
+        } else {
+            None
+        };
         Ok(Self {
             signer,
             http,
             origin: AUTHORITY.into(),
-            reference: profile.resource_reference.clone(),
-            right: Access::Description(AccessDescription {
-                kind: "lookout-site-alerts".into(),
-                actions: vec!["read".into()],
-                locations: vec![uri.clone()],
-                datatypes: vec![],
-                privileges: vec![],
-                identifier: Some(a.slot.binding.resource_id),
-            }),
-            uri,
+            alerts: Target::new(&a, &profile.resource_reference)?,
+            source,
             flows: BTreeMap::new(),
         })
     }
-    fn begin(&self, at: u64) -> Result<Grant> {
+    fn begin(&self, target: &Target, at: u64) -> Result<Grant> {
         let identity = ClientSession::generate()?;
-        let resource_origin = url::Url::parse(&self.uri)?.origin().ascii_serialization();
+        let resource_origin = url::Url::parse(&target.uri)?.origin().ascii_serialization();
         let body = serde_json::to_vec(
-            &json!({"client":{"key":self.signer.key_id()},"access_token":{"access":[self.reference]},"interact":{"start":["redirect"]}}),
+            &json!({"client":{"key":self.signer.key_id()},"access_token":{"access":[target.reference]},"interact":{"start":["redirect"]}}),
         )?;
         let flow = ClientFlow::new(
             Config {
@@ -155,14 +193,23 @@ impl Owner {
         })
     }
     async fn dispatch(&mut self, req: HolderRequest) -> Result<Reply> {
-        let session = req.session;
-        if session.len() != 64
-            || !session
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !routes::canonical_digest(&req.session) {
             return Err("invalid session reference".into());
         }
+        let (scope, target) = match &req.source_event {
+            None => (Scope::Alerts, &self.alerts),
+            Some(path) => {
+                let Some(source) = self
+                    .source
+                    .as_ref()
+                    .filter(|s| s.uri.strip_prefix(AUDIENCE) == Some(path.as_str()))
+                else {
+                    return Ok(Reply::Refused);
+                };
+                (Scope::Source, source)
+            }
+        };
+        let session = (req.session, scope);
         let at = clock()?;
         self.flows.retain(|_, g| g.expires > at);
         if !self.flows.contains_key(&session) {
@@ -172,7 +219,7 @@ impl Owner {
             if self.flows.len() >= 1024 {
                 return Ok(Reply::Unavailable);
             }
-            self.flows.insert(session.clone(), self.begin(at)?);
+            self.flows.insert(session.clone(), self.begin(target, at)?);
         }
         let grant = self
             .flows
@@ -182,7 +229,7 @@ impl Owner {
             if !grant.issued {
                 return Ok(Reply::Pending);
             }
-            let prepared = match grant.flow.resource(0, "GET", &self.uri, vec![], at) {
+            let prepared = match grant.flow.resource(0, "GET", &target.uri, vec![], at) {
                 Ok(p) if p.is_bound_resource() => p,
                 _ => {
                     self.flows.remove(&session);
@@ -268,12 +315,32 @@ impl Owner {
                 return Ok(Reply::Unavailable);
             }
         }
-        let now = clock()?;
-        let event = grant
-            .flow
-            .receive(response.status, response.protocol_body()?, now);
-        grant.retry = None;
-        grant.timeout_retries = 0;
+        let reply = grant.receive(
+            target,
+            &self.origin,
+            response.status,
+            response.protocol_body()?,
+            clock()?,
+        )?;
+        if matches!(reply, Reply::Refused) {
+            self.flows.remove(&session);
+        }
+        Ok(reply)
+    }
+}
+
+impl Grant {
+    fn receive(
+        &mut self,
+        target: &Target,
+        origin: &str,
+        status: u16,
+        body: &[u8],
+        now: u64,
+    ) -> Result<Reply> {
+        let event = self.flow.receive(status, body, now);
+        self.retry = None;
+        self.timeout_retries = 0;
         match event {
             Ok(Event::Interaction {
                 presentation,
@@ -281,28 +348,24 @@ impl Owner {
                 ..
             }) => {
                 let redirect = presentation.redirect.ok_or("missing interactive URL")?;
-                let Some(redirect) = browser_interaction(&redirect, &self.origin) else {
-                    self.flows.remove(&session);
+                let Some(redirect) = browser_interaction(&redirect, origin) else {
                     return Ok(Reply::Refused);
                 };
-                grant.wait = not_before;
-                grant.redirect = Some(redirect.clone());
+                self.wait = not_before;
+                self.redirect = Some(redirect.clone());
                 Ok(Reply::Interaction { redirect })
             }
             Ok(Event::Pending { not_before }) => {
-                grant.wait = not_before;
+                self.wait = not_before;
                 Ok(Reply::Pending)
             }
-            Ok(Event::Tokens { tokens }) if matches!(tokens.as_slice(),[t] if t.index==0 && !t.token.is_bearer() && t.token.access.as_slice()==std::slice::from_ref(&self.right)) =>
+            Ok(Event::Tokens { tokens }) if matches!(tokens.as_slice(),[t] if t.index==0 && !t.token.is_bearer() && t.token.access.as_slice()==std::slice::from_ref(&target.right)) =>
             {
-                grant.issued = true;
-                grant.redirect = None;
+                self.issued = true;
+                self.redirect = None;
                 Ok(Reply::Ready)
             }
-            _ => {
-                self.flows.remove(&session);
-                Ok(Reply::Refused)
-            }
+            _ => Ok(Reply::Refused),
         }
     }
 }
@@ -379,3 +442,6 @@ pub(super) fn start(directory: &Path) -> Result<()> {
         })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

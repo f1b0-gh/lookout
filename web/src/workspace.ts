@@ -16,6 +16,7 @@ export type DetectrFinding = {
     model_revision: string; classes: Record<string, number> }[];
   advice_has_more: boolean;
   site?: string;
+  source_event_path?: string;
 };
 export type Alert = { detectr?: DetectrFinding | null; id: string; team_id?: string; title: string; source: string; external_id: string; revision: string; observed_at: string; context: string | null;
   cases: { id: string; title: string; status: string; revision: number; created_at?: string }[] };
@@ -43,12 +44,27 @@ export type AppliedProposal = {id:string;from:string;to:string;sql:string;expire
 export type SearchReceipt = {id:string;revision:number;request_key:string;deleted:boolean};
 type Mutation = { kind: 'case' | 'evidence' | 'question' | 'search' | 'search-delete'; path: string; body: string; team?:string };
 type SiteGrant = {state:'required'|'checking'|'pending'|'ready'} | {state:'interaction';redirect:string};
-export type State = { siteGrant: SiteGrant | null; ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
+export function sourcePath(alert: Pick<Alert, 'id' | 'detectr'> | undefined): string | null {
+  const occurrence = alert?.detectr?.source_event_id;
+  if (!alert?.detectr?.site || !occurrence || !/^[0-9a-f]{64}$/.test(occurrence)
+      || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(alert.id)) return null;
+  const path = `/api/alerts/${alert.id}/source-events/${occurrence}`;
+  return alert.detectr.source_event_path === path ? path : null;
+}
+
+function publicInteraction(raw: string): string {
+  const interaction = /^https:\/\/(?:gnap|home)\.gnappy\.org(\/gnap\/interact\/[0-9a-f]{64})$/.exec(raw);
+  if (!interaction || interaction[0] !== raw)
+    throw new Failure('invalid', 'The access request returned an invalid interaction.');
+  return 'https://home.gnappy.org' + interaction[1];
+}
+
+export type State = { sourceGrant: SiteGrant | null; sourceContent: string | null; siteGrant: SiteGrant | null; ready: boolean; logoutPending: boolean; session: Session | null; alerts: Alert[]; selectedAlertId: string | null; selectionVersion:number; case: Case | null;
   execution: Execution | null; evidence: Evidence | null; saved: Saved | null;
   catalogue:Catalogue|null;sqlProposal:SqlProposal|null;appliedProposal:AppliedProposal|null;
   savedSearches:SavedSearch[];searchNextAfter:string|null;loadedSearch:SavedSearch|null;searchReceipt:SearchReceipt|null;
   pendingQueryId:string|null; recoveredAttempt:Attempt|null; questionSaved:{id:string;revision:number;request_key:string}|null; busy: boolean; notice: Notice | null; pending: Mutation | null; createdCaseId: string | null };
-const empty = (): State => ({ siteGrant: null, ready: false, logoutPending: false, session: null, alerts: [], selectedAlertId: null, selectionVersion:0, case: null, execution: null,
+const empty = (): State => ({ sourceGrant:null, sourceContent:null, siteGrant: null, ready: false, logoutPending: false, session: null, alerts: [], selectedAlertId: null, selectionVersion:0, case: null, execution: null,
   evidence: null, saved: null, savedSearches:[],searchNextAfter:null,loadedSearch:null,searchReceipt:null,catalogue:null,sqlProposal:null,appliedProposal:null, pendingQueryId:null, recoveredAttempt:null, questionSaved:null, busy: false, notice: null, pending: null, createdCaseId: null });
 const canonicalId = (id: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
 class Failure extends Error {
@@ -163,6 +179,15 @@ export class Workspace {
       if (value.error === 'outcome_unknown') throw new Failure('unknown', 'Confirmation was lost. The operation may have been saved.');
       if (value.error === 'authority_changed') throw new Failure('denied', 'Permissions changed. Reload access before reopening this case.', true);
       if (response.status === 403) {
+        const source = sourcePath(this.state.alerts.find(alert => alert.id === this.state.selectedAlertId));
+        if (source && (path === source || path.startsWith(source + '/grant/'))) {
+          const previous = this.state.sourceGrant;
+          const state = value.error === 'site_grant_required' ? {state:'required' as const}
+            : value.error === 'site_grant_pending' ? (previous?.state === 'interaction' ? previous : {state:'pending' as const})
+            : null;
+          this.#update({sourceGrant:state, sourceContent:null});
+          if (state) throw new Failure('info', state.state === 'required' ? 'Request access to read this source log.' : 'Source log approval is pending.');
+        }
         if (path === '/api/site-grant/continue' && value.error === 'site_grant_required') {
           this.#update({siteGrant:{state:'required'}});
           throw new Failure('denied','There is no current access request. Select Request site alert access to continue.');
@@ -219,6 +244,42 @@ export class Workspace {
       }
     }
   }
+  async openSourceEvent() {
+    await this.#run(async generation => {
+      const alert = this.state.alerts.find(alert => alert.id === this.state.selectedAlertId);
+      const path = sourcePath(alert);
+      if (!path || !alert) return;
+      this.#update({sourceContent:null});
+      const result = await this.#request<{alert_id:string;source_event_id:string;content:string}>(path, generation);
+      if (result.alert_id !== alert.id || result.source_event_id !== alert.detectr?.source_event_id ||
+          typeof result.content !== 'string' || !result.content.length)
+        throw new Failure('invalid', 'The source log does not match the selected alert.');
+      this.#update({sourceContent:result.content, sourceGrant:null});
+    });
+  }
+  async sourceGrantCommand(action:'start'|'continue') {
+    let ready = false;
+    await this.#run(async generation => {
+      const path = sourcePath(this.state.alerts.find(alert => alert.id === this.state.selectedAlertId));
+      if (!path) return;
+      let grant: SiteGrant;
+      try {
+        grant = await this.#request<SiteGrant>(path+'/grant/'+action, generation, '');
+      } catch (error) {
+        if (!(error instanceof Failure) || !['unknown','unavailable'].includes(error.notice.kind)) throw error;
+        if (!this.state.sourceGrant || this.state.sourceGrant.state === 'required') {
+          this.#update({sourceGrant:{state:'checking'}});
+        }
+        throw new Failure('unavailable','Lookout could not confirm the source log request. Select Check source log approval to check the same request.');
+      }
+      if (grant.state === 'interaction') grant.redirect = publicInteraction(grant.redirect);
+      else if (grant.state !== 'ready' && grant.state !== 'pending') throw new Failure('invalid','Invalid source log approval status.');
+      ready = grant.state === 'ready';
+      const previous = this.state.sourceGrant;
+      this.#update({sourceGrant:ready ? null : grant.state === 'pending' && previous?.state === 'interaction' ? previous : grant});
+    });
+    if (ready) await this.openSourceEvent();
+  }
   async requestSiteGrant() {
     await this.siteGrantCommand('start');
   }
@@ -232,10 +293,7 @@ export class Workspace {
       this.#stopSiteGrantPolling();
       const grant = await this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
       if (grant.state === 'interaction') {
-        const interaction = /^https:\/\/(?:gnap|home)\.gnappy\.org(\/gnap\/interact\/[0-9a-f]{64})$/.exec(grant.redirect);
-        if (!interaction || interaction[0] !== grant.redirect)
-          throw new Failure('invalid','The access request returned an invalid interaction.');
-        grant.redirect = 'https://home.gnappy.org' + interaction[1];
+        grant.redirect = publicInteraction(grant.redirect);
       } else if (grant.state !== 'ready' && grant.state !== 'pending') {
         throw new Failure('unavailable','The access request is unavailable.');
       }
@@ -253,6 +311,7 @@ export class Workspace {
   }
   async connect() {
     if (this.state.busy) { this.#reconnectRequested = true; return; }
+    this.#update({sourceContent:null});
     const firstVisit = !this.state.ready && !this.state.session;
     await this.#run(async generation => {
       let session: Session;
@@ -269,7 +328,9 @@ export class Workspace {
         || this.state.session.subject !== session.subject || this.state.session.issuer !== session.issuer);
       if (changed) this.#update({ ...empty(), busy: true });
       this.#update({ session });
-      this.#update({ alerts: await this.#request<Alert[]>('/api/alerts', generation), siteGrant:null });
+      const alerts = await this.#request<Alert[]>('/api/alerts', generation);
+      const selectedPath = (rows: Alert[]) => sourcePath(rows.find(row => row.id === this.state.selectedAlertId));
+      this.#update({ alerts, siteGrant:null, sourceGrant:selectedPath(alerts) && selectedPath(alerts) === selectedPath(this.state.alerts) ? this.state.sourceGrant : null });
       this.#stopSiteGrantPolling();
       const open = this.state.case;
       if (open?.alert.detectr) {
@@ -315,7 +376,7 @@ export class Workspace {
   selectAlert(id: string) {
     if (!this.state.session || this.state.busy || this.state.pending || !this.state.alerts.some(a=>a.id===id)) return;
     if(!this.state.case && this.state.selectedAlertId===id) return;
-    this.#update({selectedAlertId:id,selectionVersion:this.state.selectionVersion+1,case:null,execution:null,evidence:null,saved:null,pendingQueryId:null,
+    this.#update({selectedAlertId:id,sourceGrant:null,sourceContent:null,selectionVersion:this.state.selectionVersion+1,case:null,execution:null,evidence:null,saved:null,pendingQueryId:null,
       recoveredAttempt:null,questionSaved:null,createdCaseId:null,notice:null,savedSearches:[],searchNextAfter:null,loadedSearch:null,searchReceipt:null,catalogue:null,sqlProposal:null,appliedProposal:null});
   }
   async saveInvestigation() {

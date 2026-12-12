@@ -332,7 +332,9 @@ impl Service {
                 return Err(error(403, "denied"));
             }
             if let Some(browser) = &site.browser
-                && let Some(reply) = browser.prepare(&self.auth, &session, &mut request).await?
+                && let Some(reply) = browser
+                    .prepare(&self.auth, &session, &mut request, site.source_path())
+                    .await?
             {
                 return Ok(reply);
             }

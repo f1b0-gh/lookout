@@ -17,7 +17,9 @@ use std::{
 mod agent;
 mod browser;
 mod custody;
+mod routes;
 use custody::{public_key, signing_key};
+use routes::{ALERT_BINDING, AUDIENCE, AUTHORITY, Route, canonical_uuid};
 
 const POP: &[u8] = b"GNAP-Application-Enrollment-PoP-v1\0";
 const REFRESH: &[u8] = b"GNAP-Application-Enrollment-Refresh-v1\0";
@@ -55,7 +57,7 @@ struct SiteBinding {
 }
 
 impl Slot {
-    fn validate(&self, tenant: &str, role: Role) -> Result<()> {
+    fn validate(&self, tenant: &str, role: Role) -> Result<Route<'_>> {
         let identifiers = [
             &self.id,
             &self.site,
@@ -73,8 +75,6 @@ impl Slot {
             || identifiers
                 .iter()
                 .any(|id| id.is_empty() || id.len() > 255 || id.chars().any(char::is_control))
-            || self.binding.resource_id
-                != format!("lookout:tenant:{tenant}:site:{}:alerts", self.site)
         {
             return Err("invalid Lookout holder assignment".into());
         }
@@ -88,7 +88,7 @@ impl Slot {
         {
             return Err("invalid Lookout holder audience".into());
         }
-        Ok(())
+        Route::for_slot(self, tenant)
     }
 }
 
@@ -131,16 +131,7 @@ fn nonce(value: &str) -> Result<()> {
 
 impl Assignment {
     fn credential(&self) -> Result<(lo_appkey::Binding, lo_sig::SigningKey, Option<String>)> {
-        let uid = self.deployment_uid.as_bytes();
-        if uid.len() != 36
-            || uid.iter().enumerate().any(|(i, b)| {
-                if [8, 13, 18, 23].contains(&i) {
-                    *b != b'-'
-                } else {
-                    !b.is_ascii_digit() && !(b'a'..=b'f').contains(b)
-                }
-            })
-        {
+        if !canonical_uuid(&self.deployment_uid) {
             return Err("invalid holder deployment UID".into());
         }
         let (trust, scalar, alias) = match &self.custody {
@@ -149,7 +140,7 @@ impl Assignment {
                 (appkeys::trusted(trust, DOMAIN)?, scalar_file.clone(), None)
             }
             Custody::ResourceServer { server_config } => {
-                self.slot.validate(&self.tenant, Role::ResourceServer)?;
+                let route = self.slot.validate(&self.tenant, Role::ResourceServer)?;
                 let config: Config = files::decode(&server_config.read(LIMIT)?)?;
                 config.validate()?;
                 let site_file = config
@@ -157,6 +148,9 @@ impl Assignment {
                     .or(config.site_alerts_staging_file)
                     .ok_or("Lookout host has no site alert profile")?;
                 let profile: Profile = files::decode(&private_read(&site_file)?)?;
+                if !route.matches_profile(&self.slot, &self.tenant, &profile) {
+                    return Err("Lookout RS registration and assignment differ".into());
+                }
                 let Presenter::Appkey { trust, scalar_file } = profile.presenter else {
                     return Err("an enrolled Lookout RS AppKey is required".into());
                 };
@@ -165,14 +159,9 @@ impl Assignment {
                 };
                 let presenter = appkeys::trusted(&trust, DOMAIN)?;
                 let applicant = appkeys::trusted(&applicant, DOMAIN)?;
-                if profile.authority_origin != "https://gnap.gnappy.org"
+                if profile.authority_origin != AUTHORITY
                     || profile.applicant_issuer != config.issuer
-                    || profile
-                        .reviewed_binding_id
-                        .as_ref()
-                        .is_some_and(|id| id != &self.slot.binding.binding_id)
                     || profile.resource_uri != format!("{}/api/alerts", self.slot.binding.audience)
-                    || profile.resource_id != self.slot.binding.resource_id
                     || profile.audience != self.slot.binding.audience
                     || profile.resource_server.is_empty()
                     || presenter.binding().public_key() == applicant.binding().public_key()
