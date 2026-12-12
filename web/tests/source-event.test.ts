@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Workspace, sourcePath, type Alert } from '../src/workspace.ts';
+
+const id = '00000000-0000-0000-0000-000000000001';
+const event = 'a'.repeat(64);
+const path = `/api/alerts/${id}/source-events/${event}`;
+test('opening a source requires its own approval and binds the returned log to the selected alert', async () => {
+  const calls: string[] = [];
+  let approved = false;
+  const fetcher = async (target: RequestInfo | URL, init?: RequestInit) => {
+    const route = String(target);
+    calls.push(route);
+    if (route === '/auth/session') return Response.json({issuer:'realm',subject:'alice',csrf:'csrf',expires_at:Date.now()/1000+300});
+    if (route === '/api/alerts') return Response.json([{id,detectr:{site:'A1',source_event_id:event,source_event_path:path}}]);
+    if (route === path) return approved
+      ? Response.json({alert_id:id,source_event_id:event,content:'<Event>test data</Event>'})
+      : Response.json({error:'site_grant_required'}, {status:403});
+    assert.equal(init?.method, 'POST');
+    if (route === path + '/grant/start') return Response.json({state:'interaction', redirect:'https://gnap.gnappy.org/gnap/interact/'+'b'.repeat(64)});
+    assert.equal(route, path + '/grant/continue');
+    approved = true;
+    return Response.json({state:'ready'});
+  };
+  const app = new Workspace(fetcher);
+  try {
+    await app.connect(); app.selectAlert(id);
+    await app.openSourceEvent();
+    assert.equal(app.state.sourceGrant?.state, 'required');
+    await app.sourceGrantCommand('start');
+    assert.equal(app.state.sourceGrant?.state, 'interaction');
+    await app.sourceGrantCommand('continue');
+    assert.equal(app.state.sourceContent, '<Event>test data</Event>');
+    assert.deepEqual(calls, ['/auth/session','/api/alerts',path,path+'/grant/start',path+'/grant/continue',path]);
+    app.expire();
+    assert.equal(app.state.sourceContent, null);
+  } finally {app.dispose();}
+});
+
+test('the card accepts only its exact server-provided relative path', () => {
+  const alert = {id,detectr:{site:'A1',source_event_id:event,source_event_path:path}} as Alert;
+  assert.equal(sourcePath(alert),path);
+  for (const candidate of [undefined, 'https://other.invalid/'+path, path+'?site=A2',
+        path+'/grant/start', path.replace(id,'00000000-0000-0000-0000-000000000002'), path.replace(event,'f'.repeat(64))]) {
+    assert.equal(sourcePath({...alert,detectr:{...alert.detectr!,source_event_path:candidate}}),null);
+  }
+});

@@ -1,0 +1,136 @@
+use super::super::tests::{ALERT_ID, site_assignment};
+use super::*;
+use serde_json::Value;
+
+#[tokio::test]
+async fn separate_grants_for_one_session_sign_only_the_appointed_source_uri() {
+    let at = clock().unwrap();
+    let scalar = [0x27; 48];
+    let key = lo_sig::SigningKey::es384("test", scalar).unwrap();
+    let binding = lo_appkey::Binding::es384(
+        lo_kernel::Aid([8; 32]),
+        lo_appkey::Purpose::Application,
+        DOMAIN,
+        0,
+        at - 60,
+        at + 600,
+        key.public_key().try_into().unwrap(),
+    )
+    .unwrap();
+    let signer = SoftwareSigner::from_es384_scalar(&scalar, &binding.encode()).unwrap();
+    let verifier = lo_sig::VerificationKey::es384(&signer.key_id(), key.public_key()).unwrap();
+    let target = |source, digit: &str| {
+        Target::new(
+            &serde_json::from_value(site_assignment(source)).unwrap(),
+            &format!("rr1:{}", digit.repeat(64)),
+        )
+        .unwrap()
+    };
+    let mut owner = Owner {
+        signer,
+        origin: AUTHORITY.into(),
+        http: HttpTransport::new(HttpOptions::default()).unwrap(),
+        alerts: target(false, "1"),
+        source: Some(target(true, "2")),
+        flows: BTreeMap::new(),
+    };
+    let session = "c".repeat(64);
+    let path = format!("/api/alerts/{ALERT_ID}/source-events/{}", "b".repeat(64));
+    let read = |selected: Option<&str>| HolderRequest {
+        session: session.clone(),
+        operation: Operation::Read,
+        source_event: selected.map(str::to_owned),
+    };
+    let mut alerts = owner.begin(&owner.alerts, at).unwrap();
+    let issued = |right: &Access, token| {
+        serde_json::to_vec(&json!({
+            "access_token":{"value":token, "access":[right],"expires_in":120}
+        }))
+        .unwrap()
+    };
+    assert!(matches!(
+        alerts
+            .receive(
+                &owner.alerts,
+                AUTHORITY,
+                200,
+                &issued(&owner.alerts.right, "inbox"),
+                at
+            )
+            .unwrap(),
+        Reply::Ready
+    ));
+    owner.flows.insert((session.clone(), Scope::Alerts), alerts);
+    assert!(matches!(
+        owner.dispatch(read(Some(&path))).await.unwrap(),
+        Reply::Required
+    ));
+
+    let target = owner.source.as_ref().unwrap();
+    let mut wrong = owner.begin(target, at).unwrap();
+    assert!(matches!(
+        wrong
+            .receive(
+                target,
+                AUTHORITY,
+                200,
+                &issued(&owner.alerts.right, "inbox"),
+                at
+            )
+            .unwrap(),
+        Reply::Refused
+    ));
+    let mut grant = owner.begin(target, at).unwrap();
+    let request = &grant.retry.as_ref().unwrap().envelope().body;
+    assert_eq!(
+        serde_json::from_slice::<Value>(request).unwrap()["access_token"]["access"],
+        json!([target.reference])
+    );
+    assert!(matches!(
+        grant
+            .receive(target, AUTHORITY, 200, &issued(&target.right, "event"), at)
+            .unwrap(),
+        Reply::Ready
+    ));
+    owner.flows.insert((session.clone(), Scope::Source), grant);
+
+    assert!(matches!(
+        owner
+            .dispatch(read(Some(&(path.clone() + "?x"))))
+            .await
+            .unwrap(),
+        Reply::Refused
+    ));
+    assert!(matches!(
+        owner
+            .dispatch(read(Some(
+                &path.replace(ALERT_ID, "bbbbbbbb-1020-4030-8040-05060708090a")
+            )))
+            .await
+            .unwrap(),
+        Reply::Refused
+    ));
+    let Reply::Proof { headers } = owner.dispatch(read(Some(&path))).await.unwrap() else {
+        panic!("source proof required")
+    };
+    let headers: BTreeMap<_, _> = headers.into_iter().collect();
+    assert_eq!(headers["authorization"], "GNAP event");
+    let limits = lo_sig::Limits::default();
+    let wire = &headers["signature-input"];
+    let input =
+        lo_sig::SignatureInput::parse(wire, wire.split_once('=').unwrap().0, &limits).unwrap();
+    let verify = |target: &str| {
+        let mut message =
+            lo_sig::Message::request("GET", "https", "home.gnappy.org", target).unwrap();
+        for (name, value) in &headers {
+            message.add_header(name, value.as_bytes()).unwrap();
+        }
+        lo_sig::verify_crypto(&message, &input, &headers["signature"], &verifier, &limits)
+    };
+    assert!(verify(&format!("/lookout{path}")).is_ok());
+    assert!(verify("/lookout/api/alerts").is_err());
+    let Reply::Proof { headers } = owner.dispatch(read(None)).await.unwrap() else {
+        panic!("inbox proof required")
+    };
+    assert!(headers.contains(&("authorization".into(), "GNAP inbox".into())));
+}

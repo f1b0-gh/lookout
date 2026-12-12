@@ -12,7 +12,7 @@ import GuardExplanation from './GuardExplanation';
 import SourceObservation from './SourceObservation';
 import { observationWindow } from '../exploration';
 import { pivot, type Draft } from '../pivots';
-import { Workspace as Controller, type State, type Alert, type DetectrFinding, type Execution, type Evidence, type Row } from '../workspace';
+import { Workspace as Controller, sourcePath, type State, type Alert, type DetectrFinding, type Execution, type Evidence, type Row } from '../workspace';
 
 const time = (value: string) => {
   const date = new Date(value);
@@ -159,7 +159,21 @@ function SignedIn(props: { app: Controller; state: () => State }) {
       <Show when={scope()} keyed fallback={<section class="start"><h1>Select an alert</h1><p>Explore its context and follow the evidence.</p></section>}>
         {(_scope)=> <Show when={active()?.detectr?.site} fallback={<AlertWorkspace app={props.app} state={props.state} blocked={blocked} />}>
           {site => <section class="case-heading"><h1>{active()?.title}</h1><p>{site()}<Show when={props.state().alerts.find(a=>a.id===active()?.id)?.observed_at}>{at => <> · {time(at())}</>}</Show></p>
-            <p>Publication <code>{active()?.detectr?.publication_id}</code></p></section>}
+            <p>Publication <code>{active()?.detectr?.publication_id}</code></p>
+            <Show when={sourcePath(active())}>{path => <section aria-label="Source log">
+              <a href={'.'+path()} onClick={e=>{e.preventDefault();void props.app.openSourceEvent();}}>Open source log</a>
+              <Show when={props.state().sourceGrant}>{grant => <div class="site-access">
+                <Show when={grant().state === 'required' || grant().state === 'pending'}>
+                  <button disabled={blocked()} type="button" onClick={()=>void props.app.sourceGrantCommand('start')}>Request source log access</button>
+                </Show>
+                <Show when={grant().state === 'interaction' && (grant() as {redirect:string}).redirect}>{href =>
+                  <a href={href()} target="_blank" rel="noopener noreferrer">Open source log access request</a>}</Show>
+                <Show when={grant().state !== 'required'}>
+                  <button disabled={blocked()} type="button" onClick={()=>void props.app.sourceGrantCommand('continue')}>Check source log approval</button>
+                </Show>
+              </div>}</Show>
+              <Show when={props.state().sourceContent}>{content => <pre>{content()}</pre>}</Show>
+            </section>}</Show></section>}
         </Show>}
       </Show>
     </div>

@@ -248,13 +248,23 @@ async fn read(
     seq: u64,
     path: &str,
 ) -> Result<(u16, Vec<u8>)> {
+    read_with_token(origin, session, signer, seq, path, "fixture-bound-token").await
+}
+async fn read_with_token(
+    origin: &str,
+    session: &lookout_auth::Session,
+    signer: &SoftwareSigner,
+    seq: u64,
+    path: &str,
+    token: &str,
+) -> Result<(u16, Vec<u8>)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let address = origin.strip_prefix("http://").ok_or("loopback reader")?;
     let public = format!("{AUDIENCE}{path}");
     let target = RequestEnvelope::new(
         "GET",
         &public,
-        vec![("authorization".into(), b"GNAP fixture-bound-token".to_vec())],
+        vec![("authorization".into(), format!("GNAP {token}").into_bytes())],
         vec![],
     )?;
     let at = now();
@@ -361,7 +371,16 @@ async fn exercise() -> Result<()> {
     let (holder, verifier) = credential(0x31, replay.clone())?;
     let (presenter, rs_verifier) = credential(0x42, replay.clone())?;
     let (foreign_key, _) = credential(0x53, replay)?;
+    let parent: String = admin.query_one(
+        "SELECT alert_id::text FROM lookout.detectr_alert_overview WHERE finding->>'publication_id'=$1",
+        &[&adopted["publication_id"].as_str().ok_or("publication id")?],
+    ).await?.get(0);
+    let occurrence = adopted["source_event_id"].as_str().ok_or("occurrence")?;
+    let event_path = format!("/api/alerts/{parent}/source-events/{occurrence}");
+    let log = "<Event>Synthetic source fixture</Event>";
     let decision = Arc::new(Decision {
+        source_uri: format!("{AUDIENCE}{event_path}"),
+        source_resource: format!("{RESOURCE}:{parent}:source-event:{occurrence}"),
         mode: AtomicU8::new(ALLOW),
         observations: Default::default(),
         issuer: issuer.clone(),
@@ -422,12 +441,15 @@ async fn exercise() -> Result<()> {
             host,
             lookout_api::Database::loopback(address, config)?,
         )
-        .with_reviewed_site(lookout_api::ReviewedSite::new(
-            reader,
-            issuer,
-            BINDING.into(),
-            ALIAS.into(),
-        )),
+        .with_reviewed_site(
+            lookout_api::ReviewedSite::new(reader, issuer, BINDING.into(), ALIAS.into())
+                .with_source_event(
+                    parent.clone(),
+                    occurrence.into(),
+                    SOURCE_BINDING.into(),
+                    log.into(),
+                )?,
+        ),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
@@ -447,6 +469,62 @@ async fn exercise() -> Result<()> {
     );
     assert_eq!(rows[0]["detectr"]["site"], "site-a1");
     assert!(!String::from_utf8_lossy(&bytes).contains(foreign["publication_id"].as_str().unwrap()));
+    assert_eq!(rows[0]["detectr"]["source_event_path"], event_path);
+    assert!(!String::from_utf8_lossy(&bytes).contains(log));
+    for (seq, path, token, account, key) in [
+        (
+            10,
+            event_path.as_str(),
+            "fixture-bound-token",
+            &alice,
+            &holder,
+        ),
+        (11, path, SOURCE_TOKEN, &alice, &holder),
+        (12, event_path.as_str(), SOURCE_TOKEN, &bob, &holder),
+        (13, event_path.as_str(), SOURCE_TOKEN, &alice, &foreign_key),
+        (
+            14,
+            "/api/alerts/wrong/source-events/other",
+            SOURCE_TOKEN,
+            &alice,
+            &holder,
+        ),
+    ] {
+        let (status, body) = read_with_token(&origin, account, key, seq, path, token).await?;
+        assert_eq!(status, 403);
+        assert!(!String::from_utf8_lossy(&body).contains(log));
+    }
+    let (status, body) =
+        read_with_token(&origin, &alice, &holder, 15, &event_path, SOURCE_TOKEN).await?;
+    assert_eq!(status, 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&body)?,
+        json!({"alert_id":parent, "source_event_id":occurrence,"content":log})
+    );
+    admin
+        .execute(
+            "UPDATE lookout.registry_tenant SET active=false WHERE tenant='A'",
+            &[],
+        )
+        .await?;
+    let (status, body) =
+        read_with_token(&origin, &alice, &holder, 17, &event_path, SOURCE_TOKEN).await?;
+    assert_eq!(status, 403);
+    assert!(!String::from_utf8_lossy(&body).contains(log));
+    admin
+        .execute(
+            "UPDATE lookout.registry_tenant SET active=true WHERE tenant='A'",
+            &[],
+        )
+        .await?;
+    decision.mode.store(WITHDRAWN, Ordering::SeqCst);
+    assert_eq!(
+        read_with_token(&origin, &alice, &holder, 16, &event_path, SOURCE_TOKEN)
+            .await?
+            .0,
+        403
+    );
+    decision.mode.store(ALLOW, Ordering::SeqCst);
     admin
         .batch_execute("REVOKE EXECUTE ON FUNCTION lookout.retain_active_site_route(text) FROM lookout_review_fixture")
         .await?;

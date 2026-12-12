@@ -36,8 +36,19 @@ struct Profile {
     reviewed_binding_id: Option<String>,
     #[serde(default)]
     browser_socket: Option<PathBuf>,
+    #[serde(default)]
+    source_event: Option<SourceEventProfile>,
     presenter: Presenter,
     holder: Holder,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceEventProfile {
+    binding_id: String,
+    alert_id: String,
+    source_event_id: String,
+    file: PathBuf,
+    sha256: String,
 }
 #[derive(Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -95,7 +106,9 @@ pub(crate) fn load(path: &Path, config: &Config, store: Arc<SlateGnapStore>) -> 
         )
         .into());
     }
-    if profile.browser_socket.is_some() && profile.reviewed_binding_id.is_none() {
+    if (profile.browser_socket.is_some() || profile.source_event.is_some())
+        && profile.reviewed_binding_id.is_none()
+    {
         return Err("site browser requires the reviewed authorization profile".into());
     }
     let origin = url::Url::parse(&profile.authority_origin)?;
@@ -188,6 +201,21 @@ pub(crate) fn load(path: &Path, config: &Config, store: Arc<SlateGnapStore>) -> 
                 binding,
                 profile.resource_server,
             );
+            if let Some(event) = profile.source_event {
+                let pin = PinnedFile {
+                    path: event.file,
+                    sha256: hex::decode(event.sha256)?
+                        .try_into()
+                        .map_err(|_| "invalid source event digest")?,
+                };
+                let content = String::from_utf8(pin.read(1_048_576)?)?;
+                site = site.with_source_event(
+                    event.alert_id,
+                    event.source_event_id,
+                    event.binding_id,
+                    content,
+                )?;
+            }
             if let Some(path) = profile.browser_socket {
                 site = site.with_browser(lookout_api::site_browser::SiteBrowser::new(&path)?);
             }
