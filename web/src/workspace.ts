@@ -70,6 +70,7 @@ export class Workspace {
   #generation = 0;
   #draftVersion = 0;
   #reconnectRequested = false;
+  #siteGrantTimer?: ReturnType<typeof setTimeout>;
   #controller = new AbortController();
   #listeners = new Set<(state: State) => void>();
   #sessionChanges?: BroadcastChannel;
@@ -91,7 +92,24 @@ export class Workspace {
     this.state = { ...this.state, ...patch };
     for (const listener of this.#listeners) listener(this.state);
   }
+  #stopSiteGrantPolling() {
+    clearTimeout(this.#siteGrantTimer);
+    this.#siteGrantTimer = undefined;
+  }
+  #scheduleSiteGrantCheck() {
+    this.#stopSiteGrantPolling();
+    const generation = this.#generation;
+    this.#siteGrantTimer = setTimeout(() => {
+      this.#siteGrantTimer = undefined;
+      if (generation !== this.#generation || !this.state.session ||
+          !['interaction', 'pending'].includes(this.state.siteGrant?.state ?? '')) return;
+      if (this.state.session.expires_at * 1000 <= Date.now()) { this.expire(); return; }
+      if (this.state.busy || this.state.pending) { this.#scheduleSiteGrantCheck(); return; }
+      void this.continueSiteGrant();
+    }, 5000);
+  }
   #clear() {
+    this.#stopSiteGrantPolling();
     this.#generation++;
     this.#reconnectRequested = false;
     this.#controller.abort();
@@ -137,6 +155,8 @@ export class Workspace {
             : value.error === 'site_grant_pending'
               ? (this.state.siteGrant?.state === 'interaction' ? this.state.siteGrant : {state:'pending'}) : null;
           this.#update({...empty(),session:this.state.session,ready:true,busy:true,siteGrant});
+          if (siteGrant && siteGrant.state !== 'required') this.#scheduleSiteGrantCheck();
+          else this.#stopSiteGrantPolling();
           if (siteGrant) throw new Failure('denied', siteGrant.state === 'required'
             ? 'Reading these alerts requires a site access grant.' : 'Your site access request is awaiting approval.');
         }
@@ -189,14 +209,8 @@ export class Workspace {
     let ready = false;
     await this.#run(async generation => {
       if (!this.state.session) return;
-      const submit = () => this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
-      let grant = await submit();
-      if (grant.state === 'pending' && action === 'continue') {
-        this.#update({notice:{kind:'info',message:'Approval is pending. Checking again in five seconds.'}});
-        await new Promise(resolve => setTimeout(resolve, 5000));
-        if (generation !== this.#generation) return;
-        grant = await submit();
-      }
+      this.#stopSiteGrantPolling();
+      const grant = await this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
       if (grant.state === 'interaction') {
         const interaction = /^https:\/\/(?:gnap|home)\.gnappy\.org(\/gnap\/interact\/[0-9a-f]{64})$/.exec(grant.redirect);
         if (!interaction || interaction[0] !== grant.redirect)
@@ -208,8 +222,10 @@ export class Workspace {
       ready = grant.state === 'ready';
       const previous = this.state.siteGrant;
       const view = grant.state === 'pending' && previous?.state === 'interaction' ? previous : grant;
-      this.#update({siteGrant:ready ? null : view, notice:grant.state === 'pending'
-        ? {kind:'info',message:'Approval is still pending. Open the access request to approve it, then check again.'} : null});
+      this.#update({siteGrant:ready ? null : view, notice:ready ? null : {kind:'info',message:view.state === 'interaction'
+        ? 'Open the access request and approve it with your Lookout account. This inbox checks again automatically.'
+        : 'Approval is pending. Select Show access request to reopen consent. This inbox checks again automatically.'}});
+      if (!ready) this.#scheduleSiteGrantCheck();
     });
     if (ready) await this.connect();
   }
@@ -232,6 +248,7 @@ export class Workspace {
       if (changed) this.#update({ ...empty(), busy: true });
       this.#update({ session });
       this.#update({ alerts: await this.#request<Alert[]>('/api/alerts', generation), siteGrant:null });
+      this.#stopSiteGrantPolling();
       const open = this.state.case;
       if (open?.alert.detectr) {
         try {
