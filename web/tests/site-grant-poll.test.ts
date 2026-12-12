@@ -176,3 +176,37 @@ test('a lost start followed by an absent holder request requires another user ac
   await setImmediate();
   assert.deepEqual(operations, ['/api/site-grant/start', '/api/site-grant/continue']);
 });
+
+test('persistent approval failures stop until an explicit check resumes the same grant', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let checks = 0, starts = 0, restored = false;
+  const redirect = 'https://home.gnappy.org/gnap/interact/' + 'a'.repeat(64);
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(session);
+    if (path === '/api/alerts') return restored ? Response.json([{id:'A1'}])
+      : Response.json({error:'site_grant_required'}, {status:403});
+    if (path === '/api/site-grant/start') {
+      starts++;
+      return Response.json({state:'interaction', redirect});
+    }
+    assert.equal(path, '/api/site-grant/continue');
+    checks++;
+    return restored ? Response.json({state:'ready'}) : new Response('', {status:503});
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  await app.requestSiteGrant();
+  await app.continueSiteGrant();
+  for (let i=0; i<10; i++) {
+    t.mock.timers.tick(5000);
+    await setImmediate();
+  }
+  assert.equal(checks, 2);
+  assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect});
+  assert.equal(app.state.alerts.length, 0);
+  assert.match(app.state.notice?.message ?? '', /Select Check approval/);
+  restored = true;
+  await app.continueSiteGrant();
+  assert.deepEqual(app.state.alerts.map(alert => alert.id), ['A1']);
+  assert.deepEqual({starts,checks}, {starts:1,checks:3});
+});
