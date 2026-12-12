@@ -32,6 +32,7 @@ fn test_owner(origin: String, http: HttpTransport) -> (Owner, lo_sig::Verificati
         alerts: target(false, "1"),
         source: Some(target(true, "2")),
         flows: BTreeMap::new(),
+        cooldowns: BTreeMap::new(),
     };
     (owner, verifier)
 }
@@ -169,3 +170,45 @@ fn management_reference_selects_only_token_zero_on_the_enrolled_authority() {
 }
 
 mod management;
+
+mod quota;
+
+async fn test_authority() -> (
+    tokio::net::TcpListener,
+    tokio_rustls::TlsAcceptor,
+    String,
+    HttpTransport,
+) {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::sync::Arc;
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
+        .unwrap()
+        .self_signed(&key)
+        .unwrap();
+    let pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        STANDARD.encode(cert.der())
+    );
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS13])
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![cert.der().clone()],
+        rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+    )
+    .unwrap();
+    let http = HttpTransport::new_pinned(HttpOptions {
+        ca_pem: Some(pem.into_bytes()),
+        timeout: Duration::from_secs(5),
+        response_limit: 4096,
+    })
+    .unwrap();
+    (listener, Arc::new(config).into(), origin, http)
+}

@@ -166,6 +166,15 @@ Browser identity, GNAP resource rights, current
 team membership and query policy are separate boundaries. Membership checks alone
 do not authorize releasing retained evidence under a changed field policy.
 
+The site grant holder keeps separate requests for each browser session and resource scope.
+On transport throttling, the grant start and continuation routes return HTTP 429 with
+`Retry-After` in seconds and the error code `site_grant_rate_limited`. A Check
+during that interval reads the remaining delay from the holder. Once it elapses,
+the holder can retransmit the original prepared operation. A validated GNAP error
+with a replacement continuation uses the replacement URI, token and wait.
+A terminal GNAP error ends the current operation. Data reads still require an
+issued, bound access token and successful resource-server authorization.
+
 `crates/lookout-access` binds native signed GNAP grants to the original OIDC
 browser session and current policy. It requests only permitted investigation
 rights, checks the incoming session owns the grant, and retains the exact request

@@ -1,4 +1,5 @@
 //! Grant state remains in the same container as its enrolled client key.
+mod quota;
 use super::{ALERT_BINDING, AUDIENCE, AUTHORITY, Assignment, Custody, DOMAIN, Role, Route, routes};
 use crate::site_alerts::appkeys;
 use crate::{
@@ -89,6 +90,8 @@ struct Owner {
     alerts: Target,
     source: Option<Target>,
     flows: BTreeMap<(String, Scope), Grant>,
+    // A long Retry-After can outlive a grant. Retain only its deadline after grant expiry.
+    cooldowns: BTreeMap<(String, Scope), quota::Cooldown>,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -180,6 +183,7 @@ impl Owner {
             alerts: Target::new(&a, &profile.resource_reference)?,
             source,
             flows: BTreeMap::new(),
+            cooldowns: BTreeMap::new(),
         })
     }
     fn begin(&self, target: &Target, at: u64) -> Result<Grant> {
@@ -328,11 +332,25 @@ impl Owner {
                 Revocation::Available => {}
             }
         }
+        self.cooldowns
+            .retain(|_, cooldown| cooldown.remaining() > 0);
+        if !matches!(req.operation, Operation::Read)
+            && let Some(cooldown) = self.cooldowns.get(&session)
+        {
+            return Ok(Reply::RateLimited {
+                retry_after: cooldown.remaining().max(1),
+            });
+        }
         if !self.flows.contains_key(&session) {
             if !matches!(req.operation, Operation::Start) {
                 return Ok(Reply::Required);
             }
-            if self.flows.len() >= 1024 {
+            let cooldown_only = self
+                .cooldowns
+                .keys()
+                .filter(|key| !self.flows.contains_key(*key))
+                .count();
+            if self.flows.len() + cooldown_only >= 1024 {
                 return Ok(Reply::Unavailable);
             }
             self.flows.insert(session.clone(), self.begin(target, at)?);
@@ -414,6 +432,27 @@ impl Owner {
                 response.status,
                 sent.elapsed().as_millis()
             );
+            if response.status == 429 {
+                let wait = match grant.slow_down(&response, clock()?) {
+                    Ok(quota::Quota::Retry(wait)) => wait,
+                    Ok(quota::Quota::End) => {
+                        self.flows.remove(&session);
+                        0
+                    }
+                    Ok(quota::Quota::Denied) => {
+                        self.flows.remove(&session);
+                        return Ok(Reply::Refused);
+                    }
+                    Err(_) => {
+                        self.flows.remove(&session);
+                        return Ok(Reply::Unavailable);
+                    }
+                };
+                let cooldown = quota::Cooldown::from_response(&response, wait);
+                let retry_after = cooldown.remaining();
+                self.cooldowns.insert(session, cooldown);
+                return Ok(Reply::RateLimited { retry_after });
+            }
             return Ok(Reply::Unavailable);
         }
         if grant.timeout_retries > 0 && matches!(response.status, 200 | 201) {
@@ -446,6 +485,43 @@ impl Owner {
 }
 
 impl Grant {
+    fn slow_down(
+        &mut self,
+        response: &lo_gnap_client::HttpResponse,
+        now: u64,
+    ) -> Result<quota::Quota> {
+        if quota::transport_only(response) {
+            // The transport returned no GNAP decision. Preserve the exact prepared operation.
+            return Ok(quota::Quota::Retry(0));
+        }
+        let body = response.protocol_body()?;
+        let decoded = lo_gnap_core::parse_response(body)?;
+        let Err(lo_gnap_client::Error::Protocol(code)) =
+            self.flow.receive(response.status, body, now)
+        else {
+            return Err("invalid GNAP throttling response".into());
+        };
+        // A protocol error consumes this request. A validated replacement has its own token and wait.
+        self.retry = None;
+        self.timeout_retries = 0;
+        self.redirect = None;
+        match decoded.continuation {
+            Some(continuation) => {
+                let wait = continuation.wait.unwrap_or(5);
+                self.wait = now.saturating_add(wait);
+                Ok(quota::Quota::Retry(wait))
+            }
+            None if matches!(
+                code,
+                lo_gnap_core::ProtocolError::TooFast | lo_gnap_core::ProtocolError::TooManyAttempts
+            ) =>
+            {
+                Ok(quota::Quota::End)
+            }
+            None => Ok(quota::Quota::Denied),
+        }
+    }
+
     fn receive(
         &mut self,
         target: &Target,

@@ -1,7 +1,5 @@
 use super::*;
 use crate::site_alerts::commissioning::control::{Request, Response};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use std::sync::Arc;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
@@ -149,36 +147,9 @@ async fn signed_deletes(
 
 #[tokio::test]
 async fn private_control_binds_the_signed_delete_to_one_interaction_and_recovers_its_receipt() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("https://{}", listener.local_addr().unwrap());
-    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
-    let cert = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
-        .unwrap()
-        .self_signed(&key)
-        .unwrap();
-    let pem = format!(
-        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
-        STANDARD.encode(cert.der())
-    );
-    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(
-        vec![cert.der().clone()],
-        rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-    )
-    .unwrap();
-    let http = HttpTransport::new_pinned(HttpOptions {
-        ca_pem: Some(pem.into_bytes()),
-        timeout: Duration::from_secs(5),
-        response_limit: 4096,
-    })
-    .unwrap();
+    let (listener, tls, origin, http) = test_authority().await;
     let (mut owner, verifier) = test_owner(origin, http);
-    let as_server = tokio::spawn(signed_deletes(listener, Arc::new(config).into(), verifier));
+    let as_server = tokio::spawn(signed_deletes(listener, tls, verifier));
     let session = "1".repeat(64);
     let other = "2".repeat(64);
     let (ai, ar, ae) = issue(&mut owner, &session, Scope::Alerts, "a", Some(120));
