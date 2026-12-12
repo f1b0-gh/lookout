@@ -35,7 +35,7 @@ export type Evidence = { id: string; label: string; rows: Row[]; actor: { id: st
   notes: { id: string; body: string; recorded_at: string; actor: { id: string; name: string } }[];
   notes_has_more: boolean; availability: 'available' };
 export type Saved = { evidence_id: string; note_id: string; revision: number };
-export type Notice = { kind: 'denied' | 'unavailable' | 'unknown' | 'session' | 'invalid'; message: string; authorityChanged?: boolean };
+export type Notice = { kind: 'info' | 'denied' | 'unavailable' | 'unknown' | 'session' | 'invalid'; message: string; authorityChanged?: boolean };
 export type SavedSearch = {id:string;team_id:string;owner_id:string;visibility:'private'|'team';title:string;sql:string;revision:number;updated_by:string;updated_at:string};
 export type SqlProposal = {id:string|null;proposal:{kind:'candidate';sql:string;assumptions:string[]}|{kind:'needs_clarification';message:string};reference_time:string;expires_in_seconds:number;catalogue_digest:string;from:string;to:string;expiresAt:number};
 export type Catalogue = {relation:string;columns:{name:string;data_type:string}[];digest:string;generation:{available:boolean;provider:string|null}};
@@ -128,11 +128,17 @@ export class Workspace {
       if (value.error === 'outcome_unknown') throw new Failure('unknown', 'Confirmation was lost. The operation may have been saved.');
       if (value.error === 'authority_changed') throw new Failure('denied', 'Permissions changed. Reload access before reopening this case.', true);
       if (response.status === 403) {
+        if (path === '/api/site-grant/continue' && value.error === 'site_grant_required') {
+          this.#update({siteGrant:{state:'required'}});
+          throw new Failure('denied','This access request expired. Request site alert access again.');
+        }
         if (path === '/api/alerts') {
           const siteGrant: SiteGrant | null = value.error === 'site_grant_required' ? {state:'required'}
-            : value.error === 'site_grant_pending' ? {state:'pending'} : null;
+            : value.error === 'site_grant_pending'
+              ? (this.state.siteGrant?.state === 'interaction' ? this.state.siteGrant : {state:'pending'}) : null;
           this.#update({...empty(),session:this.state.session,ready:true,busy:true,siteGrant});
-          if (siteGrant) throw new Failure('denied','Reading these alerts requires a site access grant.');
+          if (siteGrant) throw new Failure('denied', siteGrant.state === 'required'
+            ? 'Reading these alerts requires a site access grant.' : 'Your site access request is awaiting approval.');
         }
         throw new Failure('denied', 'Access refused under your current permissions.');
       }
@@ -183,7 +189,14 @@ export class Workspace {
     let ready = false;
     await this.#run(async generation => {
       if (!this.state.session) return;
-      const grant = await this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
+      const submit = () => this.#request<SiteGrant>(`/api/site-grant/${action}`,generation,'');
+      let grant = await submit();
+      if (grant.state === 'pending' && action === 'continue') {
+        this.#update({notice:{kind:'info',message:'Approval is pending. Checking again in five seconds.'}});
+        await new Promise(resolve => setTimeout(resolve, 5000));
+        if (generation !== this.#generation) return;
+        grant = await submit();
+      }
       if (grant.state === 'interaction') {
         const interaction = /^https:\/\/(?:gnap|home)\.gnappy\.org(\/gnap\/interact\/[0-9a-f]{64})$/.exec(grant.redirect);
         if (!interaction || interaction[0] !== grant.redirect)
@@ -193,7 +206,10 @@ export class Workspace {
         throw new Failure('unavailable','The access request is unavailable.');
       }
       ready = grant.state === 'ready';
-      this.#update({siteGrant:ready ? null : grant});
+      const previous = this.state.siteGrant;
+      const view = grant.state === 'pending' && previous?.state === 'interaction' ? previous : grant;
+      this.#update({siteGrant:ready ? null : view, notice:grant.state === 'pending'
+        ? {kind:'info',message:'Approval is still pending. Open the access request to approve it, then check again.'} : null});
     });
     if (ready) await this.connect();
   }
@@ -215,7 +231,7 @@ export class Workspace {
         || this.state.session.subject !== session.subject || this.state.session.issuer !== session.issuer);
       if (changed) this.#update({ ...empty(), busy: true });
       this.#update({ session });
-      this.#update({ alerts: await this.#request<Alert[]>('/api/alerts', generation) });
+      this.#update({ alerts: await this.#request<Alert[]>('/api/alerts', generation), siteGrant:null });
       const open = this.state.case;
       if (open?.alert.detectr) {
         try {
@@ -501,7 +517,7 @@ export class Workspace {
         else if(command.kind==='case') this.#update({ case: null, execution: null, evidence: null, saved: null, pendingQueryId:null, recoveredAttempt:null, questionSaved:null, createdCaseId: result.id });
         const id = command.kind === 'case' ? result.id : this.state.case!.id;
         this.#update({ case: await this.#request<Case>(`/api/cases/${id}`, generation) });
-        if (command.kind === 'case') this.#update({ alerts: await this.#request<Alert[]>('/api/alerts', generation) });
+        if (command.kind === 'case') this.#update({ alerts: await this.#request<Alert[]>('/api/alerts', generation), siteGrant:null });
       } catch (error) {
         if((command.kind==='search' || command.kind==='search-delete') && error instanceof Failure && error.notice.kind==='invalid')
           throw new Failure('invalid',confirmed ? 'The save was confirmed, but the search changed again. Reload it before editing further.' : 'The search changed or the request was refused. Reload its current revision before saving your edits.');
