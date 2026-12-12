@@ -48,10 +48,13 @@ test('the card accepts only its exact server-provided relative path', () => {
 
 test('a lost source request can be checked without repeating start', async () => {
   const grantCalls: string[] = [];
+  let published = event, available = true;
   const app = new Workspace(async target => {
     const route = String(target);
     if (route === '/auth/session') return Response.json({issuer:'realm',subject:'alice',csrf:'csrf',expires_at:4102444800});
-    if (route === '/api/alerts') return Response.json([{id,detectr:{site:'A1',source_event_id:event,source_event_path:path}}]);
+    if (route === '/api/alerts') return available
+      ? Response.json([{id,detectr:{site:'A1',source_event_id:published,source_event_path:path.replace(event,published)}}])
+      : new Response(null,{status:503});
     if (route === path) return Response.json({error:'site_grant_required'}, {status:403});
     grantCalls.push(route);
     if (route.endsWith('/start')) return new Response('Service unavailable',{status:503});
@@ -63,6 +66,16 @@ test('a lost source request can be checked without repeating start', async () =>
     assert.equal(app.state.sourceGrant?.state,'checking');
     await app.sourceGrantCommand('continue');
     assert.equal(app.state.sourceGrant?.state,'interaction');
+    const interaction = app.state.sourceGrant;
+    available = false;
+    await app.connect();
+    assert.deepEqual(app.state.alerts,[]);
+    available = true;
+    await app.connect();
+    assert.deepEqual(app.state.sourceGrant,interaction);
+    published = 'e'.repeat(64);
+    await app.connect();
+    assert.equal(app.state.sourceGrant,null);
     assert.deepEqual(grantCalls,[path+'/grant/start',path+'/grant/continue']);
   } finally {app.dispose();}
 });

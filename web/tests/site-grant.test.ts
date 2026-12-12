@@ -61,6 +61,7 @@ test('a failed alert read after approval can be retried with Refresh', async t =
   assert.match(app.state.notice?.message ?? '', /alerts.*Refresh/i);
   await app.connect();
   assert.deepEqual(app.state.alerts.map(alert => alert.id), ['A1']);
+  assert.equal(app.state.notice, null);
   assert.equal(checks, 1);
 });
 
@@ -113,4 +114,64 @@ test('one check reads alerts after the holder wait and recovers an expired reque
   expired = true;
   await app.continueSiteGrant();
   assert.deepEqual(app.state.siteGrant, {state:'required'});
+  assert.deepEqual(app.state.alerts, []);
+});
+
+test('focus during Check approval shares the cold inbox read and Refresh clears its error', async t => {
+  const calls: string[] = [];
+  let approved = false, cold = true;
+  let finishCheck!: (reply: Response) => void;
+  const check = new Promise<Response>(resolve => { finishCheck = resolve; });
+  const app = new Workspace(async path => {
+    calls.push(String(path));
+    if (path === '/auth/session') return Response.json(alice);
+    if (path === '/api/site-grant/continue') return check;
+    assert.equal(path, '/api/alerts');
+    if (!approved) return Response.json({error:'site_grant_pending'}, {status:403});
+    if (cold) return new Response('Try again later', {status:503});
+    return Response.json([{id:'A1'}]);
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  const pending = app.continueSiteGrant();
+  await app.connect(); // The consent window returns focus while Check is in flight.
+  approved = true;
+  finishCheck(Response.json({state:'ready'}));
+  await pending;
+  assert.deepEqual(calls, ['/auth/session','/api/alerts','/api/site-grant/continue','/auth/session','/api/alerts']);
+  assert.equal(app.state.notice?.kind, 'unavailable');
+  assert.equal(app.state.alerts.length, 0);
+  cold = false;
+  await app.connect();
+  assert.deepEqual(app.state.alerts.map(a => a.id), ['A1']);
+  assert.equal(app.state.notice, null);
+  assert.equal(calls.filter(p => p === '/api/site-grant/continue').length, 1);
+});
+
+test('a failed live inbox recheck removes old rows and recognizes an empty 403', async t => {
+  let response: () => Response = () => Response.json([{id:'A1'}]);
+  let sessionAvailable = true;
+  const app = new Workspace(async path => path === '/auth/session'
+    ? sessionAvailable ? Response.json(alice) : new Response(null, {status:503})
+    : response());
+  t.after(() => app.dispose());
+  await app.connect();
+  assert.equal(app.state.alerts[0]?.id, 'A1');
+  sessionAvailable = false;
+  await app.connect();
+  assert.equal(app.state.alerts.length, 0);
+  sessionAvailable = true;
+  await app.connect();
+  assert.equal(app.state.alerts[0]?.id, 'A1');
+  response = () => new Response(null, {status:503});
+  await app.connect();
+  assert.equal(app.state.notice?.kind, 'unavailable');
+  assert.equal(app.state.alerts.length, 0);
+  response = () => Response.json([{id:'A1'}]);
+  await app.connect();
+  response = () => new Response(null, {status:403});
+  await app.connect();
+  assert.equal(app.state.notice?.kind, 'denied');
+  assert.equal(app.state.alerts.length, 0);
+  assert.equal(app.state.siteGrant, null);
 });
