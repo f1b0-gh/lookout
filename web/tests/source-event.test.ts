@@ -79,3 +79,33 @@ test('a lost source request can be checked without repeating start', async () =>
     assert.deepEqual(grantCalls,[path+'/grant/start',path+'/grant/continue']);
   } finally {app.dispose();}
 });
+
+test('a throttled source start checks the same occurrence after its delay', async t => {
+  t.mock.timers.enable({apis:['Date','setTimeout'], now:Date.UTC(2026,0,1)});
+  const grants: string[] = [];
+  let approved = false;
+  const app = new Workspace(async target => {
+    const route = String(target);
+    if (route === '/auth/session') return Response.json({issuer:'realm',subject:'alice',csrf:'csrf',expires_at:4102444800});
+    if (route === '/api/alerts') return Response.json([{id,detectr:{site:'A1',source_event_id:event,source_event_path:path}}]);
+    if (route === path) return approved
+      ? Response.json({alert_id:id,source_event_id:event,content:'<Event/>'})
+      : Response.json({error:'site_grant_required'}, {status:403});
+    grants.push(route);
+    if (!approved) return Response.json({error:'site_grant_rate_limited'}, {status:429,headers:{'Retry-After':'8'}});
+    return Response.json({state:'ready'});
+  });
+  t.after(() => app.dispose());
+  await app.connect(); app.selectAlert(id); await app.openSourceEvent();
+  await app.sourceGrantCommand('start');
+  assert.match(app.state.notice?.message ?? '', /8 seconds/);
+  await app.connect(); await app.openSourceEvent(); await app.sourceGrantCommand('continue');
+  assert.equal(app.state.sourceContent, null);
+  assert.deepEqual(grants, [path+'/grant/start']);
+  t.mock.timers.tick(8000);
+  assert.equal(app.state.siteGrant, null);
+  approved = true;
+  await app.sourceGrantCommand('continue');
+  assert.deepEqual(grants, [path+'/grant/start', path+'/grant/continue']);
+  assert.equal(app.state.sourceContent, '<Event/>');
+});
