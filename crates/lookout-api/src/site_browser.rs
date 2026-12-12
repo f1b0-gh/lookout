@@ -32,6 +32,7 @@ pub enum HolderResponse {
     Ready,
     Refused,
     Unavailable,
+    RateLimited { retry_after: u64 },
     Interaction { redirect: String },
     Proof { headers: Vec<(String, String)> },
 }
@@ -156,6 +157,15 @@ impl SiteBrowser {
                 }
                 request.extensions_mut().insert(HolderPresentation);
                 Ok(None)
+            }
+            (
+                Operation::Start | Operation::Continue,
+                HolderResponse::RateLimited { retry_after },
+            ) => {
+                let mut reply = error(429, "site_grant_rate_limited");
+                let headers = reply.headers.get_or_insert_with(Default::default);
+                headers.insert(http::header::RETRY_AFTER, HeaderValue::from(retry_after));
+                Err(reply)
             }
             (_, HolderResponse::Required) => Err(error(403, "site_grant_required")),
             (Operation::Read, HolderResponse::Pending | HolderResponse::Interaction { .. }) => {
