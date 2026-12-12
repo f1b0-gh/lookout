@@ -70,6 +70,7 @@ struct Grant {
     next: u32,
     retry: Option<PreparedRequest>,
     timeout_retries: u8,
+    conflict_seen: bool,
     redirect: Option<String>,
     interaction_ref: Option<String>,
     grant_ref: Option<String>,
@@ -214,6 +215,7 @@ impl Owner {
             next: 1,
             retry: Some(request),
             timeout_retries: 0,
+            conflict_seen: false,
             redirect: None,
             interaction_ref: None,
             grant_ref: None,
@@ -402,29 +404,45 @@ impl Owner {
         }
         let request = grant.retry.as_ref().ok_or("missing grant request")?;
         // A transport failure can follow a committed operation. Keep its exact bytes and ID.
-        let sent = std::time::Instant::now();
-        let response = match self.http.send(request, &self.signer).await {
-            Ok(response) => response,
-            Err(error) => {
-                let timeout = matches!(&error, lo_gnap_client::Error::TransportFailure(f)
+        let (response, sent) = loop {
+            let sent = std::time::Instant::now();
+            let response = match self.http.send(request, &self.signer).await {
+                Ok(response) => response,
+                Err(error) => {
+                    let timeout = matches!(&error, lo_gnap_client::Error::TransportFailure(f)
                     if f.kind() == lo_gnap_client::TransportError::Timeout);
-                eprintln!(
-                    "lookout_grant transport_timeout={} elapsed_ms={}",
-                    timeout,
-                    sent.elapsed().as_millis()
-                );
-                if timeout
-                    && matches!(req.operation, Operation::Continue)
-                    && grant.next > 1
-                    && grant.timeout_retries < 2
-                {
-                    // Keep the exact pending request for a poll after a possibly committed timeout.
-                    grant.timeout_retries += 1;
-                    grant.wait = clock()?.saturating_add(5);
-                    return Ok(Reply::Pending);
+                    eprintln!(
+                        "lookout_grant transport_timeout={} elapsed_ms={}",
+                        timeout,
+                        sent.elapsed().as_millis()
+                    );
+                    if timeout
+                        && matches!(req.operation, Operation::Continue)
+                        && grant.next > 1
+                        && grant.timeout_retries < 2
+                    {
+                        // Keep the exact pending request for a poll after a possibly committed timeout.
+                        grant.timeout_retries += 1;
+                        grant.wait = clock()?.saturating_add(5);
+                        return Ok(Reply::Pending);
+                    }
+                    return Err(error.into());
                 }
-                return Err(error.into());
+            };
+            if response.status != 409 {
+                break (response, sent);
             }
+            eprintln!(
+                "lookout_grant upstream_status=409 elapsed_ms={}",
+                sent.elapsed().as_millis()
+            );
+            let already_checked = grant.conflict_seen;
+            grant.conflict_seen = true;
+            if already_checked || grant.next <= 1 || clock()? >= request.valid_until() {
+                return Ok(Reply::Conflict);
+            }
+            // Reconcile exactly one retained continuation. A new signature covers
+            // the same operation ID, continuation credential, URI and body.
         };
         if matches!(response.status, 429 | 500..=599) {
             eprintln!(
@@ -455,7 +473,9 @@ impl Owner {
             }
             return Ok(Reply::Unavailable);
         }
-        if grant.timeout_retries > 0 && matches!(response.status, 200 | 201) {
+        if (grant.timeout_retries > 0 || grant.conflict_seen)
+            && matches!(response.status, 200 | 201)
+        {
             let expected = op_id(&grant.operation_seed, grant.next - 1);
             let mut receipt = response
                 .headers
@@ -504,6 +524,7 @@ impl Grant {
         // A protocol error consumes this request. A validated replacement has its own token and wait.
         self.retry = None;
         self.timeout_retries = 0;
+        self.conflict_seen = false;
         self.redirect = None;
         match decoded.continuation {
             Some(continuation) => {
@@ -533,6 +554,7 @@ impl Grant {
         let event = self.flow.receive(status, body, now);
         self.retry = None;
         self.timeout_retries = 0;
+        self.conflict_seen = false;
         match event {
             Ok(Event::Interaction {
                 presentation,

@@ -206,6 +206,12 @@ export class Workspace {
       if (generation !== this.#generation) throw new Stale();
       if (response.ok) return value as T;
       // Never display raw diagnostics or interpolate them into HTML.
+      if (response.status === 409 && value.error === 'site_grant_conflict' && (grantCommand || sourceCommand)) {
+        if (sourceCommand && source) this.#update({sourceGrant:{state:'checking',path:source}, sourceContent:null});
+        else this.#update({siteGrant:{state:'checking'}});
+        const check = sourceCommand ? 'Check source log approval' : 'Check approval';
+        throw new Failure('info', `Approval is unconfirmed. Select ${check} to check the existing request.`);
+      }
       if (value.error === 'outcome_unknown') throw new Failure('unknown', 'Confirmation was lost. The operation may have been saved.');
       if (value.error === 'authority_changed') throw new Failure('denied', 'Permissions changed. Reload access before reopening this case.', true);
       if (response.status === 403) {

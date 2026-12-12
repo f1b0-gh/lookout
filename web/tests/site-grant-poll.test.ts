@@ -272,3 +272,31 @@ test('a permission refusal or session change clears the throttled interaction', 
   assert.deepEqual(app.state.siteGrant, {state:'required'});
   assert.equal(starts, 2);
 });
+
+test('a continuation conflict stops polling until Check resumes the same approval', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  let checks = 0, starts = 0;
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(session);
+    if (path === '/api/alerts') return checks === 2 ? Response.json([{id:'A1'}])
+      : Response.json({error:'site_grant_required'}, {status:403});
+    if (path === '/api/site-grant/start') {
+      starts++;
+      return Response.json({state:'interaction', redirect:'https://home.gnappy.org/gnap/interact/'+'a'.repeat(64)});
+    }
+    assert.equal(path, '/api/site-grant/continue');
+    return ++checks === 1 ? Response.json({error:'site_grant_conflict'}, {status:409}) : Response.json({state:'ready'});
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  await app.requestSiteGrant();
+  await app.continueSiteGrant();
+  assert.deepEqual(app.state.siteGrant, {state:'checking'});
+  assert.match(app.state.notice?.message ?? '', /Select Check approval/);
+  t.mock.timers.tick(30000);
+  await setImmediate();
+  assert.deepEqual({starts,checks}, {starts:1,checks:1});
+  await app.continueSiteGrant();
+  assert.deepEqual(app.state.alerts.map(alert => alert.id), ['A1']);
+  assert.deepEqual({starts,checks}, {starts:1,checks:2});
+});
