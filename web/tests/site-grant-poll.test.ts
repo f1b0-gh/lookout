@@ -300,3 +300,24 @@ test('a continuation conflict stops polling until Check resumes the same approva
   assert.deepEqual(app.state.alerts.map(alert => alert.id), ['A1']);
   assert.deepEqual({starts,checks}, {starts:1,checks:2});
 });
+
+test('a negotiated browser return waits for its callback without polling', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const redirect = 'https://home.gnappy.org/gnap/interact/' + 'a'.repeat(64);
+  let polls = 0;
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(session);
+    if (path === '/api/alerts') return Response.json({error:'site_grant_required'}, {status:403});
+    if (path === '/api/site-grant/start') return Response.json({state:'interaction', redirect, returns_to_app:true});
+    polls++;
+    return Response.json({state:'pending'});
+  });
+  try {
+    await app.connect();
+    await app.requestSiteGrant();
+    t.mock.timers.tick(15000);
+    await setImmediate();
+    assert.equal(polls, 0);
+    assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect, returns_to_app:true});
+  } finally { app.dispose(); }
+});

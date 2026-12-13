@@ -7,11 +7,16 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-#[derive(Deserialize, Serialize, Clone, Copy)]
+/// Upper bound on the raw query forwarded by the authenticated finish endpoint.
+pub const MAX_FINISH_QUERY_BYTES: usize = 4096;
+
+#[derive(Deserialize, Serialize, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum Operation {
     Start,
+    StartRedirect,
     Continue,
+    Finish(String),
     Read,
 }
 
@@ -29,13 +34,24 @@ pub struct HolderRequest {
 pub enum HolderResponse {
     Required,
     Pending,
+    FinishWait {
+        retry_after: u64,
+    },
     Ready,
     Refused,
     Unavailable,
     Conflict,
-    RateLimited { retry_after: u64 },
-    Interaction { redirect: String },
-    Proof { headers: Vec<(String, String)> },
+    RateLimited {
+        retry_after: u64,
+    },
+    Interaction {
+        redirect: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        returns_to_app: bool,
+    },
+    Proof {
+        headers: Vec<(String, String)>,
+    },
 }
 
 fn browser_operation<'a>(
@@ -77,13 +93,13 @@ impl SiteBrowser {
 
     async fn exchange(
         &self,
-        operation: Operation,
+        operation: &Operation,
         source_event: Option<&str>,
         session: &Session,
     ) -> Result<HolderResponse, Reply> {
         let wire = serde_json::to_vec(&HolderRequest {
             session: format!("{:x}", Sha256::digest(session.token().expose().as_bytes())),
-            operation,
+            operation: operation.clone(),
             source_event: source_event.map(str::to_owned),
         })
         .map_err(|_| unavailable(false))?;
@@ -119,8 +135,30 @@ impl SiteBrowser {
             .path_and_query()
             .map(|p| p.as_str())
             .unwrap_or_default();
-        let (operation, source) = browser_operation(request.method(), path, registered_source)
-            .ok_or_else(|| error(403, "denied"))?;
+        let (operation, source) = if request.method() == Method::GET
+            && request.uri().path() == lookout_auth::http::SITE_GRANT_FINISH
+        {
+            let query = request
+                .uri()
+                .query()
+                .filter(|q| !q.is_empty() && q.len() <= MAX_FINISH_QUERY_BYTES)
+                .ok_or_else(|| error(400, "invalid_request"))?;
+            (Operation::Finish(query.to_owned()), None)
+        } else {
+            let (operation, source) = browser_operation(request.method(), path, registered_source)
+                .ok_or_else(|| error(403, "denied"))?;
+            if matches!(operation, Operation::Start)
+                && source.is_none()
+                && request
+                    .headers()
+                    .get("lookout-interaction-finish")
+                    .is_some_and(|v| v == "redirect")
+            {
+                (Operation::StartRedirect, None)
+            } else {
+                (operation, source)
+            }
+        };
         if matches!(operation, Operation::Read)
             && PROOF_HEADERS
                 .iter()
@@ -131,7 +169,7 @@ impl SiteBrowser {
         if !request.body().is_empty() {
             return Err(error(400, "invalid_request"));
         }
-        let reply = self.exchange(operation, source, session).await?;
+        let reply = self.exchange(&operation, source, session).await?;
         auth.with_session(session, || ())
             .map_err(|_| error(401, "invalid_session"))?;
         match (operation, reply) {
@@ -160,7 +198,10 @@ impl SiteBrowser {
                 Ok(None)
             }
             (
-                Operation::Start | Operation::Continue,
+                Operation::Start
+                | Operation::StartRedirect
+                | Operation::Continue
+                | Operation::Finish(_),
                 HolderResponse::RateLimited { retry_after },
             ) => {
                 let mut reply = error(429, "site_grant_rate_limited");
@@ -168,8 +209,61 @@ impl SiteBrowser {
                 headers.insert(http::header::RETRY_AFTER, HeaderValue::from(retry_after));
                 Err(reply)
             }
-            (Operation::Start | Operation::Continue, HolderResponse::Conflict) => {
-                Err(error(409, "site_grant_conflict"))
+            (
+                Operation::Start
+                | Operation::StartRedirect
+                | Operation::Continue
+                | Operation::Finish(_),
+                HolderResponse::Conflict,
+            ) => Err(error(409, "site_grant_conflict")),
+            (Operation::Finish(_), HolderResponse::FinishWait { retry_after })
+                if retry_after > 0 =>
+            {
+                let mut headers = http::HeaderMap::new();
+                headers.insert(http::header::RETRY_AFTER, HeaderValue::from(retry_after));
+                headers.insert(
+                    http::header::REFERRER_POLICY,
+                    HeaderValue::from_static("no-referrer"),
+                );
+                headers.insert(
+                    http::header::CONTENT_SECURITY_POLICY,
+                    HeaderValue::from_static(
+                        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                    ),
+                );
+                // Refresh the same GET when the AS permits continuation. The interaction
+                // reference stays in this browser, and the holder remains available.
+                let body = format!(
+                    r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="{retry_after}"><title>Returning to Lookout</title><p role="status">Returning to Lookout when authorization is ready.</p></html>"#
+                );
+                Ok(Some(Reply {
+                    status: StatusCode::ACCEPTED,
+                    body: body.into_bytes(),
+                    headers: Some(Box::new(headers)),
+                    lease: Some(crate::ReplyLease::BrowserFinishWait(
+                        auth.clone(),
+                        session.clone(),
+                    )),
+                    _cause: None,
+                }))
+            }
+            (Operation::Finish(_), HolderResponse::Ready | HolderResponse::Pending) => {
+                let mut headers = http::HeaderMap::new();
+                headers.insert(
+                    http::header::LOCATION,
+                    HeaderValue::from_static("https://home.gnappy.org/lookout/"),
+                );
+                headers.insert(
+                    http::header::REFERRER_POLICY,
+                    HeaderValue::from_static("no-referrer"),
+                );
+                Ok(Some(Reply {
+                    status: StatusCode::SEE_OTHER,
+                    body: Vec::new(),
+                    headers: Some(Box::new(headers)),
+                    lease: Some(crate::ReplyLease::Browser(auth.clone(), session.clone())),
+                    _cause: None,
+                }))
             }
             (_, HolderResponse::Required) => Err(error(403, "site_grant_required")),
             (Operation::Read, HolderResponse::Pending | HolderResponse::Interaction { .. }) => {
@@ -177,7 +271,7 @@ impl SiteBrowser {
             }
             (_, HolderResponse::Refused) => Err(error(403, "denied")),
             (
-                Operation::Start | Operation::Continue,
+                Operation::Start | Operation::StartRedirect | Operation::Continue,
                 status @ (HolderResponse::Ready
                 | HolderResponse::Pending
                 | HolderResponse::Interaction { .. }),

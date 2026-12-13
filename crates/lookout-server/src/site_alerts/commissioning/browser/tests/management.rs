@@ -17,7 +17,7 @@ fn issue(
         Scope::Alerts => &owner.alerts,
         Scope::Source => owner.source.as_ref().unwrap(),
     };
-    let mut grant = owner.begin(target, at).unwrap();
+    let mut grant = owner.begin(target, at, false).unwrap();
     let id = digit.repeat(64);
     let interact = format!("{}/gnap/interact/{id}", owner.origin);
     let uri = format!("{}/gnap/token/{id}/0", owner.origin);
@@ -26,7 +26,7 @@ fn issue(
                      "access_token":{"value":"continuation","access":["control"]},"wait":1},
         "interact":{"redirect":interact}
     });
-    let Reply::Interaction { redirect } = grant
+    let Reply::Interaction { redirect, .. } = grant
         .receive(
             target,
             &owner.origin,

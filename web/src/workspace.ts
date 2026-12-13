@@ -43,7 +43,7 @@ export type Catalogue = {relation:string;columns:{name:string;data_type:string}[
 export type AppliedProposal = {id:string;from:string;to:string;sql:string;expiresAt:number};
 export type SearchReceipt = {id:string;revision:number;request_key:string;deleted:boolean};
 type Mutation = { kind: 'case' | 'evidence' | 'question' | 'search' | 'search-delete'; path: string; body: string; team?:string };
-type SiteGrant = {state:'required'|'checking'|'pending'|'ready'} | {state:'interaction';redirect:string};
+type SiteGrant = {state:'required'|'checking'|'pending'|'ready'} | {state:'interaction';redirect:string;returns_to_app?:boolean};
 type GrantView = SiteGrant | {state:'rate_limited'; retryAt:number};
 
 export function rateLimitMessage(wait: number, source: boolean) {
@@ -189,7 +189,16 @@ export class Workspace {
         signal: AbortSignal.any([this.#controller.signal, AbortSignal.timeout(50_000)]),
       });
       if (generation !== this.#generation) throw new Stale();
-      if (response.status === 401) throw new Failure('session', 'Your session ended. Sign in to continue.');
+      if (response.status === 401) {
+        if (path === '/auth/session' && !this.state.ready && !this.state.session) {
+          // Let a normal challenge finish before navigation. A stalled body
+          // must not prevent the user from starting authentication.
+          await response.body?.pipeTo(new WritableStream(), {
+            signal: AbortSignal.timeout(250),
+          }).catch(() => {});
+        }
+        throw new Failure('session', 'Your session ended. Sign in to continue.');
+      }
       if (response.status === 429 && (grantCommand || sourceCommand)) {
         // The holder normalizes Retry-After to whole seconds and enforces it across documents.
         const header = response.headers.get('Retry-After');
@@ -355,12 +364,14 @@ export class Workspace {
       const previous = this.state.siteGrant;
       const view = grant.state === 'pending' && previous?.state === 'interaction' ? previous : grant;
       this.#update({siteGrant:ready ? null : view, notice:ready ? null : {kind:'info',message:grant.state === 'interaction'
-        ? 'Open the access request and review it with the account you used for Lookout. After you submit your decision, return to this tab. The inbox checks again automatically.'
+        ? (grant.returns_to_app === true
+          ? 'Review the access request. You will return to Lookout after your decision.'
+          : 'Open the access request and review it with the account you used for Lookout. After you submit your decision, return to this tab. The inbox checks again automatically.')
         : view.state === 'pending'
           ? 'GNAP reports that approval is pending. Select Show access request to review it, or keep this tab open if you already submitted your decision.'
           : 'GNAP reports that approval is pending. If you already submitted your decision, keep this tab open. This inbox checks again automatically.'}});
       if (ready) this.#reconnectRequested = true;
-      else this.#scheduleSiteGrantCheck();
+      else if (view.state !== 'interaction' || view.returns_to_app !== true) this.#scheduleSiteGrantCheck();
     });
   }
   #inboxFailure(error: unknown): never {

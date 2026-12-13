@@ -2,6 +2,37 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Workspace, type Case } from '../src/workspace.ts';
 
+test('sign-in follows completion of the anonymous challenge', async () => {
+  let producer!: ReadableStreamDefaultController<Uint8Array>;
+  const challenge = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { producer = controller; },
+  }), { status: 401 });
+  const app = new Workspace(async () => challenge);
+  const connect = app.connect();
+  try {
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(app.state.ready, false);
+    producer.enqueue(new Uint8Array([0]));
+    producer.close();
+    await connect;
+    assert.equal(app.state.ready, true);
+    assert.equal(app.state.notice, null);
+  } finally { app.dispose(); }
+});
+
+test('a stalled anonymous challenge still allows sign-in', {timeout: 2000}, async () => {
+  let cancelled = false;
+  const challenge = new Response(new ReadableStream({ cancel() { cancelled = true; } }), {status: 401});
+  const app = new Workspace(async () => challenge);
+  const keepLoop = setTimeout(() => {}, 1500);
+  try {
+    await app.connect();
+    assert.equal(app.state.ready, true);
+    assert.equal(app.state.notice, null);
+    assert.equal(cancelled, true);
+  } finally { clearTimeout(keepLoop); app.dispose(); }
+});
+
 test('an anonymous first visit has no expired-session notice', async () => {
   const calls: string[] = [];
   const app = new Workspace(async path => {

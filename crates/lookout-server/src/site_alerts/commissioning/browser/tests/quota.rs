@@ -122,7 +122,7 @@ async fn throttled_start_resumes_the_same_operation_without_crossing_scopes() {
     ));
     tokio::time::sleep(Duration::from_millis(1050)).await;
     assert!(
-        matches!(owner.dispatch(operation(Operation::Continue,false)).await.unwrap(), Reply::Interaction{redirect} if redirect==interaction)
+        matches!(owner.dispatch(operation(Operation::Continue,false)).await.unwrap(), Reply::Interaction{redirect,..} if redirect==interaction)
     );
     assert_eq!(
         wire(
@@ -184,7 +184,7 @@ fn protocol_errors_do_not_replay_consumed_authority_or_accept_a_token() {
         body: serde_json::to_vec(&body).unwrap(),
     };
     for code in ["too_fast", "too_many_attempts"] {
-        let mut grant = owner.begin(&owner.alerts, at).unwrap();
+        let mut grant = owner.begin(&owner.alerts, at, false).unwrap();
         assert!(matches!(
             grant
                 .slow_down(&response(json!({"error":code})), at)
@@ -193,7 +193,7 @@ fn protocol_errors_do_not_replay_consumed_authority_or_accept_a_token() {
         ));
         assert!(grant.retry.is_none() && !grant.issued);
     }
-    let mut grant = owner.begin(&owner.alerts, at).unwrap();
+    let mut grant = owner.begin(&owner.alerts, at, false).unwrap();
     let bad = response(json!({"access_token":{"value":"fake","access":[owner.alerts.right]}}));
     assert!(grant.slow_down(&bad, at).is_err());
     assert!(!grant.issued);
@@ -213,7 +213,7 @@ async fn cooldown_can_outlast_grant_expiry_without_retaining_credentials() {
     let id = "3".repeat(64);
     let key = (id.clone(), Scope::Alerts);
     let at = clock().unwrap();
-    let mut grant = owner.begin(&owner.alerts, at).unwrap();
+    let mut grant = owner.begin(&owner.alerts, at, false).unwrap();
     grant.expires = at;
     owner.flows.insert(key.clone(), grant);
     let response = lo_gnap_client::HttpResponse {

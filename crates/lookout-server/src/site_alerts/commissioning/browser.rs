@@ -13,7 +13,9 @@ use lo_gnap_client::{
     SoftwareSigner,
 };
 use lo_gnap_core::{Access, AccessDescription};
-use lookout_api::site_browser::{HolderRequest, HolderResponse as Reply, Operation};
+use lookout_api::site_browser::{
+    HolderRequest, HolderResponse as Reply, MAX_FINISH_QUERY_BYTES, Operation,
+};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -23,6 +25,26 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+
+const MAX_OPERATION_BYTES: usize = 1024;
+// A raw URI query can double in size when quoted in the JSON envelope.
+const MAX_WIRE_BYTES: usize = MAX_OPERATION_BYTES + 2 * MAX_FINISH_QUERY_BYTES;
+
+fn decode_browser_request(input: &[u8]) -> Result<HolderRequest> {
+    if input.len() > MAX_WIRE_BYTES {
+        return Err("oversized browser operation".into());
+    }
+    let request: HolderRequest = files::decode(input)?;
+    let within_limit = match &request.operation {
+        Operation::Finish(query) => query.len() <= MAX_FINISH_QUERY_BYTES,
+        _ => input.len() <= MAX_OPERATION_BYTES,
+    };
+    if !within_limit {
+        return Err("oversized browser operation".into());
+    }
+    Ok(request)
+}
+
 fn browser_interaction(redirect: &str, enrolled_authority: &str) -> Option<String> {
     let browser = if enrolled_authority == AUTHORITY {
         "https://home.gnappy.org"
@@ -54,6 +76,7 @@ fn management_reference(origin: &str, uri: &str) -> Option<String> {
 }
 
 const TTL: u64 = 600;
+const ALERT_FINISH: &str = "https://home.gnappy.org/lookout/_gnap/finish";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -62,9 +85,12 @@ struct Profile {
     resource_reference: String,
     source_resource_reference: Option<String>,
     socket: PathBuf,
+    #[serde(default)]
+    redirect_finish: bool,
 }
 struct Grant {
     flow: ClientFlow,
+    finish: Option<BrowserFinish>,
     expires: u64,
     wait: u64,
     next: u32,
@@ -79,12 +105,17 @@ struct Grant {
     issued: bool,
     operation_seed: String,
 }
+struct BrowserFinish {
+    session: lo_gnap_core::BrowserSessionId,
+    accepted: Option<String>,
+}
 enum Revocation {
     Available,
     Pending,
     Confirmed,
 }
 struct Owner {
+    redirect_finish: bool,
     signer: SoftwareSigner,
     http: HttpTransport,
     origin: String,
@@ -178,6 +209,7 @@ impl Owner {
             None
         };
         Ok(Self {
+            redirect_finish: profile.redirect_finish,
             signer,
             http,
             origin: AUTHORITY.into(),
@@ -187,11 +219,21 @@ impl Owner {
             cooldowns: BTreeMap::new(),
         })
     }
-    fn begin(&self, target: &Target, at: u64) -> Result<Grant> {
+    fn begin(&self, target: &Target, at: u64, request_finish: bool) -> Result<Grant> {
         let identity = ClientSession::generate()?;
         let resource_origin = url::Url::parse(&target.uri)?.origin().ascii_serialization();
+        let mut interact = json!({"start":["redirect"]});
+        let finish = (request_finish && self.redirect_finish && target.uri == self.alerts.uri)
+            .then(|| {
+                interact["finish"] =
+                    json!({"method":"redirect","uri":ALERT_FINISH,"nonce":identity.finish_nonce()});
+                BrowserFinish {
+                    session: identity.browser_session().clone(),
+                    accepted: None,
+                }
+            });
         let body = serde_json::to_vec(
-            &json!({"client":{"key":self.signer.key_id()},"access_token":{"access":[target.reference]},"interact":{"start":["redirect"]}}),
+            &json!({"client":{"key":self.signer.key_id()},"access_token":{"access":[target.reference]},"interact":interact}),
         )?;
         let flow = ClientFlow::new(
             Config {
@@ -210,6 +252,7 @@ impl Owner {
             .with_operation_id(&op_id(&operation_seed, 0))?;
         Ok(Grant {
             flow,
+            finish,
             expires: at + TTL,
             wait: at,
             next: 1,
@@ -327,7 +370,9 @@ impl Owner {
         if let Some(grant) = self.flows.get(&session) {
             match grant.revocation {
                 Revocation::Pending => return Ok(Reply::Unavailable),
-                Revocation::Confirmed if matches!(req.operation, Operation::Start) => {
+                Revocation::Confirmed
+                    if matches!(req.operation, Operation::Start | Operation::StartRedirect) =>
+                {
                     self.flows.remove(&session);
                 }
                 Revocation::Confirmed => return Ok(Reply::Required),
@@ -344,7 +389,7 @@ impl Owner {
             });
         }
         if !self.flows.contains_key(&session) {
-            if !matches!(req.operation, Operation::Start) {
+            if !matches!(req.operation, Operation::Start | Operation::StartRedirect) {
                 return Ok(Reply::Required);
             }
             let cooldown_only = self
@@ -355,7 +400,14 @@ impl Owner {
             if self.flows.len() + cooldown_only >= 1024 {
                 return Ok(Reply::Unavailable);
             }
-            self.flows.insert(session.clone(), self.begin(target, at)?);
+            self.flows.insert(
+                session.clone(),
+                self.begin(
+                    target,
+                    at,
+                    matches!(req.operation, Operation::StartRedirect),
+                )?,
+            );
         }
         let grant = self
             .flows
@@ -386,13 +438,51 @@ impl Owner {
                 .collect::<Result<_>>()?;
             return Ok(Reply::Proof { headers });
         }
+        if let Operation::Finish(query) = &req.operation {
+            let Some(finish) = &mut grant.finish else {
+                return Ok(Reply::Refused);
+            };
+            let digest = fingerprint(query);
+            if let Some(accepted) = &finish.accepted {
+                if accepted != &digest {
+                    return Ok(Reply::Refused);
+                }
+            } else {
+                let uri = format!("{ALERT_FINISH}?{query}");
+                let prepared = match grant.flow.finish_redirect_uri(&uri, &finish.session, at) {
+                    Ok(request) => request,
+                    Err(lo_gnap_client::Error::Interaction(
+                        lo_gnap_core::InteractionError::TooEarly,
+                    )) if at < grant.wait => {
+                        return Ok(Reply::FinishWait {
+                            retry_after: grant.wait - at,
+                        });
+                    }
+                    Err(_) => return Ok(Reply::Refused),
+                };
+                let operation = op_id(&grant.operation_seed, grant.next);
+                grant.retry = Some(prepared.with_operation_id(&operation)?);
+                grant.next = grant.next.checked_add(1).ok_or("too many attempts")?;
+                finish.accepted = Some(digest);
+                grant.wait = at;
+            }
+        }
         if grant.issued {
             return Ok(Reply::Ready);
         }
-        if let (Operation::Start, Some(redirect)) = (req.operation, &grant.redirect) {
+        if matches!(req.operation, Operation::Start | Operation::StartRedirect)
+            && let Some(redirect) = &grant.redirect
+        {
             return Ok(Reply::Interaction {
                 redirect: redirect.clone(),
+                returns_to_app: grant.finish.is_some(),
             });
+        }
+        if matches!(req.operation, Operation::Continue)
+            && grant.finish.as_ref().is_some_and(|f| f.accepted.is_none())
+            && grant.retry.is_none()
+        {
+            return Ok(Reply::Pending);
         }
         if at < grant.wait {
             return Ok(Reply::Pending);
@@ -568,7 +658,10 @@ impl Grant {
                 self.wait = not_before;
                 self.interaction_ref = Some(fingerprint(&redirect));
                 self.redirect = Some(redirect.clone());
-                Ok(Reply::Interaction { redirect })
+                Ok(Reply::Interaction {
+                    redirect,
+                    returns_to_app: self.finish.is_some(),
+                })
             }
             Ok(Event::Pending { not_before }) => {
                 self.wait = not_before;
@@ -662,11 +755,11 @@ pub(super) fn start(
                     };
                     let mut input = vec![];
                     let answer = timeout(Duration::from_secs(23), async {
-                        (&mut stream).take(1025).read_to_end(&mut input).await?;
-                        if input.len() > 1024 {
-                            return Err::<Reply, _>("oversized browser operation".into());
-                        }
-                        owner.dispatch(files::decode(&input)?).await
+                        (&mut stream)
+                            .take(MAX_WIRE_BYTES as u64 + 1)
+                            .read_to_end(&mut input)
+                            .await?;
+                        owner.dispatch(decode_browser_request(&input)?).await
                     })
                     .await;
                     let response = match answer {
