@@ -38,6 +38,48 @@ const publishedContext = '<img src=x onerror="window.contextInjected=true"> LSAS
 const query = { sql: 'SELECT id, owner FROM events', from: '2026-11-01T00:00:00.000Z', to: '2026-11-02T00:00:00.000Z' };
 const rows = [{ id: 1, owner: 'alice' }, { id: 5, owner: 'alice' }];
 
+test('the inbox enables Check approval when Retry-After expires without submitting another request', async () => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.clock.install({time:new Date('2026-01-01T10:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T10:01:00Z'));
+    let starts = 0, checks = 0;
+    await page.route('**/auth/session', route => route.fulfill({json:{issuer:'local',subject:'alice',csrf:'csrf',expires_at:4102444800}}));
+    await page.route('**/api/alerts', route => checks === 3
+      ? route.fulfill({json:[{id:alertId,title:'A1 finding',source:'Detectr',cases:[],detectr:{site:'A1'}}]})
+      : route.fulfill({status:403,json:{error:'site_grant_required'}}));
+    await page.route('**/api/site-grant/start', route => {
+      starts++;
+      return route.fulfill({json:{state:'interaction',redirect:'https://gnap.gnappy.org/gnap/interact/'+'a'.repeat(64)}});
+    });
+    await page.route('**/api/site-grant/continue', route => {
+      checks++;
+      if (checks === 2) return route.fulfill({status:429,headers:{'Retry-After':'5'},json:{error:'site_grant_rate_limited'}});
+      return route.fulfill({json:{state:checks === 1 ? 'pending' : 'ready'}});
+    });
+    await page.goto(origin);
+    await page.getByRole('button',{name:'Request site alert access'}).evaluate(button => button.click());
+    const check = page.getByRole('button',{name:'Check approval',exact:true});
+    await check.evaluate(button => button.click());
+    await page.getByText(/GNAP reports that approval is pending/).waitFor();
+    await page.clock.fastForward(5000);
+    await page.getByText(/Wait 5 seconds, then select Check approval/).waitFor();
+    assert.equal(await check.isDisabled(), true);
+    await page.clock.fastForward(4000);
+    await page.getByText(/Wait 1 second, then select Check approval/).waitFor();
+    assert.equal(await check.isDisabled(), true);
+    await page.clock.fastForward(1000);
+    await page.getByText('Select Check approval to resume the same request.',{exact:true}).waitFor();
+    assert.equal(await check.isEnabled(), true);
+    await page.clock.fastForward(10000);
+    assert.deepEqual({starts,checks}, {starts:1,checks:2});
+    await check.evaluate(button => button.click());
+    await page.getByRole('button',{name:/A1 finding/}).waitFor();
+    assert.deepEqual({starts,checks}, {starts:1,checks:3});
+  } finally { await context.close(); }
+});
+
 test('a linked site alert opens only its approved source and renders the log as text', async () => {
   const context = await browser.newContext();
   const event = 'e'.repeat(64);
