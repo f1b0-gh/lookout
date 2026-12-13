@@ -134,6 +134,24 @@ async fn http_login_sets_protected_cookies_and_logout_requires_origin_and_csrf()
     let incoming =
         request("GET", "https://client.example/api/alerts", &session_cookie).body(vec![])?;
     assert!(lookout_auth::http::authenticate_request(&auth, &incoming).is_err());
+    let callback = "/_gnap/finish?hash=h&interact_ref=r";
+    let incoming = request("GET", callback, &session_cookie).body(vec![])?;
+    assert_eq!(
+        lookout_auth::http::authenticate_request(&auth, &incoming)?
+            .identity()
+            .principal()
+            .subject,
+        "alice"
+    );
+    for (method, path) in [
+        ("POST", callback),
+        ("GET", "/_gnap/finish/?hash=h&interact_ref=r"),
+        ("GET", "/another/_gnap/finish?hash=h&interact_ref=r"),
+        ("GET", "/api/site-grant/finish?hash=h&interact_ref=r"),
+    ] {
+        let incoming = request(method, path, &session_cookie).body(vec![])?;
+        assert!(lookout_auth::http::authenticate_request(&auth, &incoming).is_err());
+    }
     let incoming = request("GET", "/api/alerts?actor=bob", &session_cookie).body(vec![])?;
     assert!(lookout_auth::http::authenticate_request(&auth, &incoming).is_err());
     assert!(

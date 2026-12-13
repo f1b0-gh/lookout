@@ -657,6 +657,7 @@ pub struct Reply {
 }
 enum ReplyLease {
     Browser(Arc<BrowserAuth>, Session),
+    BrowserFinishWait(Arc<BrowserAuth>, Session),
     Request(SharedLease),
     SiteRead(SharedLease, Box<Connection>),
     Reviewed(Arc<reviewed_site::ReadGrant>, Box<Connection>),
@@ -691,8 +692,12 @@ impl Reply {
         } else {
             format!("Content-Length: {}\r\n", self.body.len())
         };
+        let content_type = match self.lease {
+            Some(ReplyLease::BrowserFinishWait(..)) => "text/html; charset=utf-8",
+            _ => "application/json",
+        };
         let mut header = format!(
-            "HTTP/1.1 {} {}\r\n{}Content-Type: application/json\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n",
+            "HTTP/1.1 {} {}\r\n{}Content-Type: {content_type}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n",
             self.status.as_u16(),
             self.status.canonical_reason().unwrap_or("Response"),
             framing
@@ -716,7 +721,7 @@ impl Reply {
         }
         header.extend_from_slice(b"\r\n");
         match self.lease {
-            Some(ReplyLease::Browser(auth, session)) => {
+            Some(ReplyLease::Browser(auth, session) | ReplyLease::BrowserFinishWait(auth, session)) => {
                 site_browser::deliver(stream, &auth, &session, &header, &self.body).await
             }
             Some(ReplyLease::Request(lease)) => {

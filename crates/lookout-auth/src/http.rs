@@ -3,6 +3,9 @@ use crate::{BrowserAuth, Error};
 use ::http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header};
 use serde_json::json;
 
+/// The only browser API GET that carries GNAP interaction-finish parameters.
+pub const SITE_GRANT_FINISH: &str = "/_gnap/finish";
+
 /// Authenticate an application request, including origin/CSRF on mutations.
 /// Resource authorization and domain membership remain separate checks.
 pub fn authenticate_request(
@@ -10,9 +13,10 @@ pub fn authenticate_request(
     request: &Request<Vec<u8>>,
 ) -> Result<crate::Session, Error> {
     validate_target(auth, request)?;
-    if request.uri().query().is_some()
+    let finish = request.method() == Method::GET && request.uri().path() == SITE_GRANT_FINISH;
+    if (request.uri().query().is_some() && !finish)
         || request.body().len() > 65536
-        || !request.uri().path().starts_with("/api/")
+        || (!request.uri().path().starts_with("/api/") && !finish)
         || (request.method() == Method::GET && !request.body().is_empty())
         || !matches!(*request.method(), Method::GET | Method::POST)
     {

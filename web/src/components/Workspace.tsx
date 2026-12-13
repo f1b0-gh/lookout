@@ -38,7 +38,14 @@ function rememberCase() {
 }
 
 export default function Workspace() {
-  const app = new Controller();
+  const app = new Controller((input, init) => {
+    if (init?.method === 'POST' && (input === '/api/site-grant/start' || input === '/lookout/api/site-grant/start')) {
+      const headers = new Headers(init.headers);
+      headers.set('lookout-interaction-finish', 'redirect');
+      return fetch(input, {...init, headers});
+    }
+    return fetch(input, init);
+  });
   const [state, setState] = createSignal<State>(app.state);
   createEffect(() => true, () => {
     const unsubscribe = app.subscribe(value => setState(value));
@@ -128,6 +135,10 @@ function SignedIn(props: { app: Controller; state: () => State }) {
     return grant?.state === 'rate_limited' ? grant.retryAt : 0;
   };
   const [now, setNow] = createSignal(Date.now());
+  const returnsToApp = () => {
+    const grant = props.state().siteGrant;
+    return grant?.state === 'interaction' && grant.returns_to_app === true;
+  };
   const primaryWait = () => Math.max(0, Math.ceil((retryAt() - now()) / 1000));
   createEffect(retryAt, deadline => {
     if (!deadline) return;
@@ -159,12 +170,16 @@ function SignedIn(props: { app: Controller; state: () => State }) {
             <button type="button" disabled={blocked()} onClick={()=>void props.app.requestSiteGrant()}>Show access request</button>
           </Show>
           <Show when={grant().state === 'interaction' && 'redirect' in grant() && (grant() as {redirect:string}).redirect}>{href =>
-            <><a href={href()} target="_blank" rel="noopener noreferrer">Open access request</a>
+            <Show when={returnsToApp()} fallback={<><a href={href()} target="_blank" rel="noopener noreferrer">Open access request</a>
               <details><summary>Consent window missing?</summary>
                 <a href={href()} rel="noreferrer">Open access request in this tab</a>
                 <p>After reviewing the request, use Back to return to the inbox.</p>
-              </details></>}</Show>
-          <button type="button" disabled={blocked() || primaryWait() > 0} onClick={()=>void props.app.continueSiteGrant()}>Check approval</button>
+              </details></>}>
+              <a href={href()} rel="noreferrer">Open access request</a>
+            </Show>}</Show>
+          <Show when={!returnsToApp()}>
+            <button type="button" disabled={blocked() || primaryWait() > 0} onClick={()=>void props.app.continueSiteGrant()}>Check approval</button>
+          </Show>
         </>}>
           <button type="button" disabled={blocked()} onClick={()=>void props.app.requestSiteGrant()}>Request site alert access</button>
         </Show>
