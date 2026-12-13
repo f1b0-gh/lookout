@@ -270,13 +270,45 @@ impl Service {
         let protected_read =
             (self.reviewed_site.is_some() || self.site_alerts.is_some() || self.site_alerts_staged)
                 && site_alerts::is_resource_read(&request);
-        match tokio::time::timeout(Duration::from_secs(budget), self.route(request)).await {
-            Ok(Err(reply)) if protected_read && reply.status == StatusCode::UNAUTHORIZED => {
+        let fail = |reply: Reply| {
+            if protected_read && reply.status == StatusCode::UNAUTHORIZED {
                 site_alerts::with_challenge(reply)
+            } else {
+                reply
             }
-            Ok(Ok(reply)) | Ok(Err(reply)) => reply,
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(budget);
+        let session = match lookout_auth::http::authenticate_request(&self.auth, &request) {
+            Ok(session) => session,
+            Err(e) => {
+                return fail(match e {
+                    lookout_auth::Error::Session => error(401, "invalid_session"),
+                    lookout_auth::Error::Csrf => error(403, "invalid_csrf"),
+                    lookout_auth::Error::Callback => error(400, "invalid_request"),
+                    _ => unavailable(false),
+                });
+            }
+        };
+        let finish = (site_browser::is_finish_document(&request)
+            && self
+                .reviewed_site
+                .as_ref()
+                .is_some_and(|s| s.browser.is_some()))
+        .then(|| session.clone());
+        let reply = match tokio::time::timeout_at(deadline, self.route(session, request)).await {
+            Ok(Ok(reply)) => return reply,
+            Ok(Err(reply)) => reply,
             Err(_) => unavailable(mutation),
+        };
+        if let Some(session) = finish
+            && reply.status == StatusCode::SERVICE_UNAVAILABLE
+        {
+            if self.auth.with_session(&session, || ()).is_err() {
+                return error(401, "invalid_session");
+            }
+            return site_browser::finish_unavailable(&self.auth, &session);
         }
+        fail(reply)
     }
     fn grant_slot(&self, session: &Session) -> Result<GrantSlot, Reply> {
         let key: [u8; 32] = Sha256::digest(session.token().expose().as_bytes()).into();
@@ -321,15 +353,7 @@ impl Service {
             .map(|lease| Arc::new(AsyncMutex::new(lease)))
             .map_err(access_error)
     }
-    async fn route(&self, mut request: Request<Vec<u8>>) -> Result<Reply, Reply> {
-        let session = lookout_auth::http::authenticate_request(&self.auth, &request).map_err(
-            |e| match e {
-                lookout_auth::Error::Session => error(401, "invalid_session"),
-                lookout_auth::Error::Csrf => error(403, "invalid_csrf"),
-                lookout_auth::Error::Callback => error(400, "invalid_request"),
-                _ => unavailable(false),
-            },
-        )?;
+    async fn route(&self, session: Session, mut request: Request<Vec<u8>>) -> Result<Reply, Reply> {
         if self.site_alerts_staged {
             return Err(error(403, "denied"));
         }
@@ -657,7 +681,7 @@ pub struct Reply {
 }
 enum ReplyLease {
     Browser(Arc<BrowserAuth>, Session),
-    BrowserFinishWait(Arc<BrowserAuth>, Session),
+    BrowserFinishDocument(Arc<BrowserAuth>, Session),
     Request(SharedLease),
     SiteRead(SharedLease, Box<Connection>),
     Reviewed(Arc<reviewed_site::ReadGrant>, Box<Connection>),
@@ -693,7 +717,7 @@ impl Reply {
             format!("Content-Length: {}\r\n", self.body.len())
         };
         let content_type = match self.lease {
-            Some(ReplyLease::BrowserFinishWait(..)) => "text/html; charset=utf-8",
+            Some(ReplyLease::BrowserFinishDocument(..)) => "text/html; charset=utf-8",
             _ => "application/json",
         };
         let mut header = format!(
@@ -721,9 +745,10 @@ impl Reply {
         }
         header.extend_from_slice(b"\r\n");
         match self.lease {
-            Some(ReplyLease::Browser(auth, session) | ReplyLease::BrowserFinishWait(auth, session)) => {
-                site_browser::deliver(stream, &auth, &session, &header, &self.body).await
-            }
+            Some(
+                ReplyLease::Browser(auth, session)
+                | ReplyLease::BrowserFinishDocument(auth, session),
+            ) => site_browser::deliver(stream, &auth, &session, &header, &self.body).await,
             Some(ReplyLease::Request(lease)) => {
                 send(AuthorizedSocket::new(stream, lease), &header, &self.body).await
             }

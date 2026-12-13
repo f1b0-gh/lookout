@@ -219,33 +219,18 @@ impl SiteBrowser {
             (Operation::Finish(_), HolderResponse::FinishWait { retry_after })
                 if retry_after > 0 =>
             {
-                let mut headers = http::HeaderMap::new();
-                headers.insert(http::header::RETRY_AFTER, HeaderValue::from(retry_after));
-                headers.insert(
-                    http::header::REFERRER_POLICY,
-                    HeaderValue::from_static("no-referrer"),
-                );
-                headers.insert(
-                    http::header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static(
-                        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
-                    ),
-                );
                 // Refresh the same GET when the AS permits continuation. The interaction
                 // reference stays in this browser, and the holder remains available.
                 let body = format!(
                     r#"<!doctype html><html lang="en"><meta charset="utf-8"><meta http-equiv="refresh" content="{retry_after}"><title>Returning to Lookout</title><p role="status">Returning to Lookout when authorization is ready.</p></html>"#
                 );
-                Ok(Some(Reply {
-                    status: StatusCode::ACCEPTED,
-                    body: body.into_bytes(),
-                    headers: Some(Box::new(headers)),
-                    lease: Some(crate::ReplyLease::BrowserFinishWait(
-                        auth.clone(),
-                        session.clone(),
-                    )),
-                    _cause: None,
-                }))
+                let mut document =
+                    finish_document(auth, session, StatusCode::ACCEPTED, body.into_bytes());
+                document
+                    .headers
+                    .get_or_insert_with(Default::default)
+                    .insert(http::header::RETRY_AFTER, HeaderValue::from(retry_after));
+                Ok(Some(document))
             }
             (Operation::Finish(_), HolderResponse::Ready | HolderResponse::Pending) => {
                 let mut headers = http::HeaderMap::new();
@@ -289,6 +274,57 @@ impl SiteBrowser {
         }
     }
 }
+
+pub(super) fn is_finish_document(request: &Request<Vec<u8>>) -> bool {
+    request.method() == Method::GET
+        && request.uri().path() == lookout_auth::http::SITE_GRANT_FINISH
+        && request
+            .headers()
+            .get("sec-fetch-dest")
+            .is_some_and(|dest| dest == "document")
+}
+
+pub(super) fn finish_unavailable(auth: &std::sync::Arc<BrowserAuth>, session: &Session) -> Reply {
+    // An empty relative reference resolves to this exact callback, including its
+    // query. No parameters need to be written into the page or sent as a referrer.
+    let body =
+        br#"<!doctype html><html lang="en"><meta charset="utf-8"><title>Return to Lookout</title>
+<h1>Return to Lookout</h1><p>The access service is temporarily unavailable.</p>
+<p><a href="">Retry return to Lookout</a></p></html>"#;
+    finish_document(
+        auth,
+        session,
+        StatusCode::SERVICE_UNAVAILABLE,
+        body.to_vec(),
+    )
+}
+
+fn finish_document(
+    auth: &std::sync::Arc<BrowserAuth>,
+    session: &Session,
+    status: StatusCode,
+    body: Vec<u8>,
+) -> Reply {
+    let mut headers = http::HeaderMap::new();
+    headers.insert(
+        http::header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    headers.insert(
+        http::header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("default-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+    );
+    Reply {
+        status,
+        body,
+        headers: Some(Box::new(headers)),
+        lease: Some(crate::ReplyLease::BrowserFinishDocument(
+            auth.clone(),
+            session.clone(),
+        )),
+        _cause: None,
+    }
+}
 const PROOF_HEADERS: [&str; 4] = [
     "authorization",
     "signature",
@@ -324,6 +360,25 @@ pub(super) async fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_top_level_finish_navigation_gets_document_recovery() -> Result<(), http::Error> {
+        let callback = "/_gnap/finish?hash=test&interact_ref=test";
+        for (method, path, destination, expected) in [
+            ("GET", callback, Some("document"), true),
+            ("GET", callback, Some("empty"), false),
+            ("GET", callback, None, false),
+            ("POST", callback, Some("document"), false),
+            ("GET", "/api/alerts", Some("document"), false),
+        ] {
+            let mut request = Request::builder().method(method).uri(path);
+            if let Some(value) = destination {
+                request = request.header("sec-fetch-dest", value);
+            }
+            assert_eq!(is_finish_document(&request.body(Vec::new())?), expected);
+        }
+        Ok(())
+    }
+
     #[test]
     fn only_the_registered_occurrence_selects_its_own_grant() {
         let source = "/api/alerts/card/source-events/occurrence";
