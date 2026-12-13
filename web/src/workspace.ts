@@ -189,7 +189,16 @@ export class Workspace {
         signal: AbortSignal.any([this.#controller.signal, AbortSignal.timeout(50_000)]),
       });
       if (generation !== this.#generation) throw new Stale();
-      if (response.status === 401) throw new Failure('session', 'Your session ended. Sign in to continue.');
+      if (response.status === 401) {
+        if (path === '/auth/session' && !this.state.ready && !this.state.session) {
+          // Let a normal challenge finish before navigation. A stalled body
+          // must not prevent the user from starting authentication.
+          await response.body?.pipeTo(new WritableStream(), {
+            signal: AbortSignal.timeout(250),
+          }).catch(() => {});
+        }
+        throw new Failure('session', 'Your session ended. Sign in to continue.');
+      }
       if (response.status === 429 && (grantCommand || sourceCommand)) {
         // The holder normalizes Retry-After to whole seconds and enforces it across documents.
         const header = response.headers.get('Retry-After');
