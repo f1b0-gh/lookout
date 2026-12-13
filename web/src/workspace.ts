@@ -36,7 +36,7 @@ export type Evidence = { id: string; label: string; rows: Row[]; actor: { id: st
   notes: { id: string; body: string; recorded_at: string; actor: { id: string; name: string } }[];
   notes_has_more: boolean; availability: 'available' };
 export type Saved = { evidence_id: string; note_id: string; revision: number };
-export type Notice = { kind: 'info' | 'denied' | 'unavailable' | 'unknown' | 'session' | 'invalid'; message: string; inboxRead?: boolean; authorityChanged?: boolean };
+export type Notice = { kind: 'info' | 'denied' | 'unavailable' | 'unknown' | 'session' | 'invalid'; message: string; inboxRead?: boolean; authorityChanged?: boolean; primaryRateLimit?: boolean };
 export type SavedSearch = {id:string;team_id:string;owner_id:string;visibility:'private'|'team';title:string;sql:string;revision:number;updated_by:string;updated_at:string};
 export type SqlProposal = {id:string|null;proposal:{kind:'candidate';sql:string;assumptions:string[]}|{kind:'needs_clarification';message:string};reference_time:string;expires_in_seconds:number;catalogue_digest:string;from:string;to:string;expiresAt:number};
 export type Catalogue = {relation:string;columns:{name:string;data_type:string}[];digest:string;generation:{available:boolean;provider:string|null}};
@@ -46,12 +46,18 @@ type Mutation = { kind: 'case' | 'evidence' | 'question' | 'search' | 'search-de
 type SiteGrant = {state:'required'|'checking'|'pending'|'ready'} | {state:'interaction';redirect:string};
 type GrantView = SiteGrant | {state:'rate_limited'; retryAt:number};
 
+export function rateLimitMessage(wait: number, source: boolean) {
+  const check = source ? 'Check source log approval' : 'Check approval';
+  return wait > 0
+    ? `The access service is limiting requests. Wait ${wait} ${wait === 1 ? 'second' : 'seconds'}, then select ${check}.`
+    : `Select ${check} to resume the same request.`;
+}
+
 function rateLimitNotice(retryAt: number, source: boolean) {
   const wait = Math.max(0, Math.ceil((retryAt - Date.now()) / 1000));
-  const check = source ? 'Check source log approval' : 'Check approval';
-  return new Failure('info', wait > 0
-    ? `The access service is limiting requests. Wait ${wait} ${wait === 1 ? 'second' : 'seconds'}, then select ${check}.`
-    : `Select ${check} to resume the same request.`);
+  const failure = new Failure('info', rateLimitMessage(wait, source));
+  if (!source) failure.notice.primaryRateLimit = true;
+  return failure;
 }
 
 export function sourcePath(alert: Pick<Alert, 'id' | 'detectr'> | undefined): string | null {

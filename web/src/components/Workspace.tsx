@@ -12,7 +12,7 @@ import GuardExplanation from './GuardExplanation';
 import SourceObservation from './SourceObservation';
 import { observationWindow } from '../exploration';
 import { pivot, type Draft } from '../pivots';
-import { Workspace as Controller, sourcePath, type State, type Alert, type DetectrFinding, type Execution, type Evidence, type Row } from '../workspace';
+import { Workspace as Controller, rateLimitMessage, sourcePath, type State, type Alert, type DetectrFinding, type Execution, type Evidence, type Row } from '../workspace';
 
 const time = (value: string) => {
   const date = new Date(value);
@@ -103,10 +103,13 @@ export default function Workspace() {
   </>;
 }
 
-function Feedback(props: { app: Controller; state: () => State; global?: boolean }) {
+function Feedback(props: { app: Controller; state: () => State; global?: boolean; primaryWait?: number }) {
   const globalNotice = () => !props.state().session || ['session', 'denied'].includes(props.state().notice?.kind ?? '');
   return <>
-    <Show when={!!props.global === globalNotice() && props.state().notice}>{notice => <div class={`notice ${notice().kind}`} role="alert">{notice().message}<Show when={notice().authorityChanged}><button class="quiet" type="button" onClick={() => location.reload()}>Reload access</button></Show></div>}</Show>
+    <Show when={!!props.global === globalNotice() && props.state().notice}>{notice => <div class={`notice ${notice().kind}`} role={notice().primaryRateLimit && props.primaryWait ? 'timer' : 'alert'}>
+      {notice().primaryRateLimit && props.primaryWait !== undefined ? rateLimitMessage(props.primaryWait, false) : notice().message}
+      <Show when={notice().authorityChanged}><button class="quiet" type="button" onClick={() => location.reload()}>Reload access</button></Show>
+    </div>}</Show>
     <Show when={!props.global && props.state().pending}><div class="notice unknown" role="status">
       <strong>Original save awaiting confirmation</strong><p>Retry confirms the same save. Keep this tab open until confirmation.</p>
       <button disabled={props.state().busy} onClick={() => void props.app.retry()} type="button">Retry original save</button>
@@ -120,6 +123,24 @@ function SignedIn(props: { app: Controller; state: () => State }) {
   const accessChanged=createMemo(()=>!!props.state().notice?.authorityChanged);
   createEffect(()=>accessChanged(),changed=>{if(changed)setSearch('');});
   const blocked=()=>props.state().busy || !!props.state().pending;
+  const retryAt = () => {
+    const grant = props.state().siteGrant;
+    return grant?.state === 'rate_limited' ? grant.retryAt : 0;
+  };
+  const [now, setNow] = createSignal(Date.now());
+  const primaryWait = () => Math.max(0, Math.ceil((retryAt() - now()) / 1000));
+  createEffect(retryAt, deadline => {
+    if (!deadline) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const tick = () => {
+      const current = Date.now();
+      setNow(current);
+      const left = deadline - current;
+      if (left > 0) timer = setTimeout(tick, left % 1000 || 1000);
+    };
+    tick();
+    return () => clearTimeout(timer);
+  });
   const active=()=>props.state().case?.alert ?? props.state().alerts.find(a=>a.id===props.state().selectedAlertId);
   const scope=createMemo(()=>active() ? `${active()!.id}:${props.state().selectionVersion}` : null);
   const first=createMemo(()=>!props.state().busy && !props.state().notice && !active() ? props.state().alerts[0]?.id : null);
@@ -143,7 +164,7 @@ function SignedIn(props: { app: Controller; state: () => State }) {
                 <a href={href()} rel="noreferrer">Open access request in this tab</a>
                 <p>After reviewing the request, use Back to return to the inbox.</p>
               </details></>}</Show>
-          <button type="button" disabled={blocked()} onClick={()=>void props.app.continueSiteGrant()}>Check approval</button>
+          <button type="button" disabled={blocked() || primaryWait() > 0} onClick={()=>void props.app.continueSiteGrant()}>Check approval</button>
         </>}>
           <button type="button" disabled={blocked()} onClick={()=>void props.app.requestSiteGrant()}>Request site alert access</button>
         </Show>
@@ -158,7 +179,7 @@ function SignedIn(props: { app: Controller; state: () => State }) {
       <Show when={!filtered().length}><p class="empty">{props.state().alerts.length ? 'No matching alerts.' : 'No alerts available.'}</p></Show>
     </aside>
     <div class="investigation">
-      <Feedback app={props.app} state={props.state} />
+      <Feedback app={props.app} state={props.state} primaryWait={primaryWait()} />
       <Show when={scope()} keyed fallback={<section class="start"><h1>Select an alert</h1><p>Explore its context and follow the evidence.</p></section>}>
         {(_scope)=> <Show when={active()?.detectr?.site} fallback={<AlertWorkspace app={props.app} state={props.state} blocked={blocked} />}>
           {site => <section class="case-heading"><h1>{active()?.title}</h1><p>{site()}<Show when={props.state().alerts.find(a=>a.id===active()?.id)?.observed_at}>{at => <> · {time(at())}</>}</Show></p>
