@@ -22,8 +22,8 @@ export default function SqlProposal(props:{app:Workspace;state:()=>State;sql:()=
     <form onSubmit={event=>{
       event.preventDefault();void props.app.generateSql({question:question(),from:props.from(),to:props.to(),...(refine() ? {previous_sql:props.sql()} : {})});
     }}>
+      <label for="sql-question">What do you want to find?</label><textarea id="sql-question" rows={2} maxlength={2048} required disabled={!!props.state().pending} value={question()} onInput={event=>{setQuestion(event.currentTarget.value);props.app.invalidateSqlProposal();}} />
       <fieldset disabled={props.blocked()}>
-        <label for="sql-question">What do you want to find?</label><textarea id="sql-question" rows={2} maxlength={2048} required value={question()} onInput={event=>{setQuestion(event.currentTarget.value);props.app.invalidateSqlProposal();}} />
         <label class="evidence-choice"><input type="checkbox" checked={refine()} onChange={event=>{setRefine(event.currentTarget.checked);props.app.invalidateSqlProposal();}} /> Refine the current SQL draft</label>
         <Show when={refine()}><p class="muted">Only this selected SQL is included as previous context, up to 2400 bytes.</p></Show>
         <button type="submit" disabled={!question().trim() || props.state().catalogue?.generation.available===false}>Suggest SQL</button>

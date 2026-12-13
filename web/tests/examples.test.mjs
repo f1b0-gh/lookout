@@ -57,6 +57,7 @@ for (const previous of ['proposal', 'saved search']) {
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
     const writes = [], requests = [], errors = [];
+    const catalogueResponse = Promise.withResolvers();
     const published = { id: alert, team_id: team, source: 'pipelinr', external_id: 'demo-1', revision: '1', title: 'Demo alert', context: null, observed_at: '2026-11-27T10:30:00Z', cases: [] };
     const saved = { id: searchId, team_id: team, title: 'Prior search', sql: 'SELECT count(*) FROM logs', visibility: 'private', revision: 1 };
     page.on('pageerror', error => errors.push(error.message));
@@ -67,7 +68,10 @@ for (const previous of ['proposal', 'saved search']) {
       if (pathname === '/auth/session') return json({ issuer: 'https://id.example', subject: 'alice', csrf: 'csrf', expires_at: Math.floor(Date.now() / 1000) + 3600 });
       if (pathname === '/api/alerts') return json([published]);
       if (request.method() === 'POST') writes.push({ path: pathname, body: request.postDataJSON() });
-      if (pathname.endsWith('/catalogue')) return json({ relation: 'logs', columns: [], generation: { available: true } });
+      if (pathname.endsWith('/catalogue')) {
+        if (previous === 'proposal') await catalogueResponse.promise;
+        return json({ relation: 'logs', columns: [], generation: { available: true } });
+      }
       if (pathname.endsWith('/sql-proposals')) return json({ id: proposalId, proposal: { kind: 'candidate', sql: saved.sql, assumptions: [] }, reference_time: published.observed_at, expires_in_seconds: 900, catalogue_digest: 'demo' });
       if (pathname.endsWith(`/searches/${searchId}`)) return json(saved);
       if (pathname.endsWith('/searches')) return json({ items: [saved], next_after: null });
@@ -85,9 +89,17 @@ for (const previous of ['proposal', 'saved search']) {
       await page.getByLabel('From (UTC)').fill('2026-11-20T03:04:05.123');
       await page.getByLabel('To (UTC)').fill('2026-11-21T06:07:08.456');
       if (previous === 'proposal') {
+        const catalogueRequest = page.waitForRequest(request => new URL(request.url()).pathname.endsWith('/catalogue'));
         await page.getByText("Tell us what you're looking for", { exact: true }).click();
-        await page.getByLabel('What do you want to find?').fill('Count logs');
-        await page.getByRole('button', { name: 'Suggest SQL', exact: true }).click();
+        await catalogueRequest;
+        const question = page.getByLabel('What do you want to find?');
+        const suggest = page.getByRole('button', { name: 'Suggest SQL', exact: true });
+        assert.ok(await question.isEditable(), 'the local draft stays editable while the catalogue loads');
+        await question.fill('Count logs');
+        assert.ok(await suggest.isDisabled());
+        catalogueResponse.resolve();
+        await suggest.click();
+        assert.equal(writes.at(-1).body.question, 'Count logs');
         await page.getByRole('button', { name: 'Apply to SQL draft', exact: true }).click();
       } else {
         await page.getByText('Saved searches', { exact: true }).click();
@@ -121,6 +133,6 @@ for (const previous of ['proposal', 'saved search']) {
       assert.equal(submission.proposal_id, undefined);
       assert.equal(submission.search_id, undefined);
       assert.deepEqual(errors, []);
-    } finally { await context.close(); }
+    } finally { catalogueResponse.resolve(); await context.close(); }
   });
 }
