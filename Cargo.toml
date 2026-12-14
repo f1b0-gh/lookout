@@ -16,7 +16,7 @@ lo-policy-journal = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "
 lo-storage-slatedb = { git = "https://github.com/f1b0-gh/lo.git", rev = "1f6cb2ea1392996a74fa0c992aa4d24f0395ecad", features = ["policy", "record-protection"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread"] }
 tokio-postgres = { version = "=0.7.18", features = ["with-serde_json-1"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = ">=1.0.229, <=1.0.230", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
 lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "3655717aaa7e522e565d8751bc8e1840f527f6cf" }
