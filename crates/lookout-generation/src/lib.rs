@@ -266,7 +266,7 @@ impl GenerationService {
             false,
         )?;
         let binding = Binding::compile(include_bytes!(
-            "../../lookout-generation-component/binding.json"
+            "../contract/binding.json"
         ))
         .map_err(|_| "generation_binding_configuration")?;
         let expected = ToolRef {

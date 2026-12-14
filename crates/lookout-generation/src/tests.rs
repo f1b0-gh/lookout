@@ -187,7 +187,7 @@ fn real_component_refuses_unadmitted_imports() {
     )
     .unwrap();
     let binding = Binding::compile(include_bytes!(
-        "../../lookout-generation-component/binding.json"
+        "../contract/binding.json"
     ))
     .unwrap();
     let mut descriptor = artifact.descriptor;
@@ -256,10 +256,10 @@ async fn capacity_stays_reserved_while_cancelled_worker_is_still_running() {
 fn generated_wit_matches_reviewed_binding_and_installed_artifact() {
     let directory = artifact_directory();
     let binding = Binding::compile(include_bytes!(
-        "../../lookout-generation-component/binding.json"
+        "../contract/binding.json"
     ))
     .unwrap();
-    let wit = include_str!("../../lookout-generation-component/wit/bridge.wit");
+    let wit = include_str!("../contract/wit/bridge.wit");
     assert_eq!(
         wit,
         format!(
