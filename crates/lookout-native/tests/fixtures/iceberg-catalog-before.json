@@ -1,0 +1,141 @@
+{
+  "metadata-location": "s3://warehouse/logs/events_cold/metadata/00001-7c07b29e-ec47-4022-8bbc-56757816f1fc.metadata.json",
+  "metadata": {
+    "format-version": 2,
+    "table-uuid": "eb1c114c-a7f0-4bcd-83e8-f96dc91fe131",
+    "location": "s3://warehouse/logs/events_cold",
+    "last-sequence-number": 1,
+    "last-updated-ms": 1794567623679,
+    "last-column-id": 7,
+    "current-schema-id": 0,
+    "schemas": [
+      {
+        "type": "struct",
+        "schema-id": 0,
+        "fields": [
+          {
+            "id": 1,
+            "name": "event_id",
+            "required": true,
+            "type": "int"
+          },
+          {
+            "id": 2,
+            "name": "host_group",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "id": 3,
+            "name": "tier",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "id": 4,
+            "name": "owner",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "id": 5,
+            "name": "src_ip",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "id": 6,
+            "name": "message",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "id": 7,
+            "name": "ts",
+            "required": true,
+            "type": "timestamptz"
+          }
+        ]
+      }
+    ],
+    "default-spec-id": 0,
+    "partition-specs": [
+      {
+        "spec-id": 0,
+        "fields": [
+          {
+            "name": "ts_day",
+            "transform": "day",
+            "source-id": 7,
+            "field-id": 1000
+          }
+        ]
+      }
+    ],
+    "last-partition-id": 1000,
+    "default-sort-order-id": 0,
+    "sort-orders": [
+      {
+        "order-id": 0,
+        "fields": []
+      }
+    ],
+    "properties": {
+      "created-at": "2026-11-13T11:00:18.740398359Z",
+      "schema.name-mapping.default": "[ {\n  \"field-id\" : 1,\n  \"names\" : [ \"event_id\" ]\n}, {\n  \"field-id\" : 2,\n  \"names\" : [ \"host_group\" ]\n}, {\n  \"field-id\" : 3,\n  \"names\" : [ \"tier\" ]\n}, {\n  \"field-id\" : 4,\n  \"names\" : [ \"owner\" ]\n}, {\n  \"field-id\" : 5,\n  \"names\" : [ \"src_ip\" ]\n}, {\n  \"field-id\" : 6,\n  \"names\" : [ \"message\" ]\n}, {\n  \"field-id\" : 7,\n  \"names\" : [ \"ts\" ]\n} ]",
+      "write.distribution-mode": "range",
+      "write.parquet.compression-codec": "zstd"
+    },
+    "current-snapshot-id": 5381836621880900455,
+    "refs": {
+      "main": {
+        "snapshot-id": 5381836621880900455,
+        "type": "branch"
+      }
+    },
+    "snapshots": [
+      {
+        "sequence-number": 1,
+        "snapshot-id": 5381836621880900455,
+        "timestamp-ms": 1794567623679,
+        "summary": {
+          "operation": "append",
+          "added-data-files": "1",
+          "added-records": "5",
+          "added-files-size": "2855",
+          "changed-partition-count": "1",
+          "total-records": "5",
+          "total-files-size": "2855",
+          "total-data-files": "1",
+          "total-delete-files": "0",
+          "total-position-deletes": "0",
+          "total-equality-deletes": "0",
+          "iceberg-version": "Apache Iceberg 1.9.2 (commit 071d5606bc6199a0be9b3f274ec7fbf111d88821)"
+        },
+        "manifest-list": "s3://warehouse/logs/events_cold/metadata/snap-5381836621880900455-1-5ab1f721-90bd-4416-98c5-831cadec141d.avro",
+        "schema-id": 0
+      }
+    ],
+    "statistics": [],
+    "partition-statistics": [],
+    "snapshot-log": [
+      {
+        "timestamp-ms": 1794567623679,
+        "snapshot-id": 5381836621880900455
+      }
+    ],
+    "metadata-log": [
+      {
+        "timestamp-ms": 1794567618956,
+        "metadata-file": "s3://warehouse/logs/events_cold/metadata/00000-6ab59def-4fda-4b9b-8df2-d313ebbd90c5.metadata.json"
+      }
+    ]
+  },
+  "config": {
+    "s3.access-key-id": "socprobe",
+    "s3.secret-access-key": "socprobe-secret",
+    "ice.io.default.s3.path-style-access": "true",
+    "ice.io.default.client.region": "us-east-1",
+    "ice.io.default.s3.endpoint": "http://rustfs:9000"
+  }
+}

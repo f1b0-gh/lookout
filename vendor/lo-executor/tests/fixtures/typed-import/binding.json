@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "adapter": "lo-mcp-wit/1",
+  "protocol": "2026-07-28",
+  "server": "installed:arithmetic",
+  "revision": "review-1",
+  "tools": [{
+    "name": "arithmetic.add",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "left": {"type": "integer", "minimum": -1000, "maximum": 1000},
+        "right": {"type": "integer", "minimum": -1000, "maximum": 1000},
+        "kind": {"type": "integer", "minimum": 0, "maximum": 6}
+      },
+      "required": ["left", "right", "kind"],
+      "additionalProperties": false
+    },
+    "outputSchema": {"type": "integer", "minimum": -100, "maximum": 100}
+  }]
+}

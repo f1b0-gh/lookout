@@ -1,0 +1,881 @@
+//! Session-bound GNAP rights for Lookout's trusted application router.
+mod data_policy;
+mod enrolled;
+mod enrolled_io;
+pub mod security_events;
+pub use enrolled::{EnrolledGuard, EnrolledLease};
+pub mod io;
+use lo_gnap_binding_host::oauth_client::random_secret;
+use lo_gnap_client::{ClientFlow, Event, PreparedRequest};
+use lo_gnap_core::{Access, Secret};
+use lo_gnap_db::{OutputFence, OutputObservation, StoreClock, StoreError};
+use lo_gnap_policy::{Decision, Permission, PolicySnapshot, Right};
+use lookout_auth::Session;
+use serde_json::json;
+use std::sync::Arc;
+use std::time::Duration;
+
+const REQUEST_PROOF_SECONDS: u64 = 30;
+
+/// Run request tasks on these workers (including in integration tests). The
+/// pinned native AS has a large debug dispatch poll frame; its integration
+/// tooling also uses 16 MiB stacks. Worker counts are bounded, including blocking
+/// work such as resolver calls; request concurrency has separate limits.
+/// `Runtime::block_on` runs on the caller's stack: spawn request tasks instead.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .thread_name("lookout-authority")
+        .thread_stack_size(16 * 1024 * 1024)
+        .enable_all()
+        .build()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Denied,
+    StalePolicy,
+    Invalid,
+    Unavailable,
+    Protocol(&'static str),
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for Error {}
+pub type Result<T> = std::result::Result<T, Error>;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Action {
+    Alerts,
+    OpenCase,
+    ReadCase,
+    Query,
+    ReadQuery,
+    Append,
+    Catalogue,
+    Generate,
+    ReadSearch,
+    WriteSearch,
+    CreateHunt,
+    ReadHunt,
+    ReleaseHunt,
+}
+impl Action {
+    pub const ALL: [Self; 13] = [
+        Self::Alerts,
+        Self::OpenCase,
+        Self::ReadCase,
+        Self::Query,
+        Self::ReadQuery,
+        Self::Append,
+        Self::Catalogue,
+        Self::Generate,
+        Self::ReadSearch,
+        Self::WriteSearch,
+        Self::CreateHunt,
+        Self::ReadHunt,
+        Self::ReleaseHunt,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Alerts => "alerts.read",
+            Self::OpenCase => "case.create",
+            Self::ReadCase => "case.read",
+            Self::Query => "query.execute",
+            Self::ReadQuery => "query.read",
+            Self::Append => "case.append",
+            Self::Catalogue => "catalogue.read",
+            Self::Generate => "sql.generate",
+            Self::ReadSearch => "search.read",
+            Self::WriteSearch => "search.write",
+            Self::CreateHunt => "hunt.create",
+            Self::ReadHunt => "hunt.read",
+            Self::ReleaseHunt => "hunt.release",
+        }
+    }
+}
+pub fn catalogue(resource: &str) -> Vec<Right> {
+    Action::ALL
+        .into_iter()
+        .map(|a| Right {
+            access: Access::Reference(a.name().into()),
+            checks: vec![Permission {
+                action: a.name().into(),
+                resource: resource.into(),
+            }],
+        })
+        .collect()
+}
+pub struct Config {
+    pub resource_origin: String,
+    pub resource: String,
+}
+pub struct Owners {
+    pub server: Arc<lo_gnap_as::Server>,
+    pub auth: Arc<lookout_auth::BrowserAuth>,
+    pub policy: lo_gnap_policy::SharedPolicy,
+    pub signer: lo_gnap_client::SoftwareSigner,
+    pub keyset: lo_appkey::KeySet,
+    pub events: Vec<Vec<u8>>,
+    pub checkpoint: lo_sig_appkey::TrustedCheckpoint,
+    pub replay: Arc<lo_gnap_db::SlateGnapStore>,
+    pub clock: Arc<dyn lo_gnap_db::StoreClock>,
+}
+pub struct Host {
+    config: Config,
+    owners: Owners,
+    identity: Arc<()>,
+    openings: tokio::sync::Semaphore,
+    hunt_proof_seconds: std::sync::atomic::AtomicU64,
+}
+/// Server-side only. Neither browser JSON nor historical evidence can create a grant.
+pub struct SessionGrant {
+    host: Arc<()>,
+    session: Session,
+    flow: ClientFlow,
+    actions: Vec<Action>,
+    policy_version: String,
+    token_expires_at: Option<u64>,
+}
+/// One exact request's original authority; refreshing never extends its deadline.
+pub struct Lease {
+    host: Arc<Host>,
+    session: Session,
+    action: Action,
+    method: String,
+    path: String,
+    body_sha256: String,
+    policy_version: String,
+    policy_ids: Vec<String>,
+    deadline: u64,
+    authorization: lo_gnap_as::ResourceAuthorization,
+    observations: Vec<OutputObservation>,
+    site_read: Option<lo_gnap_client::OwnedResourceObservation>,
+    data_policy: data_policy::Binding,
+}
+pub type SharedLease = Arc<tokio::sync::Mutex<Lease>>;
+/// Fresh original-store fences for one synchronous I/O poll. Consume immediately;
+/// never hold across unrelated awaits or reenter the original GNAP stores.
+pub struct Publication {
+    lease: tokio::sync::OwnedMutexGuard<Lease>,
+    fence: OutputFence,
+    data_fence: Option<lo_pdp_sdk::ActivePolicyFence>,
+}
+impl Publication {
+    pub async fn prepare(lease: SharedLease) -> Result<Self> {
+        let mut lease = lease.lock_owned().await;
+        // Business source first, independent GNAP stores second. GNAP providers
+        // must not reenter this business store while the source fence is held.
+        let data_fence = lease.data_fence().await?;
+        lease.refresh().await?;
+        let fence = OutputFence::acquire(&lease.observations)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        fence
+            .check_public_admission()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        Ok(Self {
+            lease,
+            fence,
+            data_fence,
+        })
+    }
+    pub fn publish<T>(self, publish: impl FnOnce() -> T) -> Result<T> {
+        self.lease
+            .publish_fenced(&self.fence, self.data_fence.as_ref(), publish)
+    }
+}
+impl Host {
+    /// Trust material comes from host provisioning, never from an HTTP request.
+    pub fn new(config: Config, owners: Owners) -> Result<Arc<Self>> {
+        let origin = url::Url::parse(&config.resource_origin).map_err(|_| Error::Invalid)?;
+        let binding = owners.signer.binding();
+        if origin.scheme() != "https"
+            || origin.origin().ascii_serialization() != config.resource_origin
+            || owners.auth.origin() != config.resource_origin
+            || config.resource.is_empty()
+            || config.resource.len() > 512
+            || config.resource.chars().any(char::is_control)
+            || binding.aid() != owners.keyset.aid()
+            || owners.checkpoint.aid != binding.aid()
+            || owners.keyset.binding(binding.id()) != Some(binding)
+            || owners.checkpoint.observed_at >= owners.checkpoint.valid_until
+            || owners.events.is_empty()
+            || owners.events.len() > 256
+            || owners.events.iter().map(Vec::len).sum::<usize>() > 262144
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(Arc::new(Self {
+            config,
+            owners,
+            identity: Arc::new(()),
+            openings: tokio::sync::Semaphore::new(16),
+            hunt_proof_seconds: std::sync::atomic::AtomicU64::new(0),
+        }))
+    }
+    pub fn enable_hunts(&self, proof_seconds: u64) -> Result<()> {
+        if !(1..=120).contains(&proof_seconds) {
+            return Err(Error::Invalid);
+        }
+        self.hunt_proof_seconds
+            .store(proof_seconds, std::sync::atomic::Ordering::Release);
+        Ok(())
+    }
+    fn proof_seconds(&self, action: Action) -> u64 {
+        if matches!(
+            action,
+            Action::CreateHunt | Action::ReadHunt | Action::ReleaseHunt
+        ) {
+            self.hunt_proof_seconds
+                .load(std::sync::atomic::Ordering::Acquire)
+        } else {
+            REQUEST_PROOF_SECONDS
+        }
+    }
+    fn now(&self) -> Result<u64> {
+        self.owners.clock.now().map_err(|_| Error::Unavailable)
+    }
+    fn current_session(&self, original: &Session) -> Result<Session> {
+        let current = self
+            .owners
+            .auth
+            .authenticate(original.token().expose(), None)
+            .map_err(|_| Error::Denied)?;
+        if current.identity().principal() != original.identity().principal()
+            || current.identity().session() != original.identity().session()
+            || current.expires_at() != original.expires_at()
+        {
+            return Err(Error::Denied);
+        }
+        Ok(current)
+    }
+    fn snapshot(&self, version: Option<&str>) -> Result<PolicySnapshot> {
+        let snapshot = self
+            .owners
+            .policy
+            .snapshot_with_clock(|| {
+                self.owners
+                    .clock
+                    .now()
+                    .map_err(|_| lo_gnap_policy::Error::Clock)
+            })
+            .map_err(|_| Error::Unavailable)?;
+        let (snapshot, _) = snapshot;
+        if version.is_some_and(|v| v != snapshot.version()) {
+            return Err(Error::StalePolicy);
+        }
+        Ok(snapshot)
+    }
+    fn permission(&self, action: Action) -> Permission {
+        Permission {
+            action: action.name().into(),
+            resource: self.config.resource.clone(),
+        }
+    }
+    /// Obtain only the application's currently permitted investigation rights.
+    /// No response/remediation or third-party delegation is consented here.
+    /// The canonical OIDC session is checked again after every protocol wait.
+    pub async fn open(&self, session: &Session) -> Result<SessionGrant> {
+        let _permit = self
+            .openings
+            .try_acquire()
+            .map_err(|_| Error::Unavailable)?;
+        tokio::time::timeout(Duration::from_secs(30), boxed(|| self.open_inner(session)))
+            .await
+            .map_err(|_| Error::Unavailable)?
+    }
+    async fn open_inner(&self, session: &Session) -> Result<SessionGrant> {
+        let session = self.current_session(session)?;
+        let snapshot = self.snapshot(None)?;
+        let mut actions = Vec::new();
+        for action in Action::ALL {
+            if self.proof_seconds(action) == 0 {
+                continue;
+            }
+
+            if snapshot
+                .authorize(
+                    session.identity(),
+                    &self.permission(action),
+                    &self.owners.signer.key_id(),
+                    self.now()?,
+                )
+                .map_err(|_| Error::Unavailable)?
+                == Decision::Allow
+            {
+                actions.push(action);
+            }
+        }
+        if actions.is_empty() {
+            return Err(Error::Denied);
+        }
+        let rights: Vec<_> = actions
+            .iter()
+            .map(|a| Access::Reference(a.name().into()))
+            .collect();
+        let finish = format!("{}/gnap/finish", self.config.resource_origin);
+        let request = json!({
+            "client":{"key":self.owners.signer.key_id()},
+            "access_token":{"access":rights},
+            "interact":{"start":["redirect"],"finish":{"method":"redirect","uri":finish,"nonce":random()?.expose()}}
+        });
+        let mut flow = ClientFlow::new(
+            lo_gnap_client::Config {
+                grant_uri: format!("{}/gnap/grant", self.owners.server.origin()),
+                resource_origins: vec![self.config.resource_origin.clone()],
+                authorization_origins: vec![],
+            },
+            &serde_json::to_vec(&request).map_err(|_| Error::Invalid)?,
+            session.identity().session().clone(),
+            self.now()?,
+            session.expires_at(),
+        )
+        .map_err(|_| Error::Protocol("create flow"))?;
+        let reply = self
+            .dispatch(
+                flow.initial()
+                    .map_err(|_| Error::Protocol("initial request"))?,
+            )
+            .await?;
+        self.current_session(&session)?;
+        self.snapshot(Some(snapshot.version()))?;
+        let Event::Interaction {
+            presentation,
+            not_before,
+            ..
+        } = flow
+            .receive(reply.status, &reply.body, self.now()?)
+            .map_err(|_| Error::Protocol("initial response"))?
+        else {
+            return Err(Error::Denied);
+        };
+        let redirect = presentation
+            .redirect
+            .ok_or(Error::Protocol("interaction redirect"))?;
+        let prefix = format!("{}/gnap/interact/", self.owners.server.origin());
+        let handle = redirect
+            .strip_prefix(&prefix)
+            .filter(|v| {
+                !v.is_empty()
+                    && v.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            .ok_or(Error::Protocol("interaction origin"))?;
+        let view = boxed(|| {
+            self.owners
+                .server
+                .begin_interaction(handle, session.identity())
+        })
+        .await
+        .map_err(|_| Error::Protocol("bind interaction"))?;
+        self.current_session(&session)?;
+        self.snapshot(Some(snapshot.version()))?;
+        if view.client_key != self.owners.signer.key_id()
+            || view.rights != vec![rights]
+            || view.policy_version != snapshot.version()
+            || view.finish_uri.as_deref() != Some(&finish)
+        {
+            return Err(Error::Denied);
+        }
+        let callback = boxed(|| {
+            self.owners
+                .server
+                .consent(&view.grant_id, view.version, session.identity(), true)
+        })
+        .await
+        .map_err(|_| Error::Protocol("consent"))?;
+        let delay = not_before.saturating_sub(self.now()?);
+        if delay > 30 {
+            return Err(Error::Unavailable);
+        }
+        if delay > 0 {
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+        }
+        self.current_session(&session)?;
+        self.snapshot(Some(snapshot.version()))?;
+        let continuation = flow
+            .finish_redirect_uri(&callback, session.identity().session(), self.now()?)
+            .map_err(|_| Error::Protocol("finish binding"))?;
+        let reply = self.dispatch(continuation).await?;
+        self.current_session(&session)?;
+        self.snapshot(Some(snapshot.version()))?;
+        let token_expires_at = match flow
+            .receive(reply.status, &reply.body, self.now()?)
+            .map_err(|_| Error::Protocol("token response"))?
+        {
+            Event::Tokens { tokens } if tokens.len() == 1 => tokens[0].expires_at,
+            _ => return Err(Error::Denied),
+        };
+        Ok(SessionGrant {
+            host: self.identity.clone(),
+            session,
+            flow,
+            actions,
+            policy_version: snapshot.version().into(),
+            token_expires_at,
+        })
+    }
+    async fn authenticate(
+        &self,
+        request: PreparedRequest,
+        proof_seconds: u64,
+    ) -> Result<lo_gnap_http::AuthenticatedRequest> {
+        if !request.requires_proof() || request.key_reference() != self.owners.signer.key_id() {
+            return Err(Error::Denied);
+        }
+        let now = self.now()?;
+        let expires = now
+            .checked_add(proof_seconds)
+            .ok_or(Error::Unavailable)?
+            .min(request.valid_until())
+            .min(self.owners.signer.binding().not_after())
+            .min(self.owners.checkpoint.valid_until);
+        let signed = request
+            .sign(&self.owners.signer, now, expires, random()?.expose())
+            .map_err(|_| Error::Protocol("sign request"))?;
+        let events: Vec<_> = self.owners.events.iter().map(Vec::as_slice).collect();
+        let clock = SignatureClock(self.owners.clock.as_ref());
+        let proof = lo_gnap_http::authenticate_request(
+            signed,
+            lo_gnap_http::ProofContext {
+                view: lo_sig_appkey::View {
+                    aid: self.owners.signer.binding().aid(),
+                    domain: self.owners.signer.binding().domain(),
+                    checkpoint: Some(&self.owners.checkpoint),
+                    evidence: Some(lo_sig_appkey::Evidence {
+                        keyset: &self.owners.keyset,
+                        events: &events,
+                    }),
+                },
+                clock: &clock,
+                replay: self.owners.replay.as_ref(),
+            },
+        )
+        .await
+        .map_err(|_| Error::Protocol("authenticate request"))?;
+        if proof.key_id() != self.owners.signer.key_id() {
+            return Err(Error::Denied);
+        }
+        Ok(proof)
+    }
+    async fn dispatch(&self, request: PreparedRequest) -> Result<lo_gnap_as::HttpReply> {
+        let proof = self.authenticate(request, REQUEST_PROOF_SECONDS).await?;
+        boxed(|| self.owners.server.dispatch(&proof))
+            .await
+            .map_err(|_| Error::Protocol("authorization server"))
+    }
+    /// Admit a new incoming request with a sufficiently fresh cached token.
+    /// This is never a retry of a Lease: replacement precedes its resource proof.
+    /// Dropping the old client flow does not revoke already admitted work.
+    pub async fn admit_cached(
+        self: &Arc<Self>,
+        caller: &Session,
+        cached: &mut Option<SessionGrant>,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<Lease> {
+        let result = async {
+            let action = route(method, path)?;
+            if body.len() > 65536 || (method == "GET" && !body.is_empty()) {
+                return Err(Error::Invalid);
+            }
+            let replace = match cached.as_ref() {
+                Some(grant) => {
+                    !self.covers_new_request(caller, grant, self.proof_seconds(action))?
+                }
+                None => true,
+            };
+            if replace {
+                // Cancellation or refusal during fresh consent leaves no
+                // candidate that a later request could treat as admitted.
+                *cached = None;
+                *cached = Some(self.open(caller).await?);
+            }
+            self.admit(
+                caller,
+                cached.as_mut().ok_or(Error::Unavailable)?,
+                method,
+                path,
+                body,
+            )
+            .await
+        }
+        .await;
+        if result.is_err() {
+            // Preserve the refusal. Only a later incoming request may obtain
+            // fresh authority; this request is never replayed after admission.
+            *cached = None;
+        }
+        result
+    }
+
+    fn covers_new_request(
+        &self,
+        caller: &Session,
+        grant: &SessionGrant,
+        proof_seconds: u64,
+    ) -> Result<bool> {
+        if !Arc::ptr_eq(&self.identity, &grant.host) {
+            return Err(Error::Denied);
+        }
+        let caller = self.current_session(caller)?;
+        if caller.identity().session() != grant.session.identity().session() {
+            return Err(Error::Denied);
+        }
+        let session = self.current_session(&grant.session)?;
+        let snapshot = self.snapshot(Some(&grant.policy_version))?;
+        let now = self.now()?;
+        // Re-sample after the current-owner checks. The extra second handles
+        // the integer clock boundary before signing the new resource proof.
+        // Independent owner ceilings cannot be repaired by opening a new grant.
+        let needed_until = now
+            .checked_add(proof_seconds + 1)
+            .ok_or(Error::Unavailable)?
+            .min(session.expires_at())
+            .min(snapshot.expires_at())
+            .min(self.owners.signer.binding().not_after())
+            .min(self.owners.checkpoint.valid_until);
+        if now >= needed_until {
+            return Err(Error::Denied);
+        }
+        Ok(grant
+            .token_expires_at
+            .is_none_or(|expires_at| expires_at >= needed_until))
+    }
+
+    pub async fn admit(
+        self: &Arc<Self>,
+        caller: &Session,
+        grant: &mut SessionGrant,
+        method: &str,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<Lease> {
+        use sha2::{Digest, Sha256};
+        let action = route(method, path)?;
+        if body.len() > 65536 || (method == "GET" && !body.is_empty()) {
+            return Err(Error::Invalid);
+        }
+        if !Arc::ptr_eq(&self.identity, &grant.host) {
+            return Err(Error::Denied);
+        }
+        let caller = self.current_session(caller)?;
+        if caller.identity().session() != grant.session.identity().session() {
+            return Err(Error::Denied);
+        }
+        let session = self.current_session(&grant.session)?;
+        let snapshot = self.snapshot(Some(&grant.policy_version))?;
+        if !grant.actions.contains(&action) {
+            return Err(Error::Denied);
+        }
+        let report = snapshot
+            .authorize_detailed(
+                session.identity(),
+                &self.permission(action),
+                &self.owners.signer.key_id(),
+                self.now()?,
+            )
+            .map_err(|_| Error::Unavailable)?;
+        if report.decision != Decision::Allow || report.truncated {
+            return Err(Error::Denied);
+        }
+        let body_sha256 = format!("{:x}", Sha256::digest(&body));
+        let request = grant
+            .flow
+            .resource(
+                0,
+                method,
+                &format!("{}{path}", self.config.resource_origin),
+                body,
+                self.now()?,
+            )
+            .map_err(|_| Error::Denied)?;
+        let proof = self
+            .authenticate(request, self.proof_seconds(action))
+            .await?;
+        self.current_session(&session)?;
+        self.snapshot(Some(&grant.policy_version))?;
+        let authorization = boxed(|| {
+            self.owners
+                .server
+                .authorize_resource_constrained_guarded_at(
+                    &proof,
+                    vec![Access::Reference(action.name().into())],
+                    &self.config.resource_origin,
+                    None,
+                )
+        })
+        .await
+        .map_err(|_| Error::Denied)?;
+        let lease = Lease {
+            deadline: authorization
+                .valid_until()
+                .min(snapshot.expires_at())
+                .min(session.expires_at()),
+            host: self.clone(),
+            session,
+            action,
+            method: method.into(),
+            path: path.into(),
+            body_sha256,
+            policy_version: grant.policy_version.clone(),
+            policy_ids: report.policy_ids,
+            authorization,
+            observations: vec![],
+            site_read: None,
+            data_policy: data_policy::Binding::Unbound,
+        };
+        lease.check()?;
+        Ok(lease)
+    }
+}
+impl Lease {
+    /// Fresh original-store observation and fence for one synchronous publication.
+    /// The callback must not await, reenter GNAP storage, or retarget this request.
+    /// This does not make a remote PostgreSQL commit atomic with authorization.
+    pub async fn publish<T>(&mut self, publish: impl FnOnce() -> T) -> Result<T> {
+        let data_fence = self.data_fence().await?;
+        self.refresh().await?;
+        let fence = OutputFence::acquire(&self.observations)
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        fence
+            .check_public_admission()
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        self.publish_fenced(&fence, data_fence.as_ref(), publish)
+    }
+    /// Keep the holder-bound site operation current through native response delivery.
+    pub fn bind_site_read(
+        &mut self,
+        observation: lo_gnap_client::OwnedResourceObservation,
+    ) -> Result<()> {
+        if self.action != Action::Alerts || self.site_read.is_some() {
+            return Err(Error::Denied);
+        }
+        self.site_read = Some(observation);
+        self.check()
+    }
+    /// Synchronous session/GNAP/expiry check. Current business source currency
+    /// additionally requires the original-store fence acquired for publication.
+    pub fn check(&self) -> Result<()> {
+        self.host.current_session(&self.session)?;
+        self.check_authority()
+    }
+    fn publish_fenced<T>(
+        &self,
+        fence: &OutputFence,
+        data_fence: Option<&lo_pdp_sdk::ActivePolicyFence>,
+        publish: impl FnOnce() -> T,
+    ) -> Result<T> {
+        self.host
+            .owners
+            .auth
+            .with_session(&self.session, || {
+                self.check_authority()?;
+                self.check_data_fence(data_fence)?;
+                fence.reject_withdrawal().map_err(|_| Error::Unavailable)?;
+                Ok(publish())
+            })
+            .map_err(|_| Error::Denied)?
+    }
+    fn check_authority(&self) -> Result<()> {
+        self.host.snapshot(Some(&self.policy_version))?;
+        let now = self.host.now()?;
+        if now >= self.deadline {
+            return Err(Error::Denied);
+        }
+        if let Some(read) = &self.site_read
+            && !matches!(
+                read.decision_at(now),
+                Ok(lo_gnap_core::AccessDecision::Accept)
+            )
+        {
+            return Err(Error::Denied);
+        }
+        self.data_policy.check(now)?;
+        self.authorization.check_at(now).map_err(|_| Error::Denied)
+    }
+    pub async fn refresh(&mut self) -> Result<()> {
+        self.check()?;
+        let (authorization, observations) = OutputObservation::capture(boxed(|| {
+            self.host
+                .owners
+                .server
+                .refresh_resource(&self.authorization)
+        }))
+        .await
+        .map_err(|_| Error::Denied)?;
+        self.authorization = authorization;
+        self.observations = observations;
+        self.check()
+    }
+    /// Historical metadata only; never deserialize it into current authority.
+    pub fn evidence(&self) -> Result<serde_json::Value> {
+        Ok(json!({
+            "version":1, "owner":self.session.identity().principal(), "action":self.action.name(),
+            "method":self.method,"path":self.path,"body_sha256":self.body_sha256,
+            "policy_version":self.policy_version,"policy_ids":self.policy_ids,"valid_until":self.deadline,
+            "resource_authorization":self.authorization.evidence().map_err(|_| Error::Unavailable)?,
+        }))
+    }
+}
+fn random() -> Result<Secret> {
+    random_secret().map_err(|_| Error::Unavailable)
+}
+struct SignatureClock<'a>(&'a dyn StoreClock);
+impl lo_sig::Clock for SignatureClock<'_> {
+    type Error = StoreError;
+    fn now(&self) -> std::result::Result<i64, StoreError> {
+        self.0
+            .now()?
+            .try_into()
+            .map_err(|_| StoreError::Unavailable)
+    }
+}
+fn route(method: &str, path: &str) -> Result<Action> {
+    if let Some(tail) = path.strip_prefix("/api/teams/") {
+        let (team, suffix) = tail.split_once('/').ok_or(Error::Invalid)?;
+        if !canonical_id(team) {
+            return Err(Error::Invalid);
+        }
+        return match (method, suffix) {
+            ("GET", "catalogue") => Ok(Action::Catalogue),
+            ("POST", "sql-proposals") => Ok(Action::Generate),
+            ("GET", "searches") => Ok(Action::ReadSearch),
+            ("POST", "searches") => Ok(Action::WriteSearch),
+            ("GET", suffix)
+                if suffix
+                    .strip_prefix("searches/after/")
+                    .is_some_and(canonical_id) =>
+            {
+                Ok(Action::ReadSearch)
+            }
+            ("GET", suffix) if suffix.strip_prefix("searches/").is_some_and(canonical_id) => {
+                Ok(Action::ReadSearch)
+            }
+            ("POST", suffix)
+                if suffix
+                    .strip_prefix("searches/")
+                    .and_then(|s| s.strip_suffix("/delete"))
+                    .is_some_and(canonical_id) =>
+            {
+                Ok(Action::WriteSearch)
+            }
+            _ => Err(Error::Invalid),
+        };
+    }
+    match (method, path) {
+        ("GET", "/api/alerts") => return Ok(Action::Alerts),
+        ("POST", "/api/cases") => return Ok(Action::OpenCase),
+        _ => {}
+    }
+    let tail = path.strip_prefix("/api/cases/").ok_or(Error::Invalid)?;
+    let (id, suffix) = tail.split_once('/').unwrap_or((tail, ""));
+    // A single canonical UUID spelling keeps the signed target unambiguous.
+    if !canonical_id(id) {
+        return Err(Error::Invalid);
+    }
+    match (method, suffix) {
+        ("GET", "") if !tail.ends_with('/') => Ok(Action::ReadCase),
+        ("GET", suffix) if suffix.strip_prefix("evidence/").is_some_and(canonical_id) => {
+            Ok(Action::ReadCase)
+        }
+        ("POST", "hunts") => Ok(Action::CreateHunt),
+        ("POST", "hunts/view") => Ok(Action::ReadHunt),
+        ("POST", "hunts/release") => Ok(Action::ReleaseHunt),
+        ("POST", "queries") => Ok(Action::Query),
+        ("POST", "evidence" | "questions") => Ok(Action::Append),
+        ("GET", suffix) if suffix.strip_prefix("queries/").is_some_and(canonical_id) => {
+            Ok(Action::ReadQuery)
+        }
+        _ => Err(Error::Invalid),
+    }
+}
+
+fn canonical_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+            }
+        })
+}
+
+#[cfg(test)]
+mod analyst_routes {
+    use super::*;
+    #[test]
+    fn generation_and_saved_searches_have_separate_rights_and_exact_targets() {
+        let team = "00000000-0000-4000-8000-000000000001";
+        let search = "00000000-0000-4000-8000-000000000002";
+        for (method, suffix, action) in [
+            ("GET", "catalogue", "catalogue.read"),
+            ("POST", "sql-proposals", "sql.generate"),
+            ("GET", "searches", "search.read"),
+            ("POST", "searches", "search.write"),
+            ("GET", &format!("searches/{search}"), "search.read"),
+            ("GET", &format!("searches/after/{search}"), "search.read"),
+            ("POST", &format!("searches/{search}/delete"), "search.write"),
+        ] {
+            let target = format!("/api/teams/{team}/{suffix}");
+            assert_eq!(route(method, &target).map(Action::name), Ok(action));
+            assert!(route(method, &format!("{target}/")).is_err());
+        }
+        assert!(route("POST", &format!("/api/teams/{team}/catalogue")).is_err());
+        assert!(route("GET", &format!("/api/teams/{team}/sql-proposals")).is_err());
+        assert!(route("GET", "/api/teams/anything/searches").is_err());
+    }
+}
+
+// The maintained GNAP host uses this construction boundary for its large AS
+// route futures. The closure keeps construction out of the caller's poll frame;
+// type erasure also keeps the route's poll frame separate under optimization.
+#[inline(never)]
+fn boxed<'a, F: std::future::Future + Send + 'a>(
+    make: impl FnOnce() -> F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>> {
+    Box::pin(make())
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    #[test]
+    fn recovery_is_a_read_and_question_changes_append() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        assert_eq!(
+            route("GET", &format!("/api/cases/{id}/queries/{id}"))
+                .unwrap()
+                .name(),
+            "query.read"
+        );
+        assert_eq!(
+            route("POST", &format!("/api/cases/{id}/questions")).unwrap(),
+            Action::Append
+        );
+        for suffix in ["/", "/more", "?x=1"] {
+            assert!(route("GET", &format!("/api/cases/{id}/queries/{id}{suffix}")).is_err());
+        }
+        assert!(route("POST", &format!("/api/cases/{id}/queries/{id}")).is_err());
+    }
+    #[test]
+    fn evidence_reads_bind_only_the_exact_canonical_read_target() {
+        let id = "00000000-0000-4000-8000-000000000001";
+        let target = format!("/api/cases/{id}/evidence/{id}");
+        assert_eq!(route("GET", &target).unwrap(), Action::ReadCase);
+        assert!(route("POST", &target).is_err());
+        for suffix in ["/", "?page=2", "/more"] {
+            assert!(route("GET", &format!("{target}{suffix}")).is_err());
+        }
+        assert!(route("GET", &format!("/api/cases/{id}/evidence/not-an-id")).is_err());
+    }
+}

@@ -1,0 +1,13 @@
+{
+  "descriptor": {
+    "format": 1,
+    "component": "dd8ed4d537f6e72420664f9a0c170a9b98793fac69e444006863b002146279ed",
+    "actions": {
+      "alert.confidence": "confidence",
+      "alert.join": "join",
+      "alert.risk": "risk",
+      "case.update": "decision"
+    }
+  },
+  "pin": "5d13f944020fb463a35836f0ada01bc52864897b4d96badbf84a35c6aaf6431a"
+}

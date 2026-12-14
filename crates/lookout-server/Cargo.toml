@@ -1,0 +1,53 @@
+[package]
+name = "lookout-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+httpdate = "=1.0.3"
+lookout-api = { path = "../lookout-api" }
+lookout-auth = { path = "../lookout-auth" }
+lookout-access = { path = "../lookout-access" }
+lookout-executor = { path = "../lookout-executor" }
+lookout-store = { path = "../lookout-store" }
+lookout-generation = { path = "../lookout-generation" }
+lookout-native = { path = "../lookout-native" }
+lookout-policy-fields = { path = "../lookout-policy-fields" }
+lo-control.workspace = true
+lo-pdp-sdk.workspace = true
+lo-storage-slatedb.workspace = true
+lo-policy-journal.workspace = true
+lo-gnap-http.workspace = true
+lo-gnap-core.workspace = true
+lo-sig.workspace = true
+sha2.workspace = true
+lo-gnap-binding-host.workspace = true
+lo-gnap-host.workspace = true
+lo-gnap-as.workspace = true
+lo-gnap-client = {workspace = true, features = ["standalone", "appkey-es384"]}
+lo-crypto-profiles = {git = "https://github.com/f1b0-gh/lo-commons.git", rev = "d8ec0ab5369aaccebb2ea280cc8d7111c961fcb5"}
+lo-gnap-db.workspace = true
+lo-gnap-policy.workspace = true
+lo-gnap-jwt.workspace = true
+lo-appkey.workspace = true
+zeroize = "=1.9.1"
+lo-kernel.workspace = true
+lo-did = { workspace = true, features = ["operational"] }
+lo-sig-appkey.workspace = true
+base64 = "=0.22.1"
+hex = "=0.4.3"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal", "net", "time", "io-util"] }
+tokio-postgres.workspace = true
+url.workspace = true
+rand_core = { version = "=0.6.4", features = ["getrandom"] }
+rand_chacha = "=0.3.1"
+rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
+p384 = { version = "=0.14.0", default-features = false, features = ["arithmetic", "pkcs8"] }
+x509-parser = { version = "=0.16.0", default-features = false }
+
+[dev-dependencies]
+rcgen.workspace = true

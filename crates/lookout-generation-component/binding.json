@@ -1,0 +1,29 @@
+{
+  "format": 1,
+  "adapter": "lo-mcp-wit/1",
+  "protocol": "2026-07-28",
+  "server": "installed:soc-llm2sql",
+  "revision": "soc-logs-v1",
+  "tools": [
+    {
+      "name": "generation.propose",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": "string",
+            "maxLength": 8000
+          }
+        },
+        "required": [
+          "payload"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "string",
+        "maxLength": 3500
+      }
+    }
+  ]
+}

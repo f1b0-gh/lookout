@@ -1,0 +1,10 @@
+{
+  "descriptor": {
+    "format": 1,
+    "component": "4cbad5cdef5558ec3a6c82e0dc9f4a1f5e59a9423ae0084ce6cab99856def26d",
+    "actions": {
+      "append": "check"
+    }
+  },
+  "pin": "d50ef7994e4c2bf56c72e7ce85c55de3db6fe8a06ae59a3aaa514945c10782ff"
+}

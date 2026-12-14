@@ -1,0 +1,21 @@
+package lo:mcp-hef663db1917268d10090a48748cdaba3ee4ebd939267188c491131ab6d5f6e86@1.0.0;
+interface v-generation-propose {
+type v-input-field-v-payload = string;
+record v-input {
+  v-payload: v-input-field-v-payload,
+}
+type v-output = string;
+record protocol-failure { code: s64, message: string }
+record tool-failure { content: list<string>, structured: option<v-output> }
+record response { content: list<string>, structured: v-output }
+variant bridge-error { protocol(protocol-failure), tool(tool-failure), trap(string), cancelled, unknown, unsupported-result }
+invoke: async func(arguments: v-input) -> result<response, bridge-error>;
+}
+world mcp-imports {
+import v-generation-propose;
+}
+world mcp-exports {
+export v-generation-propose;
+}
+
+world generation { import v-generation-propose; export v-generation-propose; }

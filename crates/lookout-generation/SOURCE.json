@@ -1,0 +1,25 @@
+{
+  "source": "../lo/.local/lo-sqlcoord/packages (local reference snapshot, not runtime dependency)",
+  "license": "Apache-2.0",
+  "sha256": {
+    "llm2sql/tests/secret_isolation.rs": "6878f31f1ec2a6c2f917e7954f1e61f62db07b9c31ae17fc6a79c2889c77cd87",
+    "llm2sql/src/tests.rs": "7c22119b5d95d696e6502bf9058d5d0ca9c69d9d06f0b3683334b18f322e1236",
+    "llm2sql/src/lib.rs": "c0af4829925b52104bbe9a2d06b92b8e37b5be17fbb2328783f0287adf53be0f",
+    "llm2sql/src/provider.rs": "b8b5f989aa157e9d37583d4f971b6b1fc2777d7cf2bcd787fdfe3f18cc14880c",
+    "llm2sql/src/bin/lo-sqlcoord-generation-worker.rs": "d201ad87c6bf1189924913e56a7fbcf0a8bdfea33f6509a5fd611fb614eb69e8",
+    "llm2sql-component/artifact.json": "fbd26b41be871b76e2d77725d2ebdd3714e41f1df906bf0a9cf2c4bde9a13707",
+    "llm2sql-component/bindings.rs": "6c7dc60f4318d5e05dba5f2b07f1cc9033f3c6fe15b1547fad0f778113df0fc2",
+    "llm2sql-component/binding.json": "98809a4f1b99bd19c3483327127a5bcb7f8b56b03621d64a6b6df66b198e3342",
+    "llm2sql-component/tests/contracts.rs": "8c8f1355594327c3358fd9af1cc5c4b34d2a66f8d58d19a4688ecb2bf3c8f4ee",
+    "llm2sql-component/wit/bridge.wit": "3ee335f01716bc7d5eb948c8776bc57e7a9f3da0962b2689f12b7db641717951",
+    "llm2sql-component/src/prompt.txt": "bcb6c6c7c620534b3e6a921d398ddf5588ed46ba989995b6b466e6da9a099410",
+    "llm2sql-component/src/lib.rs": "10026e5a1400d71069f0b01e96c3aaed3bbdf4115268a595d6bc8ac7240b4c82"
+  },
+  "license_source": {
+    "repository": "https://github.com/f1b0-gh/lo.git",
+    "revision": "311f085e122cdc758fa74010bd89c87f38cd739c",
+    "path": "LICENSE.md",
+    "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+    "scope": "Exact license text from the enclosing upstream repository; both extracted package manifests declare Apache-2.0."
+  }
+}

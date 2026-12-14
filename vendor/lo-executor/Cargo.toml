@@ -1,0 +1,32 @@
+[package]
+name = "lo-executor"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+lo-parser = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4", default-features = false, features = ["json"] }
+lo-promise = { git = "https://github.com/f1b0-gh/promise.git", rev = "c2a3eb77f3d98c4ba726ead98df1bd14ab3e8395" }
+lo-mcp-wit = { git = "https://github.com/f1b0-gh/promise.git", rev = "c2a3eb77f3d98c4ba726ead98df1bd14ab3e8395", features = ["runtime"] }
+serde = { version = "=1.0.229", features = ["derive"], default-features = true }
+serde_json = { version = "=1.0.154", default-features = true }
+sha2 = { version = "=0.11.1", default-features = true }
+tokio = { version = "=1.54.1", features = ["rt", "time", "net"] }
+wasmtime = { version = "=50.0.2", default-features = false, features = ["std", "runtime", "cranelift", "component-model", "component-model-async", "wat"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.6", features = ["process", "fs", "event"] }
+
+[dev-dependencies]
+lo-sim = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+rustix = { version = "=1.1.6", features = ["process", "event"] }
+tokio = { version = "=1.54.1", features = ["rt-multi-thread", "sync"] }
+
+[[bin]]
+name = "lo-executor-worker"
+path = "src/main.rs"
+
+[lints.rust]
+warnings = { level = "deny", priority = -1 }
+unexpected_cfgs = { level = "deny", check-cfg = ["cfg(kani)", "cfg(lo_loom)"] }

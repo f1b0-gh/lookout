@@ -1,0 +1,375 @@
+use crate::Result;
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{Read, Write},
+    net::SocketAddr,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+pub const MAX_FILE: usize = 262144;
+#[derive(Deserialize, Serialize)]
+#[serde(try_from = "RawConfig")]
+pub struct Config {
+    pub origin: String,
+    pub listen: SocketAddr,
+    pub issuer: String,
+    pub client_id: String,
+    pub state: PathBuf,
+    pub site: PathBuf,
+    pub certificate: PathBuf,
+    pub private_key: PathBuf,
+    pub database: String,
+    pub resource: String,
+    pub policy: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_alerts_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site_alerts_staging_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_events_file: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hunts_file: Option<PathBuf>,
+}
+// Only deployment input carries a secret reference. Runtime consumers retain the
+// existing resolved, typed configuration and never evaluate Nickel themselves.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    origin: String,
+    listen: SocketAddr,
+    issuer: String,
+    client_id: String,
+    state: PathBuf,
+    site: PathBuf,
+    certificate: PathBuf,
+    private_key: PathBuf,
+    #[serde(default, deserialize_with = "present")]
+    database: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    database_file: Option<PathBuf>,
+    resource: String,
+    policy: PathBuf,
+    #[serde(default, deserialize_with = "present")]
+    generation_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    site_alerts_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    site_alerts_staging_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    source_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    security_events_file: Option<PathBuf>,
+    #[serde(default, deserialize_with = "present")]
+    hunts_file: Option<PathBuf>,
+}
+// A present null is invalid, rather than another spelling of an omitted input.
+fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+impl TryFrom<RawConfig> for Config {
+    type Error = Box<dyn std::error::Error + Send + Sync>;
+
+    fn try_from(raw: RawConfig) -> std::result::Result<Self, Self::Error> {
+        let database = match (raw.database, raw.database_file) {
+            (Some(database), None) => database,
+            (None, Some(path)) => {
+                // Neither a path nor secret bytes belong in configuration errors.
+                let bytes = private_read(&path)?;
+                let value = String::from_utf8(bytes)?;
+                value.trim_end_matches(['\r', '\n']).to_owned()
+            }
+            _ => return Err(invalid().into()),
+        };
+        if database.trim().is_empty() || database.len() > MAX_FILE {
+            return Err(invalid().into());
+        }
+        Ok(Self {
+            origin: raw.origin,
+            listen: raw.listen,
+            issuer: raw.issuer,
+            client_id: raw.client_id,
+            state: raw.state,
+            site: raw.site,
+            certificate: raw.certificate,
+            private_key: raw.private_key,
+            database,
+            resource: raw.resource,
+            policy: raw.policy,
+            generation_file: raw.generation_file,
+            site_alerts_file: raw.site_alerts_file,
+            site_alerts_staging_file: raw.site_alerts_staging_file,
+            source_file: raw.source_file,
+            security_events_file: raw.security_events_file,
+            hunts_file: raw.hunts_file,
+        })
+    }
+}
+fn invalid() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "invalid local deployment configuration",
+    )
+}
+impl Config {
+    pub fn validate(&self) -> Result<()> {
+        let origin = url::Url::parse(&self.origin)?;
+        if !self.listen.ip().is_loopback()
+            || self.listen.port() == 0
+            || origin.scheme() != "https"
+            || origin.origin().ascii_serialization() != self.origin
+            || origin.port_or_known_default() != Some(self.listen.port())
+            || !matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            || self.resource.is_empty()
+            || self.resource.len() > 512
+            || self.resource.chars().any(char::is_control)
+            || self
+                .generation_file
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
+            || self
+                .hunts_file
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute() || self.source_file.is_none())
+            || self
+                .site_alerts_file
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
+            || self
+                .site_alerts_staging_file
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute() || self.site_alerts_file.is_some())
+            || self.source_file.as_ref().is_some_and(|p| !p.is_absolute())
+            || self
+                .security_events_file
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
+            || [
+                &self.state,
+                &self.site,
+                &self.certificate,
+                &self.private_key,
+                &self.policy,
+            ]
+            .iter()
+            .any(|p| !p.is_absolute())
+        {
+            return Err(invalid().into());
+        }
+        self.oidc()?;
+        let pg: tokio_postgres::Config = self.database.parse()?;
+        // The driver otherwise lets hostaddr override the validated host.
+        if !pg.get_hostaddrs().is_empty() {
+            return Err(invalid().into());
+        }
+        lookout_executor::CaseDatabase::loopback(pg)?;
+        Ok(())
+    }
+    pub fn oidc(&self) -> Result<lookout_auth::OidcConfig> {
+        Ok(lookout_auth::OidcConfig::public_client(
+            &self.issuer,
+            &self.client_id,
+            &self.origin,
+            lookout_auth::Transport::LoopbackHttp,
+        )?
+        .with_scopes("openid profile")?)
+    }
+}
+fn owned(path: &Path, metadata: &std::fs::Metadata) -> Result<()> {
+    if !path.is_absolute()
+        || path.canonicalize()? != path
+        || metadata.uid() != std::fs::metadata("/proc/self")?.uid()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "requires a canonical private owned path",
+        )
+        .into());
+    }
+    Ok(())
+}
+pub fn private_directory(path: &Path) -> Result<()> {
+    let meta = std::fs::symlink_metadata(path)?;
+    owned(path, &meta)?;
+    if !meta.is_dir() {
+        return Err(invalid().into());
+    }
+    Ok(())
+}
+pub fn private_read(path: &Path) -> Result<Vec<u8>> {
+    let meta = std::fs::symlink_metadata(path)?;
+    owned(path, &meta)?;
+    if !meta.is_file() || meta.len() > MAX_FILE as u64 {
+        return Err(invalid().into());
+    }
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take((MAX_FILE + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_FILE {
+        return Err(invalid().into());
+    }
+    Ok(bytes)
+}
+pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    if bytes.len() > MAX_FILE {
+        return Err(invalid().into());
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn config() -> Config {
+        serde_json::from_value(serde_json::json!({
+            "origin":"https://localhost:4349", "listen":"127.0.0.1:4349",
+            "issuer":"http://127.0.0.1:4350/realms/lookout", "client_id":"lookout",
+            "state":"/tmp/lookout/local/state", "site":"/tmp/lookout/local/site",
+            "certificate":"/tmp/lookout/local/cert.pem", "private_key":"/tmp/lookout/local/key.pem",
+            "database":"postgresql://app@127.0.0.1:5432/lookout?sslmode=disable",
+            "resource":"lookout:local", "policy":"/tmp/lookout/local/policy.json"
+        }))
+        .unwrap()
+    }
+    #[test]
+    fn refuses_public_listeners_and_mismatched_origins() {
+        let mut c = config();
+        assert!(c.validate().is_ok());
+        c.listen = "0.0.0.0:4349".parse().unwrap();
+        assert!(c.validate().is_err());
+        c = config();
+        c.origin = "http://localhost:4349".into();
+        assert!(c.validate().is_err());
+        c = config();
+        c.origin = "https://localhost:4351".into();
+        assert!(c.validate().is_err());
+        c = config();
+        c.issuer = "http://example.com/realm".into();
+        assert!(c.validate().is_err());
+    }
+    #[test]
+    fn generation_configuration_is_an_optional_private_file_reference() {
+        for field in ["generation_file", "source_file", "security_events_file"] {
+            let mut value = serde_json::to_value(config()).unwrap();
+            value[field] = "/tmp/lookout/local/optional.json".into();
+            assert!(
+                serde_json::from_value::<Config>(value.clone())
+                    .unwrap()
+                    .validate()
+                    .is_ok()
+            );
+            value[field] = "relative.json".into();
+            assert!(
+                serde_json::from_value::<Config>(value)
+                    .unwrap()
+                    .validate()
+                    .is_err()
+            );
+        }
+    }
+    #[test]
+    fn hostaddr_cannot_override_the_validated_loopback_endpoint() {
+        let mut c = config();
+        c.database = "host=127.0.0.1 hostaddr=192.0.2.1 port=5432 dbname=lookout user=app".into();
+        assert!(c.validate().is_err());
+    }
+    #[test]
+    fn database_reference_resolves_private_secret_and_refuses_ambiguous_inputs() {
+        let root = PathBuf::from(std::env::var("LOOKOUT_RUN").unwrap());
+        let dir = root.join(format!("database-secret-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let secret = dir.join("database");
+        let database = "postgresql://app@127.0.0.1:5432/lookout?sslmode=disable";
+        write_new(&secret, format!("{database}\n").as_bytes()).unwrap();
+        let mut value = serde_json::to_value(config()).unwrap();
+        value.as_object_mut().unwrap().remove("database");
+        value["database_file"] = secret.to_str().unwrap().into();
+        let loaded = serde_json::from_value::<Config>(value.clone());
+        assert!(loaded.is_ok(), "private database reference must resolve");
+        let loaded = loaded.unwrap();
+        assert_eq!(loaded.database, database);
+        assert!(loaded.validate().is_ok());
+        let mut ambiguous = value.clone();
+        ambiguous["database"] = database.into();
+        assert!(serde_json::from_value::<Config>(ambiguous).is_err());
+        let mut absent = value.clone();
+        absent.as_object_mut().unwrap().remove("database_file");
+        assert!(serde_json::from_value::<Config>(absent).is_err());
+        let mut null = value.clone();
+        null["database"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Config>(null).is_err());
+        std::fs::write(&secret, b"host=127.0.0.1 hostaddr=192.0.2.1 user=app").unwrap();
+        assert!(
+            serde_json::from_value::<Config>(value.clone())
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let mut linked = value.clone();
+        linked["database_file"] = link.to_str().unwrap().into();
+        assert!(serde_json::from_value::<Config>(linked).is_err());
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(serde_json::from_value::<Config>(value.clone()).is_err());
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for invalid_secret in [vec![0xff], b"\n".to_vec(), vec![b'x'; MAX_FILE + 1]] {
+            std::fs::write(&secret, invalid_secret).unwrap();
+            assert!(serde_json::from_value::<Config>(value.clone()).is_err());
+        }
+        std::fs::write(&secret, b"credential-marker\xff").unwrap();
+        let error = serde_json::from_value::<Config>(value)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(!error.contains("credential-marker"));
+        assert!(!error.contains(secret.to_str().unwrap()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn unknown_configuration_is_rejected() {
+        let mut v = serde_json::to_value(config()).unwrap();
+        v["disable_auth"] = true.into();
+        assert!(serde_json::from_value::<Config>(v).is_err());
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn refuses_symlink_world_readable_and_oversized_configuration() {
+        let root = std::path::PathBuf::from(std::env::var("LOOKOUT_RUN").unwrap());
+        let dir = root.join(format!("server-file-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("config");
+        write_new(&file, b"{}").unwrap();
+        assert!(private_read(&file).is_ok());
+        assert!(write_new(&file, b"replacement").is_err());
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(private_read(&link).is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(private_read(&file).is_err());
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&file, vec![0; MAX_FILE + 1]).unwrap();
+        assert!(private_read(&file).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

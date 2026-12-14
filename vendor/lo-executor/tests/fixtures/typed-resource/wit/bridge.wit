@@ -1,0 +1,26 @@
+package lo:mcp-h65f2ca423773eb4e05cf0ca5a07d7087adb4a272a2ba705a4b97b91979bd13b4@1.0.0;
+interface v-arithmetic-add {
+type v-input-field-v-kind = u64;
+type v-input-field-v-left = s64;
+type v-input-field-v-right = s64;
+record v-input {
+  v-kind: v-input-field-v-kind,
+  v-left: v-input-field-v-left,
+  v-right: v-input-field-v-right,
+}
+type v-output = s64;
+record protocol-failure { code: s64, message: string }
+record tool-failure { content: list<string>, structured: option<v-output> }
+record response { content: list<string>, structured: v-output }
+variant bridge-error { protocol(protocol-failure), tool(tool-failure), trap(string), cancelled, unknown, unsupported-result }
+invoke: async func(arguments: v-input) -> result<response, bridge-error>;
+}
+world mcp-imports {
+import v-arithmetic-add;
+}
+world mcp-exports {
+export v-arithmetic-add;
+}
+
+interface resource-host { resource ticket { constructor(); read: func() -> u64; } }
+world mcp-proxy { import resource-host; import v-arithmetic-add; export v-arithmetic-add; }

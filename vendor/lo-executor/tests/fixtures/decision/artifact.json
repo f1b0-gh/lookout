@@ -1,0 +1,10 @@
+{
+  "descriptor": {
+    "format": 1,
+    "component": "017821a22847846bfe4c2430a139858b269aa4422f2b9f72d98ffb3fd1549a8a",
+    "actions": {
+      "user.disable": "evaluate"
+    }
+  },
+  "pin": "c6fc50e2ada5d1cdd02d338c07a1ec7cc3eee59cb8f9ec30c5f573e45d2a9308"
+}

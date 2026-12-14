@@ -1,0 +1,200 @@
+--- a/src/typed/worker.rs
++++ b/src/typed/worker.rs
+@@ -18,6 +18,8 @@
+     operation: Operation,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     host_timeout_ms: Option<u64>,
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    inspection_timeout_ms: Option<u64>,
+ }
+ #[derive(Serialize, Deserialize)]
+ #[serde(tag = "kind", deny_unknown_fields)]
+@@ -32,11 +34,19 @@
+     approved: String,
+     bindings: BTreeMap<String, Binding>,
+     host_timeout_ms: Option<u64>,
++    inspection_timeout_ms: Option<u64>,
+ }
+ fn host_timeout(millis: Option<u64>) -> Result<Duration, String> {
+     let millis = millis.unwrap_or(4000);
+     if !(1..=120000).contains(&millis) {
+         return Err("typed_host_timeout_configuration".into());
++    }
++    Ok(Duration::from_millis(millis))
++}
++fn inspection_timeout(millis: Option<u64>) -> Result<Duration, String> {
++    let millis = millis.unwrap_or(4000);
++    if !(1..=30000).contains(&millis) {
++        return Err("typed_inspection_timeout_configuration".into());
+     }
+     Ok(Duration::from_millis(millis))
+ }
+@@ -98,6 +108,7 @@
+             approved,
+             Some(cgroup_root.canonicalize().map_err(|e| e.to_string())?),
+             None,
++            None,
+         )
+     }
+     pub fn admit(
+@@ -106,7 +117,36 @@
+         descriptor: TypedDescriptor,
+         approved: &str,
+     ) -> Result<Self, String> {
+-        Self::admit_inner(executable, directory, descriptor, approved, None, None)
++        Self::admit_inner(
++            executable, directory, descriptor, approved, None, None, None,
++        )
++    }
++    /// Inspect under an explicit trusted deployment budget (1ms..=30s).
++    /// The default remains four seconds. This does not extend execution budgets,
++    /// authority, guest fuel or memory. Nondefault budgets require a worker that
++    /// understands the inspection protocol field; older workers reject it.
++    pub fn admit_with_inspection_timeout(
++        executable: &Path,
++        directory: &Path,
++        descriptor: TypedDescriptor,
++        approved: &str,
++        timeout: Duration,
++    ) -> Result<Self, String> {
++        if timeout > Duration::from_secs(30) {
++            return Err("typed_inspection_timeout_configuration".into());
++        }
++        let millis = u64::try_from(timeout.as_millis())
++            .map_err(|_| "typed_inspection_timeout_configuration")?;
++        inspection_timeout(Some(millis))?;
++        Self::admit_inner(
++            executable,
++            directory,
++            descriptor,
++            approved,
++            None,
++            None,
++            (millis != 4000).then_some(millis),
++        )
+     }
+     /// Validate controller support before inspection or execution, then apply the
+     /// same immutable limits to every fresh process scope.
+@@ -126,6 +166,7 @@
+             approved,
+             Some(cgroup_root.canonicalize().map_err(|e| e.to_string())?),
+             Some(profile.into()),
++            None,
+         )
+     }
+     pub fn resource_profile(&self) -> Option<&crate::resources::Profile> {
+@@ -138,6 +179,7 @@
+         approved: &str,
+         cgroup_root: Option<PathBuf>,
+         resource_profile: Option<std::sync::Arc<crate::resources::Profile>>,
++        inspection_timeout_ms: Option<u64>,
+     ) -> Result<Self, String> {
+         if descriptor.pin()? != approved {
+             return Err("typed_package_digest".into());
+@@ -154,6 +196,7 @@
+             approved: approved.into(),
+             bindings,
+             host_timeout_ms: None,
++            inspection_timeout_ms,
+         };
+         if package.exchange_observed(Operation::Inspect, None).result? != approved {
+             return Err("typed_worker_inspection_binding".into());
+@@ -293,6 +336,7 @@
+                 input,
+             },
+             host_timeout_ms: self.host_timeout_ms,
++            inspection_timeout_ms: None,
+         };
+         // A native host runs this synchronous broker in a blocking slot of its
+         // live runtime. Preserve that context: custody callbacks need the host's
+@@ -449,9 +493,15 @@
+         quiescent: &mut bool,
+         observe: Option<&mut ScopeObserver<'_>>,
+     ) -> Result<String, String> {
++        let inspection_timeout_ms = if matches!(operation, Operation::Inspect) {
++            self.inspection_timeout_ms
++        } else {
++            None
++        };
+         let request = Request {
+             descriptor: self.descriptor.clone(),
+             approved: self.approved.clone(),
++            inspection_timeout_ms,
+             operation,
+             host_timeout_ms: None,
+         };
+@@ -459,7 +509,16 @@
+         if bytes.len() > 65536 {
+             return Err("typed_request_budget".into());
+         }
+-        let reply = self.transport.exchange(&bytes, quiescent, observe)?;
++        let reply = if let Some(millis) = inspection_timeout_ms {
++            self.transport.exchange_with_timeout(
++                &bytes,
++                quiescent,
++                observe,
++                inspection_timeout(Some(millis))?,
++            )?
++        } else {
++            self.transport.exchange(&bytes, quiescent, observe)?
++        };
+         let result: Result<String, String> = crate::worker::decode(&reply)?;
+         let output = result?;
+         if output.len() > 4096 {
+@@ -518,6 +577,10 @@
+         .read_to_end(&mut bytes)
+         .map_err(|_| "typed_request_io")?;
+     let request: Request = crate::worker::decode(&bytes)?;
++    let timeout = inspection_timeout(request.inspection_timeout_ms)?;
++    if request.inspection_timeout_ms.is_some() && !matches!(request.operation, Operation::Inspect) {
++        return Err("typed_inspection_timeout_configuration".into());
++    }
+     if request.descriptor.pin()? != request.approved
+         || matches!(&request.operation,Operation::Execute {input,..} if input.len()>8192)
+     {
+@@ -528,7 +591,7 @@
+         {
+             let mut command = crate::isolation::command(directory, None)?;
+             command.args(["compute-typed", "/worker/components"]);
+-            let output = crate::process::run_command(command, &bytes, 65536)?;
++            let output = crate::process::run_command_with_limits(command, &bytes, 65536, timeout)?;
+             std::io::stdout()
+                 .write_all(&output)
+                 .map_err(|_| "typed_reply_io")?;
+@@ -563,6 +626,9 @@
+     }
+     let mut budget = super::duplex::Budget::default();
+     let request: Request = super::duplex::read(&mut std::io::stdin(), &mut budget)?;
++    if request.inspection_timeout_ms.is_some() {
++        return Err("typed_inspection_timeout_configuration".into());
++    }
+     if request.descriptor.pin()? != request.approved
+         || !matches!(&request.operation,Operation::Execute{input,..} if input.len()<=8192)
+     {
+--- a/src/worker/transport.rs
++++ b/src/worker/transport.rs
+@@ -81,6 +81,24 @@
+             }
+         })
+     }
++    pub(crate) fn exchange_with_timeout(
++        &self,
++        bytes: &[u8],
++        quiescent: &mut bool,
++        observe: Option<&mut ScopeObserver<'_>>,
++        timeout: std::time::Duration,
++    ) -> Result<Vec<u8>, String> {
++        if bytes.len() > 65536 {
++            return Err("worker_request_budget".into());
++        }
++        if timeout.is_zero() || timeout > std::time::Duration::from_secs(30) {
++            return Err("typed_inspection_timeout_configuration".into());
++        }
++        let deadline = std::time::Instant::now() + timeout;
++        self.communicate(self.mode, quiescent, observe, None, |child| {
++            crate::process::exchange_until(child, bytes, 65536, deadline)
++        })
++    }
+     pub(crate) fn communicate<T>(
+         &self,
+         mode: &str,
