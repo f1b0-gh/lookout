@@ -63,6 +63,23 @@ fn browser_interaction(redirect: &str, enrolled_authority: &str) -> Option<Strin
     Some(format!("{browser}/gnap/interact/{handle}"))
 }
 
+fn source_callback(context: &lo_gnap_core::FinishContext, query: &str) -> bool {
+    let mut params = url::form_urlencoded::parse(query.as_bytes());
+    let (Some(a), Some(b), None) = (params.next(), params.next(), params.next()) else {
+        return false;
+    };
+    let (hash, reference) = match (a.0.as_ref(), b.0.as_ref()) {
+        ("hash", "interact_ref") => (a.1, b.1),
+        ("interact_ref", "hash") => (b.1, a.1),
+        _ => return false,
+    };
+    lo_gnap_core::interaction_hash(
+        context,
+        &lo_gnap_core::InteractionRef(reference.into_owned()),
+    )
+    .is_ok_and(|expected| expected == hash)
+}
+
 fn fingerprint(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
@@ -87,6 +104,8 @@ struct Profile {
     socket: PathBuf,
     #[serde(default)]
     redirect_finish: bool,
+    #[serde(default)]
+    source_redirect_finish: bool,
 }
 struct Grant {
     flow: ClientFlow,
@@ -108,6 +127,7 @@ struct Grant {
 struct BrowserFinish {
     session: lo_gnap_core::BrowserSessionId,
     accepted: Option<String>,
+    source_context: Option<lo_gnap_core::FinishContext>,
 }
 enum Revocation {
     Available,
@@ -116,6 +136,7 @@ enum Revocation {
 }
 struct Owner {
     redirect_finish: bool,
+    source_redirect_finish: bool,
     signer: SoftwareSigner,
     http: HttpTransport,
     origin: String,
@@ -210,6 +231,7 @@ impl Owner {
         };
         Ok(Self {
             redirect_finish: profile.redirect_finish,
+            source_redirect_finish: profile.source_redirect_finish,
             signer,
             http,
             origin: AUTHORITY.into(),
@@ -223,15 +245,25 @@ impl Owner {
         let identity = ClientSession::generate()?;
         let resource_origin = url::Url::parse(&target.uri)?.origin().ascii_serialization();
         let mut interact = json!({"start":["redirect"]});
-        let finish = (request_finish && self.redirect_finish && target.uri == self.alerts.uri)
-            .then(|| {
-                interact["finish"] =
-                    json!({"method":"redirect","uri":ALERT_FINISH,"nonce":identity.finish_nonce()});
-                BrowserFinish {
-                    session: identity.browser_session().clone(),
-                    accepted: None,
-                }
-            });
+        let source = self.source.as_ref().is_some_and(|s| s.uri == target.uri);
+        let supported = if source {
+            self.source_redirect_finish
+        } else {
+            self.redirect_finish && target.uri == self.alerts.uri
+        };
+        let finish = (request_finish && supported).then(|| {
+            interact["finish"] =
+                json!({"method":"redirect","uri":ALERT_FINISH,"nonce":identity.finish_nonce()});
+            BrowserFinish {
+                session: identity.browser_session().clone(),
+                accepted: None,
+                source_context: source.then(|| lo_gnap_core::FinishContext {
+                    client_nonce: identity.finish_nonce().to_owned(),
+                    server_nonce: String::new(),
+                    grant_uri: format!("{}/gnap/grant", self.origin),
+                }),
+            }
+        });
         let body = serde_json::to_vec(
             &json!({"client":{"key":self.signer.key_id()},"access_token":{"access":[target.reference]},"interact":interact}),
         )?;
@@ -347,7 +379,39 @@ impl Owner {
         })
     }
 
-    async fn dispatch(&mut self, req: HolderRequest) -> Result<Reply> {
+    async fn dispatch(&mut self, mut req: HolderRequest) -> Result<Reply> {
+        // Both independently registered rights use the issuer's canonical callback URI.
+        // Route only a matching source callback. The selected SDK flow verifies it again
+        // against the original browser, deadline, wait and consumed state before use.
+        if let Operation::Finish(query) = &req.operation {
+            if req.source_event.is_some() {
+                return Ok(Reply::Refused);
+            }
+            if let Some(context) = self
+                .flows
+                .get(&(req.session.clone(), Scope::Source))
+                .and_then(|grant| grant.finish.as_ref()?.source_context.as_ref())
+                && source_callback(context, query)
+            {
+                let Some(path) = self
+                    .source
+                    .as_ref()
+                    .and_then(|s| s.uri.strip_prefix(AUDIENCE))
+                    .map(str::to_owned)
+                else {
+                    return Ok(Reply::Refused);
+                };
+                req.source_event = Some(path.clone());
+                return match self.dispatch_scoped(req).await? {
+                    Reply::Ready | Reply::Pending => Ok(Reply::SourceReturn { path }),
+                    other => Ok(other),
+                };
+            }
+        }
+        self.dispatch_scoped(req).await
+    }
+
+    async fn dispatch_scoped(&mut self, req: HolderRequest) -> Result<Reply> {
         if !routes::canonical_digest(&req.session) {
             return Err("invalid session reference".into());
         }
@@ -655,6 +719,13 @@ impl Grant {
                 let Some(redirect) = browser_interaction(&redirect, origin) else {
                     return Ok(Reply::Refused);
                 };
+                if let Some(context) = self.finish.as_mut().and_then(|f| f.source_context.as_mut())
+                {
+                    context.server_nonce = lo_gnap_core::parse_response(body)?
+                        .interact
+                        .and_then(|i| i.finish)
+                        .ok_or("missing verified interaction finish nonce")?;
+                }
                 self.wait = not_before;
                 self.interaction_ref = Some(fingerprint(&redirect));
                 self.redirect = Some(redirect.clone());

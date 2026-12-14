@@ -121,6 +121,49 @@ test('a linked site alert opens only its approved source and renders the log as 
   } finally { await context.close(); }
 });
 
+test('source approval returns to the exact log in one tab and reuses the issued grant', async () => {
+  const context = await browser.newContext();
+  const occurrence = 'e'.repeat(64);
+  const resource = `/api/alerts/${alertId}/source-events/${occurrence}`;
+  const interaction = 'https://home.gnappy.org/gnap/interact/'+'b'.repeat(64);
+  let starts = 0, approvals = 0, reads = 0, allowed = false;
+  try {
+    await context.route('**/auth/session', r=>r.fulfill({json:{issuer:'local',subject:'alice',csrf:'csrf',expires_at:4102444800}}));
+    await context.route('**/api/alerts', r=>r.fulfill({json:[{id:'cccccccc-1111-4111-8111-999999999999',title:'Another alert',source:'Detectr',cases:[]},{id:alertId,title:'A1 finding',source:'Detectr',cases:[],detectr:{site:'A1',publication_id:'a'.repeat(64),source_event_id:occurrence,source_event_path:resource}}]}));
+    await context.route('**'+resource, r=>{
+      reads++; return allowed ? r.fulfill({json:{alert_id:alertId,source_event_id:occurrence,content:'source XML'}}) : r.fulfill({status:403,json:{error:'site_grant_required'}});
+    });
+    await context.route('**'+resource+'/grant/start', r=>{
+      assert.equal(r.request().headers()['lookout-interaction-finish'],'redirect');
+      starts++; return r.fulfill({json:{state:'interaction',returns_to_app:true,redirect:interaction}});
+    });
+    await context.route(interaction, r=>{
+      approvals++; allowed = true;
+      return r.fulfill({status:303,headers:{location:origin+'/#source'+resource}});
+    });
+    const page=await context.newPage();
+    await page.goto(origin);
+    await page.getByRole('button',{name:/A1 finding/}).click();
+    await page.getByRole('link',{name:'Open source log',exact:true}).click();
+    await page.getByRole('button',{name:'Request source log access'}).click();
+    await page.getByRole('link',{name:'Open source log access request',exact:true}).click();
+    assert.equal(await page.locator('pre').innerText(),'source XML');
+    assert.equal(context.pages().length,1);
+    await page.getByRole('link',{name:'Open source log',exact:true}).click();
+    assert.equal(await page.locator('pre').innerText(),'source XML');
+    allowed=false;
+    await page.getByRole('link',{name:'Open source log',exact:true}).click();
+    await page.getByRole('button',{name:'Request source log access'}).waitFor();
+    assert.equal(await page.locator('pre').count(),0);
+    assert.equal(starts,1); assert.equal(approvals,1);
+    const priorReads=reads;
+    await page.goto(origin+'/#source'+resource.replace(occurrence,'0'.repeat(64)));
+    await page.getByRole('button',{name:/Another alert/}).waitFor();
+    assert.equal(reads,priorReads);
+    assert.equal(await page.locator('pre').count(),0);
+  } finally { await context.close(); }
+});
+
 test('signing out clears alerts already displayed in another tab', async () => {
   const context = await browser.newContext();
   let signedIn = true;

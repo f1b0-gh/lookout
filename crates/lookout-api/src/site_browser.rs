@@ -32,6 +32,9 @@ pub struct HolderRequest {
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum HolderResponse {
+    SourceReturn {
+        path: String,
+    },
     Required,
     Pending,
     FinishWait {
@@ -148,13 +151,12 @@ impl SiteBrowser {
             let (operation, source) = browser_operation(request.method(), path, registered_source)
                 .ok_or_else(|| error(403, "denied"))?;
             if matches!(operation, Operation::Start)
-                && source.is_none()
                 && request
                     .headers()
                     .get("lookout-interaction-finish")
                     .is_some_and(|v| v == "redirect")
             {
-                (Operation::StartRedirect, None)
+                (Operation::StartRedirect, source)
             } else {
                 (operation, source)
             }
@@ -232,12 +234,23 @@ impl SiteBrowser {
                     .insert(http::header::RETRY_AFTER, HeaderValue::from(retry_after));
                 Ok(Some(document))
             }
-            (Operation::Finish(_), HolderResponse::Ready | HolderResponse::Pending) => {
+            (
+                Operation::Finish(_),
+                response @ (HolderResponse::Ready
+                | HolderResponse::Pending
+                | HolderResponse::SourceReturn { .. }),
+            ) => {
+                let location = if let HolderResponse::SourceReturn { path } = response {
+                    if Some(path.as_str()) != registered_source {
+                        return Err(error(403, "denied"));
+                    }
+                    HeaderValue::from_str(&format!("https://home.gnappy.org/lookout/#source{path}"))
+                        .map_err(|_| error(403, "denied"))?
+                } else {
+                    HeaderValue::from_static("https://home.gnappy.org/lookout/")
+                };
                 let mut headers = http::HeaderMap::new();
-                headers.insert(
-                    http::header::LOCATION,
-                    HeaderValue::from_static("https://home.gnappy.org/lookout/"),
-                );
+                headers.insert(http::header::LOCATION, location);
                 headers.insert(
                     http::header::REFERRER_POLICY,
                     HeaderValue::from_static("no-referrer"),

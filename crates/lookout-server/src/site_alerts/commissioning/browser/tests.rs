@@ -49,6 +49,7 @@ fn test_owner(origin: String, http: HttpTransport) -> (Owner, lo_sig::Verificati
     };
     let owner = Owner {
         redirect_finish: false,
+        source_redirect_finish: false,
         signer,
         origin,
         http,
@@ -335,4 +336,93 @@ async fn forged_returns_and_a_different_browser_leave_the_interaction_pending() 
             && pending.finish.as_ref().unwrap().accepted.is_none()
             && pending.retry.is_none()
     );
+}
+
+#[tokio::test]
+async fn source_return_completes_only_its_own_flow_and_reuses_the_token() {
+    let (listener, tls, origin, http) = test_authority().await;
+    let (mut owner, _) = test_owner(origin.clone(), http);
+    owner.redirect_finish = true;
+    owner.source_redirect_finish = true;
+    let session = "a".repeat(64);
+    let now = clock().unwrap();
+    let target = owner.source.as_ref().unwrap();
+    let path = target.uri.strip_prefix(AUDIENCE).unwrap().to_owned();
+    let token =
+        json!({"access_token":{"value":"source-token","access":[target.right],"expires_in":120}});
+    let mut source = owner.begin(target, now, true).unwrap();
+    let pending = serde_json::to_vec(&json!({"continue":{"uri":format!("{origin}/gnap/continue/{}","4".repeat(64)),"access_token":{"value":"cont","access":["control"]},"wait":0},"interact":{"redirect":format!("{origin}/gnap/interact/{}","b".repeat(64)),"finish":"source-server-nonce"}})).unwrap();
+    assert!(matches!(
+        source.receive(target, &origin, 200, &pending, now).unwrap(),
+        Reply::Interaction {
+            returns_to_app: true,
+            ..
+        }
+    ));
+    let reference = lo_gnap_core::InteractionRef("source-reference".into());
+    let hash = lo_gnap_core::interaction_hash(
+        source
+            .finish
+            .as_ref()
+            .unwrap()
+            .source_context
+            .as_ref()
+            .unwrap(),
+        &reference,
+    )
+    .unwrap();
+    let query = format!("interact_ref={}&hash={hash}", reference.0);
+    owner.flows.insert((session.clone(), Scope::Source), source);
+    let mut alerts = owner.begin(&owner.alerts, now, true).unwrap();
+    alerts
+        .receive(&owner.alerts, &origin, 200, &pending, now)
+        .unwrap();
+    owner.flows.insert((session.clone(), Scope::Alerts), alerts);
+    let callback = |sess: &str, q: &str| HolderRequest {
+        session: sess.into(),
+        operation: Operation::Finish(q.into()),
+        source_event: None,
+    };
+    assert!(matches!(
+        owner
+            .dispatch(callback(&"c".repeat(64), &query))
+            .await
+            .unwrap(),
+        Reply::Required
+    ));
+    for wrong in [
+        query.clone() + "&hash=another",
+        query.replace(&hash, "forged"),
+    ] {
+        assert!(matches!(
+            owner.dispatch(callback(&session, &wrong)).await.unwrap(),
+            Reply::Refused
+        ));
+    }
+    let server = tokio::spawn(quota::respond(
+        listener,
+        tls,
+        [("200 OK", "", token.to_string())],
+    ));
+    for _ in 0..2 {
+        assert!(
+            matches!(owner.dispatch(callback(&session,&query)).await.unwrap(),Reply::SourceReturn{path:returned} if returned==path)
+        );
+        let read = HolderRequest {
+            session: session.clone(),
+            operation: Operation::Read,
+            source_event: Some(path.clone()),
+        };
+        assert!(
+            matches!(owner.dispatch(read).await.unwrap(),Reply::Proof{headers} if headers.contains(&("authorization".into(),"GNAP source-token".into())))
+        );
+    }
+    let wire = server.await.unwrap();
+    assert_eq!(wire.len(), 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&wire[0].3).unwrap(),
+        json!({"interact_ref":"source-reference"})
+    );
+    let alerts = &owner.flows[&(session, Scope::Alerts)];
+    assert!(!alerts.issued && alerts.finish.as_ref().unwrap().accepted.is_none());
 }
