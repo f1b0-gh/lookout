@@ -29,6 +29,10 @@ pub(super) fn canonical_uuid(value: &str) -> bool {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Route<'a> {
     Alerts,
+    Result {
+        alert_id: &'a str,
+        event_id: &'a str,
+    },
     Source {
         alert_id: &'a str,
         event_id: &'a str,
@@ -46,14 +50,34 @@ impl<'a> Route<'a> {
         if suffix.is_empty() {
             return Ok(Self::Alerts);
         }
-        let (alert_id, event_id) = suffix
-            .strip_prefix(':')
-            .and_then(|s| s.split_once(":source-event:"))
-            .ok_or("invalid Lookout source resource")?;
         let role = match slot.role {
             Role::Client => "client",
             Role::ResourceServer => "resource-server",
         };
+        if let Some((parent, occurrence)) = suffix
+            .strip_prefix(':')
+            .and_then(|s| s.split_once(":result-with-source:"))
+        {
+            let result = lookout_api::alert_result::AlertResult::new(parent, occurrence)
+                .ok_or("invalid alert result")?;
+            if tenant != "A"
+                || slot.site != "site-a1"
+                || slot.binding.audience != AUDIENCE
+                || result.resource() != slot.binding.resource_id
+                || result.binding() != slot.binding.binding_id
+                || slot.id != format!("{}-{role}", result.binding())
+            {
+                return Err("invalid reviewed result slot".into());
+            }
+            return Ok(Self::Result {
+                alert_id: parent,
+                event_id: occurrence,
+            });
+        }
+        let (alert_id, event_id) = suffix
+            .strip_prefix(':')
+            .and_then(|s| s.split_once(":source-event:"))
+            .ok_or("invalid Lookout source resource")?;
         if tenant != "A"
             || slot.site != "site-a1"
             || slot.binding.audience != AUDIENCE
@@ -70,7 +94,7 @@ impl<'a> Route<'a> {
     pub(super) fn path(self) -> String {
         match self {
             Self::Alerts => "/api/alerts".into(),
-            Self::Source { alert_id, event_id } => {
+            Self::Source { alert_id, event_id } | Self::Result { alert_id, event_id } => {
                 format!("/api/alerts/{alert_id}/source-events/{event_id}")
             }
         }
@@ -85,7 +109,7 @@ impl<'a> Route<'a> {
                         .as_ref()
                         .is_none_or(|id| id == &slot.binding.binding_id)
             }
-            Self::Source { alert_id, event_id } => {
+            Self::Source { alert_id, event_id } | Self::Result { alert_id, event_id } => {
                 profile.reviewed_binding_id.as_deref() == Some(ALERT_BINDING)
                     && profile.resource_id
                         == format!("lookout:tenant:{tenant}:site:{}:alerts", slot.site)
@@ -116,7 +140,7 @@ pub(super) fn client_source(directory: &Path, base: &Assignment) -> Result<Assig
         || base.slot.binding.binding_id != ALERT_BINDING
         || !matches!(
             source.slot.validate(&source.tenant, Role::Client)?,
-            Route::Source { .. }
+            Route::Source { .. } | Route::Result { .. }
         )
         || base.tenant != source.tenant
         || base.slot.site != source.slot.site

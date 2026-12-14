@@ -55,6 +55,7 @@ fn test_owner(origin: String, http: HttpTransport) -> (Owner, lo_sig::Verificati
         http,
         alerts: target(false, "1"),
         source: Some(target(true, "2")),
+        combined_result: false,
         flows: BTreeMap::new(),
         cooldowns: BTreeMap::new(),
     };
@@ -425,4 +426,89 @@ async fn source_return_completes_only_its_own_flow_and_reuses_the_token() {
     );
     let alerts = &owner.flows[&(session, Scope::Alerts)];
     assert!(!alerts.issued && alerts.finish.as_ref().unwrap().accepted.is_none());
+}
+
+#[tokio::test]
+async fn one_result_decision_signs_both_reads_and_cannot_sign_a_different_log() {
+    let (_, _, origin, http) = test_authority().await;
+    let (mut owner, _) = test_owner(origin.clone(), http);
+    let mut slot = site_assignment(true);
+    let occurrence = "b".repeat(64);
+    let result = lookout_api::alert_result::AlertResult::new(ALERT_ID, &occurrence).unwrap();
+    slot["slot"]["binding"]["resource_id"] = json!(result.resource());
+    slot["slot"]["binding"]["binding_id"] = json!(result.binding());
+    slot["slot"]["id"] = json!(format!("{}-client", result.binding()));
+    let old_alert_right = owner.alerts.right.clone();
+    let target = Target::new(
+        &serde_json::from_value(slot).unwrap(),
+        &format!("rr1:{}", "9".repeat(64)),
+    )
+    .unwrap();
+    let path = target.uri.strip_prefix(AUDIENCE).unwrap().to_owned();
+    owner.alerts.reference.clone_from(&target.reference);
+    owner.alerts.right = target.right.clone();
+    owner.source = Some(target);
+    owner.combined_result = true;
+    let now = clock().unwrap();
+    let issued = |right: &Access| {
+        serde_json::to_vec(
+            &json!({"access_token":{"value":"result-token","access":[right],"expires_in":120}}),
+        )
+        .unwrap()
+    };
+    let mut legacy = owner.begin(&owner.alerts, now, false).unwrap();
+    assert!(matches!(
+        legacy
+            .receive(&owner.alerts, &origin, 200, &issued(&old_alert_right), now)
+            .unwrap(),
+        Reply::Refused
+    ));
+    let mut flow = owner.begin(&owner.alerts, now, false).unwrap();
+    assert!(matches!(
+        flow.receive(&owner.alerts, &origin, 200, &issued(&result.right()), now)
+            .unwrap(),
+        Reply::Ready
+    ));
+    let alice = "a".repeat(64);
+    owner.flows.insert((alice.clone(), Scope::Alerts), flow);
+    let read = |s: &str, path: Option<String>| HolderRequest {
+        session: s.to_owned(),
+        operation: Operation::Read,
+        source_event: path,
+    };
+    for uri in [None, Some(path.clone()), Some(path.clone())] {
+        let Reply::Proof { headers } = owner.dispatch(read(&alice, uri)).await.unwrap() else {
+            panic!("expected signed result token");
+        };
+        assert!(headers.contains(&("authorization".into(), "GNAP result-token".into())));
+    }
+    assert_eq!(owner.flows.len(), 1);
+    assert!(matches!(
+        owner
+            .dispatch(read(&"c".repeat(64), Some(path.clone())))
+            .await
+            .unwrap(),
+        Reply::Required
+    ));
+    assert!(matches!(
+        owner
+            .dispatch(read(
+                &alice,
+                Some(path.replace(&occurrence, &"c".repeat(64)))
+            ))
+            .await
+            .unwrap(),
+        Reply::Refused
+    ));
+    owner
+        .flows
+        .get_mut(&(alice.clone(), Scope::Alerts))
+        .unwrap()
+        .revocation = Revocation::Confirmed;
+    for uri in [None, Some(path)] {
+        assert!(matches!(
+            owner.dispatch(read(&alice, uri)).await.unwrap(),
+            Reply::Required
+        ));
+    }
 }

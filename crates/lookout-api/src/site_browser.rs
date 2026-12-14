@@ -132,6 +132,7 @@ impl SiteBrowser {
         session: &Session,
         request: &mut Request<Vec<u8>>,
         registered_source: Option<&str>,
+        includes_source_log: bool,
     ) -> Result<Option<Reply>, Reply> {
         let path = request
             .uri()
@@ -262,6 +263,12 @@ impl SiteBrowser {
                     lease: Some(crate::ReplyLease::Browser(auth.clone(), session.clone())),
                     _cause: None,
                 }))
+            }
+            (_, HolderResponse::Required) if includes_source_log => {
+                let mut reply = error(403, "site_grant_required");
+                reply.body =
+                    br#"{"error":"site_grant_required","access":"alert_and_linked_log"}"#.to_vec();
+                Err(reply)
             }
             (_, HolderResponse::Required) => Err(error(403, "site_grant_required")),
             (Operation::Read, HolderResponse::Pending | HolderResponse::Interaction { .. }) => {
