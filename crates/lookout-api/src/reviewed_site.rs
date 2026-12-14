@@ -21,6 +21,7 @@ pub struct ReviewedSite {
     pub(super) browser: Option<crate::site_browser::SiteBrowser>,
     reader: EnrolledSiteAlerts,
     source_event: Option<SourceEvent>,
+    result: Option<crate::alert_result::AlertResult>,
     issuer: String,
     binding_id: String,
     resource_server: String,
@@ -35,6 +36,7 @@ impl ReviewedSite {
         Self {
             browser: None,
             source_event: None,
+            result: None,
             reader,
             issuer,
             binding_id,
@@ -58,6 +60,20 @@ impl ReviewedSite {
         if binding_id == self.binding_id {
             return Err(io::Error::other("source and inbox bindings must differ"));
         }
+        if binding_id.starts_with("lookout-site-a1-result-") {
+            let result = crate::alert_result::AlertResult::new(&alert_id, &occurrence)
+                .ok_or_else(|| io::Error::other("invalid result identifiers"))?;
+            if result.binding() != binding_id
+                || self.binding_id != "lookout-site-a1-alert-read"
+                || self.reader.source.tenant() != "A"
+                || self.reader.source.site() != "site-a1"
+                || self.reader.public_uri != format!("{}/api/alerts", crate::alert_result::AUDIENCE)
+                || self.resource_server != "lookout-site-a1-resource-server"
+            {
+                return Err(io::Error::other("invalid reviewed result binding"));
+            }
+            self.result = Some(result);
+        }
         self.source_event = Some(SourceEvent::new(
             &self.reader,
             alert_id,
@@ -66,6 +82,9 @@ impl ReviewedSite {
             content,
         )?);
         Ok(self)
+    }
+    pub(super) fn includes_source_log(&self) -> bool {
+        self.result.is_some()
     }
     pub(super) fn source_path(&self) -> Option<&str> {
         self.source_event.as_ref().map(|event| event.target().path)
@@ -86,15 +105,20 @@ impl ReviewedSite {
         expected: &ReviewedSubject,
     ) -> Result<OwnedResourceObservation, Reply> {
         let target = self.read_target(&expected.binding_id)?;
+        let mut route = target.route(self.reader.source.tenant());
+        let right = if let Some(result) = &self.result {
+            if expected.binding_id != result.binding() {
+                return Err(error(403, "denied"));
+            }
+            route.resource = result.resource();
+            result.right()
+        } else {
+            target.right()
+        };
         let observation = self
             .reader
             .authority
-            .observe_operation_for_reviewed_subject(
-                proof,
-                target.route(self.reader.source.tenant()),
-                expected,
-                vec![target.right()],
-            )
+            .observe_operation_for_reviewed_subject(proof, route, expected, vec![right])
             .await
             .map_err(crate::site_alerts::introspection_error)?;
         match observation.decision_at(now().map_err(|_| unavailable(false))?) {
@@ -126,7 +150,11 @@ impl ReviewedSite {
         let expected = ReviewedSubject {
             principal: principal.clone(),
             application_id: "lookout".into(),
-            binding_id: binding.to_owned(),
+            binding_id: self
+                .result
+                .as_ref()
+                .map_or(binding, |r| r.binding())
+                .to_owned(),
             site: self.reader.source.site().into(),
             resource_server: self.resource_server.clone(),
         };
@@ -171,12 +199,17 @@ impl ReviewedSite {
                 .ok_or_else(|| error(403, "denied"))?;
             event.response()
         } else {
-            if let Some(event) = &self.source_event
-                && let Some(row) = event.projected_row(&mut rows)
-            {
+            let linked = self.source_event.as_ref().and_then(|event| {
+                let row = event.projected_row(&mut rows)?;
                 row["detectr"]["source_event_path"] = event.target().path.into();
+                Some(row)
+            });
+            if self.result.is_some() {
+                let row = linked.ok_or_else(|| error(403, "denied"))?;
+                serde_json::Value::Array(vec![row.take()])
+            } else {
+                rows
             }
-            rows
         };
         Ok(Reply {
             status: StatusCode::OK,

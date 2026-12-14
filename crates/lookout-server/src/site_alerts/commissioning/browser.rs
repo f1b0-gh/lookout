@@ -142,6 +142,7 @@ struct Owner {
     origin: String,
     alerts: Target,
     source: Option<Target>,
+    combined_result: bool,
     flows: BTreeMap<(String, Scope), Grant>,
     // A long Retry-After can outlive a grant. Retain only its deadline after grant expiry.
     cooldowns: BTreeMap<(String, Scope), quota::Cooldown>,
@@ -169,6 +170,15 @@ impl Target {
         let kind = match route {
             Route::Alerts => "lookout-site-alerts",
             Route::Source { .. } => "lookout-source-event",
+            Route::Result { alert_id, event_id } => {
+                let result = lookout_api::alert_result::AlertResult::new(alert_id, event_id)
+                    .ok_or("invalid alert result")?;
+                return Ok(Self {
+                    reference: reference.into(),
+                    right: result.right(),
+                    uri: format!("{AUDIENCE}{}", route.path()),
+                });
+            }
         };
         let uri = format!("{AUDIENCE}{}", route.path());
         Ok(Self {
@@ -218,14 +228,24 @@ impl Owner {
             timeout: Duration::from_secs(20),
             response_limit: 65536,
         })?;
+        let mut alerts = Target::new(&a, &profile.resource_reference)?;
+        let mut combined_result = false;
         let source = if let Some(reference) = &profile.source_resource_reference {
             if reference == &profile.resource_reference {
                 return Err("source and alert must use distinct registered references".into());
             }
-            Some(Target::new(
-                &routes::client_source(directory, &a)?,
-                reference,
-            )?)
+            let assignment = routes::client_source(directory, &a)?;
+            let target = Target::new(&assignment, reference)?;
+            if matches!(
+                assignment.slot.validate(&a.tenant, Role::Client)?,
+                Route::Result { .. }
+            ) {
+                // Both signed requests carry the new, explicitly reviewed result right.
+                alerts.reference = target.reference.clone();
+                alerts.right = target.right.clone();
+                combined_result = true;
+            }
+            Some(target)
         } else {
             None
         };
@@ -235,7 +255,8 @@ impl Owner {
             signer,
             http,
             origin: AUTHORITY.into(),
-            alerts: Target::new(&a, &profile.resource_reference)?,
+            alerts,
+            combined_result,
             source,
             flows: BTreeMap::new(),
             cooldowns: BTreeMap::new(),
@@ -329,6 +350,11 @@ impl Owner {
             return Err("invalid control reference".into());
         }
         let now = clock()?;
+        let scope = if self.combined_result {
+            Scope::Alerts
+        } else {
+            scope
+        };
         let grant = self
             .flows
             .get_mut(&(session, scope))
@@ -425,7 +451,12 @@ impl Owner {
                 else {
                     return Ok(Reply::Refused);
                 };
-                (Scope::Source, source)
+                let scope = if self.combined_result {
+                    Scope::Alerts
+                } else {
+                    Scope::Source
+                };
+                (scope, source)
             }
         };
         let session = (req.session, scope);
@@ -467,7 +498,11 @@ impl Owner {
             self.flows.insert(
                 session.clone(),
                 self.begin(
-                    target,
+                    if self.combined_result {
+                        &self.alerts
+                    } else {
+                        target
+                    },
                     at,
                     matches!(req.operation, Operation::StartRedirect),
                 )?,

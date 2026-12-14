@@ -258,6 +258,8 @@ export class Workspace {
           else this.#stopSiteGrantPolling();
           if (path === '/api/site-grant/continue' && siteGrant?.state === 'required')
             throw new Failure('denied','There is no current access request. Select Request site alert access to continue.');
+          if (siteGrant?.state === 'required' && value.access === 'alert_and_linked_log')
+            throw new Failure('denied', 'Request read access to the A1 alert and its linked source log.');
           if (siteGrant) throw new Failure('denied', siteGrant.state === 'required'
             ? 'Reading these alerts requires a site access grant.' : 'Your site access request is awaiting approval.');
         }

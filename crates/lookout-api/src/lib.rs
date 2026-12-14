@@ -8,6 +8,7 @@ mod generation;
 mod hunts;
 mod investigation;
 pub use hunts::HuntConfig;
+pub mod alert_result;
 mod query;
 mod reviewed_site;
 mod searches;
@@ -363,7 +364,13 @@ impl Service {
             }
             if let Some(browser) = &site.browser
                 && let Some(reply) = browser
-                    .prepare(&self.auth, &session, &mut request, site.source_path())
+                    .prepare(
+                        &self.auth,
+                        &session,
+                        &mut request,
+                        site.source_path(),
+                        site.includes_source_log(),
+                    )
                     .await?
             {
                 return Ok(reply);
