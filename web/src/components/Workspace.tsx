@@ -38,8 +38,10 @@ function rememberCase() {
 }
 
 export default function Workspace() {
-  const app = new Controller((input, init) => {
-    if (init?.method === 'POST' && (input === '/api/site-grant/start' || input === '/lookout/api/site-grant/start')) {
+  const app: Controller = new Controller((input, init) => {
+    const source = sourcePath(app.state.alerts.find(row => row.id === app.state.selectedAlertId));
+    const sourceStart = source && (input === source+'/grant/start' || input === '/lookout'+source+'/grant/start');
+    if (init?.method === 'POST' && (input === '/api/site-grant/start' || input === '/lookout/api/site-grant/start' || sourceStart)) {
       const headers = new Headers(init.headers);
       headers.set('lookout-interaction-finish', 'redirect');
       return fetch(input, {...init, headers});
@@ -56,6 +58,16 @@ export default function Workspace() {
         destination ||= sessionStorage.getItem(returnKey) ?? '';
         sessionStorage.removeItem(returnKey);
       } catch { /* Use the current fragment when storage is unavailable. */ }
+      if (destination.startsWith('#source/api/alerts/')) {
+        const path = destination.slice('#source'.length);
+        const alert = app.state.alerts.find(row => sourcePath(row) === path);
+        if (alert) {
+          replaceFragment();
+          app.selectAlert(alert.id);
+          void app.openSourceEvent();
+        }
+        return;
+      }
       const match = caseFragment.exec(destination);
       if (match) { replaceFragment(destination); void app.openCase(match[1]); }
     };
@@ -139,6 +151,10 @@ function SignedIn(props: { app: Controller; state: () => State }) {
     const grant = props.state().siteGrant;
     return grant?.state === 'interaction' && grant.returns_to_app === true;
   };
+  const sourceReturns = () => {
+    const grant = props.state().sourceGrant;
+    return grant?.state === 'interaction' && grant.returns_to_app === true;
+  };
   const primaryWait = () => Math.max(0, Math.ceil((retryAt() - now()) / 1000));
   createEffect(retryAt, deadline => {
     if (!deadline) return;
@@ -206,9 +222,12 @@ function SignedIn(props: { app: Controller; state: () => State }) {
                   <button disabled={blocked()} type="button" onClick={()=>void props.app.sourceGrantCommand('start')}>Request source log access</button>
                 </Show>
                 <Show when={grant().state === 'interaction' && (grant() as {redirect:string}).redirect}>{href =>
-                  <><a href={href()} target="_blank" rel="noopener noreferrer">Open source log access request</a>
-                  <details><summary>Access window unavailable?</summary><a href={href()} rel="noreferrer">Open source log access request in this tab</a></details></>}</Show>
-                <Show when={grant().state !== 'required'}>
+                  <Show when={sourceReturns()} fallback={<><a href={href()} target="_blank" rel="noopener noreferrer">Open source log access request</a>
+                  <p>After approval, return to this tab and select Check source log approval.</p>
+                  <details><summary>Access window unavailable?</summary><a href={href()} rel="noreferrer">Open source log access request in this tab</a></details></>}>
+                    <a href={href()} rel="noreferrer">Open source log access request</a>
+                  </Show>}</Show>
+                <Show when={grant().state !== 'required' && !sourceReturns()}>
                   <button disabled={blocked()} type="button" onClick={()=>void props.app.sourceGrantCommand('continue')}>Check source log approval</button>
                 </Show>
               </div>}</Show>

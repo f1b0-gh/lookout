@@ -4,7 +4,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 type CapturedRequest = (String, String, Option<String>, Vec<u8>);
 
-async fn respond(
+pub(super) async fn respond(
     listener: tokio::net::TcpListener,
     tls: tokio_rustls::TlsAcceptor,
     responses: impl IntoIterator<Item = (&'static str, &'static str, String)>,
