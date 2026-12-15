@@ -6,10 +6,10 @@ license = "Apache-2.0"
 publish = false
 
 [dependencies]
-lo-parser = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4", default-features = false, features = ["json"] }
-lo-promise = { git = "https://github.com/f1b0-gh/promise.git", rev = "c2a3eb77f3d98c4ba726ead98df1bd14ab3e8395" }
-lo-mcp-wit = { git = "https://github.com/f1b0-gh/promise.git", rev = "c2a3eb77f3d98c4ba726ead98df1bd14ab3e8395", features = ["runtime"] }
-serde = { version = "=1.0.229", features = ["derive"], default-features = true }
+lo-parser = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "98f96ff9eacae0f6696897551bcb55a95236d739", default-features = false, features = ["json"] }
+lo-promise = { git = "https://github.com/f1b0-gh/promise.git", rev = "5330797d25dcb7c8aaff39c5236ad7afdbbdf281" }
+lo-mcp-wit = { git = "https://github.com/f1b0-gh/promise.git", rev = "5330797d25dcb7c8aaff39c5236ad7afdbbdf281", features = ["runtime"] }
+serde = { version = "=1.0.230", features = ["derive"], default-features = true }
 serde_json = { version = "=1.0.154", default-features = true }
 sha2 = { version = "=0.11.1", default-features = true }
 tokio = { version = "=1.54.1", features = ["rt", "time", "net"] }
@@ -19,7 +19,7 @@ wasmtime = { version = "=50.0.2", default-features = false, features = ["std", "
 rustix = { version = "=1.1.6", features = ["process", "fs", "event"] }
 
 [dev-dependencies]
-lo-sim = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "0a4fb090d9420ab3db8d9fe0ac2d01647b9230f4" }
+lo-sim = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "98f96ff9eacae0f6696897551bcb55a95236d739" }
 rustix = { version = "=1.1.6", features = ["process", "event"] }
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "sync"] }
 

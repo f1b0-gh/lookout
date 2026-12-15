@@ -66,7 +66,8 @@ for GitHub. An existing Git checkout can be adopted with `jj git init --colocate
 Linux, Docker, Python, Node 24, Nickel and the pinned Rust/native cryptography
 build environment are required. Cargo dependencies include private `f1b0-gh/gnap`,
 `lo`, `lo-commons` and `promise` repositories: cloning Lookout alone does not grant
-access to those dependencies. See [prerequisites and validation](docs/DEMO.md).
+access to those dependencies. The locked host transport also reads the LO Rustls
+0.23.49 provider from Kellnr. See [prerequisites and validation](docs/DEMO.md).
 
 [Implementation notes](docs/IMPLEMENTATION.md) describe investigation objects,
 query enforcement and earlier qualification campaigns. [AGENTS.md](AGENTS.md)
