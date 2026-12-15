@@ -78,3 +78,5 @@ Vendored executor sources include their upstream licenses, revision, hashes and
 recorded patch in [vendor/lo-executor/LOOKOUT.md](vendor/lo-executor/LOOKOUT.md).
 Its checked-in WASM files are upstream test fixtures, not generated demo artifacts.
 Extracted SQL/generation source provenance is retained alongside those crates.
+
+[Rust crate reference](docs/rust-crates.md)
