@@ -1,4 +1,6 @@
 //! Authenticated investigation API. Source query execution is integrated separately.
+#![recursion_limit = "256"]
+
 mod cases;
 mod data_policy;
 #[cfg(test)]
