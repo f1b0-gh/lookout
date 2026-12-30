@@ -31,7 +31,7 @@ lo-gnap-binding-host.workspace = true
 lo-gnap-host.workspace = true
 lo-gnap-as.workspace = true
 lo-gnap-client = {workspace = true, features = ["standalone", "appkey-es384"]}
-lo-crypto-profiles = {git = "https://github.com/f1b0-gh/lo-commons.git", rev = "a2e9ef10e5b28143d459f907bc532fad81340181"}
+lo-crypto-profiles = {git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a"}
 lo-gnap-db.workspace = true
 lo-gnap-policy.workspace = true
 lo-gnap-jwt.workspace = true

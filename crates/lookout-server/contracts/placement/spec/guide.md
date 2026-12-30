@@ -23,3 +23,15 @@ application-level grants or establish availability. A lost reply can
 follow a durable creation. The identity comparison is an independent
 observation. Deployment must prevent concurrent changes to the route
 file or stale owners during reassignment.
+
+## Subject binding
+
+From the server crate the implementation group contains `Cargo.toml`,
+`../../Cargo.lock`, `src/{main,placement,config,native,state}.rs` and
+`src/native/{files,lifecycle,owners,stores}.rs`. The adapter covers
+`src/placement.rs`, `src/native/{tests,lifecycle_tests}.rs` and
+`tests/storage.rs`. The verifier covers the contract's `spec` tree,
+`consumer.json` and `provider.json`. Use crate-relative paths, including
+`contracts/placement/` for the verifier. For each group sort distinct paths
+in byte order and hash the concatenation of each path, a NUL and that
+file's raw SHA-256 digest with SHA-256.

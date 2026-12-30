@@ -4,7 +4,10 @@ This directory contains `crates/lo-executor` from
 `https://github.com/f1b0-gh/promise.git` at
 `c2a3eb77f3d98c4ba726ead98df1bd14ab3e8395`. `UPSTREAM.json` records the
 original file hashes. `LICENSE.md` is copied from that revision. The manifest
-expands the upstream workspace dependencies and lints without changing versions.
+expands the upstream workspace dependencies and lints. Its Promise, MCP WIT
+and parser pins follow the Lookout workspace to keep a single Rust type
+for each shared interface. The worker source remains at the recorded revision
+with the timeout patch below.
 
 The local extension adds `WorkerPackage::admit_with_inspection_timeout` with a
 1 ms through 30 s budget, preserving four seconds for existing callers. The

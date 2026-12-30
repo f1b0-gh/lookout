@@ -1221,7 +1221,7 @@ dependencies = [
 [[package]]
 name = "dogwood-language"
 version = "1.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "cedar-policy",
  "cedar-policy-core",
@@ -2490,7 +2490,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "lo-accounting"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "serde",
 ]
@@ -2498,7 +2498,7 @@ dependencies = [
 [[package]]
 name = "lo-appkey"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-appkey-crypto",
  "lo-crypto-profiles",
@@ -2518,7 +2518,7 @@ dependencies = [
 [[package]]
 name = "lo-control"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "lo-gnap-as",
  "lo-gnap-core",
@@ -2537,17 +2537,17 @@ dependencies = [
 [[package]]
 name = "lo-crypto-profiles"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 
 [[package]]
 name = "lo-did"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-appkey",
  "lo-kernel",
  "lo-mtc",
- "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181)",
+ "lo-parser",
  "lo-service-syntax",
  "tiny-keccak",
 ]
@@ -2555,7 +2555,7 @@ dependencies = [
 [[package]]
 name = "lo-events"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "chrono",
  "lo-did",
@@ -2571,7 +2571,7 @@ name = "lo-executor"
 version = "0.1.0"
 dependencies = [
  "lo-mcp-wit",
- "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=98f96ff9eacae0f6696897551bcb55a95236d739)",
+ "lo-parser",
  "lo-promise",
  "rustix",
  "serde",
@@ -2584,7 +2584,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-as"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2616,7 +2616,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-authority"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "bytes",
  "cedar-policy",
@@ -2644,7 +2644,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-binding"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "lo-appkey-crypto",
  "serde",
@@ -2655,7 +2655,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-binding-host"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "base64 0.22.1",
  "http-body-util",
@@ -2685,7 +2685,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-client"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2718,10 +2718,10 @@ dependencies = [
 [[package]]
 name = "lo-gnap-core"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "base64 0.22.1",
- "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181)",
+ "lo-parser",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -2731,7 +2731,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-db"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2766,7 +2766,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-host"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2821,7 +2821,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-http"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "base64 0.22.1",
  "lo-appkey",
@@ -2831,7 +2831,7 @@ dependencies = [
  "lo-gnap-jwt",
  "lo-gnap-validation",
  "lo-kernel",
- "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181)",
+ "lo-parser",
  "lo-sig",
  "lo-sig-appkey",
  "lo-storage-core",
@@ -2849,7 +2849,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-jwt"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -2866,7 +2866,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-policy"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "cedar-policy",
  "lo-gnap-core",
@@ -2880,7 +2880,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-supervisor"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "getrandom 0.4.3",
  "rustix",
@@ -2893,7 +2893,7 @@ dependencies = [
 [[package]]
 name = "lo-gnap-validation"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "jsonschema",
  "lo-gnap-core",
@@ -2905,7 +2905,7 @@ dependencies = [
 [[package]]
 name = "lo-hop"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-crypto-profiles",
  "lo-did",
@@ -2931,7 +2931,7 @@ dependencies = [
 [[package]]
 name = "lo-host-input"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "rustix",
 ]
@@ -2943,19 +2943,19 @@ source = "sparse+https://crates.gnappy.org/api/v1/crates/"
 checksum = "17c975fffe756525474e0cf82a7d13e81202bc2ecc41c23003dccded2d3f4161"
 dependencies = [
  "jsonschema",
- "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181)",
+ "lo-parser",
  "serde_json",
 ]
 
 [[package]]
 name = "lo-hsm"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 
 [[package]]
 name = "lo-https"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "rustls",
  "rustls-webpki",
@@ -2965,7 +2965,7 @@ dependencies = [
 [[package]]
 name = "lo-kernel"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-crypto-profiles",
  "slh-dsa",
@@ -2976,7 +2976,7 @@ dependencies = [
 [[package]]
 name = "lo-keyset"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-kernel",
 ]
@@ -2984,7 +2984,7 @@ dependencies = [
 [[package]]
 name = "lo-ledger-core"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "lo-accounting",
  "lo-storage-core",
@@ -2995,7 +2995,7 @@ dependencies = [
 [[package]]
 name = "lo-ledger-engine"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "bytes",
  "lo-accounting",
@@ -3010,7 +3010,7 @@ dependencies = [
 [[package]]
 name = "lo-ledger-vsr"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "getrandom 0.4.3",
  "lo-ledger-engine",
@@ -3026,10 +3026,10 @@ dependencies = [
 [[package]]
 name = "lo-mcp-wit"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/promise.git?rev=5330797d25dcb7c8aaff39c5236ad7afdbbdf281#5330797d25dcb7c8aaff39c5236ad7afdbbdf281"
+source = "git+https://github.com/f1b0-gh/promise.git?rev=74a649c75d71fff6836ef4993454f439994f5147#74a649c75d71fff6836ef4993454f439994f5147"
 dependencies = [
  "base64 0.22.1",
- "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181)",
+ "lo-parser",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -3039,7 +3039,7 @@ dependencies = [
 [[package]]
 name = "lo-mtc"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-crypto-profiles",
  "lo-kernel",
@@ -3050,32 +3050,15 @@ dependencies = [
 [[package]]
 name = "lo-parser"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=98f96ff9eacae0f6696897551bcb55a95236d739#98f96ff9eacae0f6696897551bcb55a95236d739"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
- "lo-parser-json 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=98f96ff9eacae0f6696897551bcb55a95236d739)",
-]
-
-[[package]]
-name = "lo-parser"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
-dependencies = [
- "lo-parser-json 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181)",
+ "lo-parser-json",
 ]
 
 [[package]]
 name = "lo-parser-json"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=98f96ff9eacae0f6696897551bcb55a95236d739#98f96ff9eacae0f6696897551bcb55a95236d739"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "lo-parser-json"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "serde",
  "serde_json",
@@ -3084,7 +3067,7 @@ dependencies = [
 [[package]]
 name = "lo-pdp"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "cedar-policy",
  "dogwood-language",
@@ -3096,10 +3079,10 @@ dependencies = [
 [[package]]
 name = "lo-pdp-sdk"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=aa0434cf3de93498886b45d253b6ff12e0ae45e2#aa0434cf3de93498886b45d253b6ff12e0ae45e2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=cca08595e3b7fa5e2ace037ecdbf65f70f01992b#cca08595e3b7fa5e2ace037ecdbf65f70f01992b"
 dependencies = [
  "lo-gnap-policy",
- "lo-parser 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181)",
+ "lo-parser",
  "lo-pdp",
  "lo-policy-journal",
  "lo-storage-host",
@@ -3111,7 +3094,7 @@ dependencies = [
 [[package]]
 name = "lo-policy-journal"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "object_store",
  "serde",
@@ -3123,7 +3106,7 @@ dependencies = [
 [[package]]
 name = "lo-promise"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/promise.git?rev=5330797d25dcb7c8aaff39c5236ad7afdbbdf281#5330797d25dcb7c8aaff39c5236ad7afdbbdf281"
+source = "git+https://github.com/f1b0-gh/promise.git?rev=74a649c75d71fff6836ef4993454f439994f5147#74a649c75d71fff6836ef4993454f439994f5147"
 dependencies = [
  "lo-sharedlog",
  "rpds",
@@ -3133,7 +3116,7 @@ dependencies = [
 [[package]]
 name = "lo-proxy"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3168,7 +3151,7 @@ dependencies = [
 [[package]]
 name = "lo-proxy-pkix"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "pingora-core",
  "rustls",
@@ -3178,7 +3161,7 @@ dependencies = [
 [[package]]
 name = "lo-routing"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "base64 0.22.1",
  "quinn",
@@ -3189,12 +3172,12 @@ dependencies = [
 [[package]]
 name = "lo-service-syntax"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 
 [[package]]
 name = "lo-sharedlog"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "serde",
  "serde_json",
@@ -3204,7 +3187,7 @@ dependencies = [
 [[package]]
 name = "lo-sig"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "base64 0.22.1",
  "lo-crypto-profiles",
@@ -3217,7 +3200,7 @@ dependencies = [
 [[package]]
 name = "lo-sig-appkey"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-appkey",
  "lo-crypto-profiles",
@@ -3236,7 +3219,7 @@ checksum = "0cd33fd16910e0790f35f8fed3d5b518fd0f15a6789d3437a407e11847afe622"
 [[package]]
 name = "lo-storage"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-kernel",
  "lo-sharedlog",
@@ -3249,7 +3232,7 @@ dependencies = [
 [[package]]
 name = "lo-storage-core"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "serde",
 ]
@@ -3257,7 +3240,7 @@ dependencies = [
 [[package]]
 name = "lo-storage-fs"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-keyset",
  "lo-sharedlog",
@@ -3272,7 +3255,7 @@ dependencies = [
 [[package]]
 name = "lo-storage-ha"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "lo-storage-core",
  "object_store",
@@ -3286,14 +3269,14 @@ dependencies = [
 [[package]]
 name = "lo-storage-host"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "getrandom 0.4.3",
- "lo-host-input 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181)",
+ "lo-host-input 0.1.0 (git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a)",
  "lo-ledger-vsr",
  "lo-storage-core",
  "lo-storage-ha",
- "lo-storage-slate-core",
+ "lo-storage-policy",
  "object_store",
  "serde",
  "serde_json",
@@ -3302,27 +3285,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "lo-storage-slate-core"
+name = "lo-storage-policy"
 version = "0.1.1"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "futures-util",
  "lo-policy-journal",
- "lo-sharedlog",
  "lo-storage-core",
- "lo-storage-ha",
  "ring",
  "serde",
  "serde_json",
  "tokio",
- "url",
  "uuid",
 ]
 
 [[package]]
 name = "lo-transaction"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "serde",
 ]
@@ -3330,12 +3310,12 @@ dependencies = [
 [[package]]
 name = "lo-wimse-identifier"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 
 [[package]]
 name = "lo-x509"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-crypto-profiles",
  "lo-did",
@@ -3347,7 +3327,7 @@ dependencies = [
 [[package]]
 name = "lo-x509-lifecycle"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "lo-did",
  "lo-kernel",
@@ -4094,7 +4074,7 @@ dependencies = [
 [[package]]
 name = "object_store"
 version = "0.14.2"
-source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=a2e9ef10e5b28143d459f907bc532fad81340181#a2e9ef10e5b28143d459f907bc532fad81340181"
+source = "git+https://github.com/f1b0-gh/lo-commons.git?rev=7011ca1a11613942e287d9fadefa45287b2e116a#7011ca1a11613942e287d9fadefa45287b2e116a"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -4583,7 +4563,7 @@ dependencies = [
 [[package]]
 name = "pingora-proxy"
 version = "0.9.1"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "async-trait",
  "bytes",
@@ -5845,7 +5825,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 [[package]]
 name = "slh-dsa"
 version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/lo.git?rev=a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a#a57c7cbf5b99daeebcb0f95b582ac28dd3f1385a"
+source = "git+https://github.com/f1b0-gh/lo.git?rev=2f3dc640f8ae725a17ecb4f79aafc22b01ddb474#2f3dc640f8ae725a17ecb4f79aafc22b01ddb474"
 dependencies = [
  "digest 0.11.3",
  "hmac",
