@@ -20,9 +20,10 @@ policy-compiler = ["dep:lo-pdp", "dep:lookout-policy-sql"]
 managed-policy = ["dep:chrono", "policy-compiler", "lookout-policy-sql/managed"]
 
 [dev-dependencies]
+lo-storage-host.workspace = true
+lo-gnap-db = { workspace = true, features = ["ledger-test-support"] }
 lo-pdp-sdk.workspace = true
 lo-policy-journal.workspace = true
-lo-storage-slatedb.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [[bin]]

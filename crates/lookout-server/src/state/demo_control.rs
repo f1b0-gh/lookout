@@ -12,7 +12,7 @@ use lo_gnap_as::{
     policy_management::{DeploymentCommand, DeploymentManager, deployment_principal},
 };
 use lo_gnap_core::{BrowserSessionId, TokenResponses, VerifiedIdentity};
-use lo_gnap_db::{SessionTokens, SlateGnapStore, StoreClock, SystemClock};
+use lo_gnap_db::{GnapStore, SessionTokens, StoreClock, SystemClock};
 use lo_gnap_http::{ProofContext, RequestEnvelope, authenticate_request, sign_request};
 use lo_gnap_policy::{PolicySnapshot, SharedPolicy};
 use lo_pdp_sdk::{ActivationRequest, DeploymentContract};
@@ -80,7 +80,7 @@ fn bundle(operations: &[Operation], generation: u64, until: u64) -> Value {
     json!({"version":1,"expires_at":until,"policy":{"kind":"control","document":{"version":1,"generation":generation,"expires_at":until,"source":"permit(principal,action,resource);","actions":["apply","restore"],"catalogue":catalogue}}})
 }
 async fn select(
-    store: &Arc<SlateGnapStore>,
+    store: &Arc<GnapStore>,
     operations: &[Operation],
     actors: &[(VerifiedIdentity, SessionTokens)],
     until: u64,

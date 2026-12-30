@@ -1,0 +1,58 @@
+{
+  "contract": {
+    "profile": "atka-obligations/1",
+    "interface": {
+      "operation": "placement",
+      "inputs": [
+        "event"
+      ],
+      "exits": [
+        "returned"
+      ],
+      "key": [
+        "domain"
+      ]
+    },
+    "clauses": [
+      {
+        "id": "Isolated",
+        "predicate": {
+          "kind": "invariant",
+          "property": "Isolated"
+        },
+        "imports": []
+      },
+      {
+        "id": "Existing",
+        "predicate": {
+          "kind": "invariant",
+          "property": "Existing"
+        },
+        "imports": [
+          "Isolated"
+        ]
+      }
+    ]
+  },
+  "roots": [
+    "Isolated",
+    "Existing"
+  ],
+  "accepts": [
+    "exclusive_namespace",
+    "pinned_credentials",
+    "authenticated_quorum",
+    "trusted_admission",
+    "stable_attempt_identity"
+  ],
+  "policy": "transition",
+  "observer": "state",
+  "target": "model",
+  "evidence": {
+    "quint": {
+      "runs": 40,
+      "steps": 16,
+      "seed": 13
+    }
+  }
+}

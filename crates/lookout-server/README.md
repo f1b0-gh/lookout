@@ -62,6 +62,35 @@ Register the holder and resource server separately under their approved LO paren
 
 The source profile contains `tenant`, `site`, and a `publications` array of exact `publication_id`, `receipt_sha256` and `source_event_id` SHA-256 values admitted by the data owner for that site. The operator pins the file against the original acquisition and projection receipts. An empty array releases zero alerts. The SQL projection returns identifying and event metadata from matching findings. It omits unscoped cases, advice, context and source payload. Actor, membership and tenant registry rows stay locked through response delivery. Each new read performs live introspection. The current reply remains bounded to its original AS observation and authenticates the holder at every write.
 
+## Ledger placement
+
+Set `LOOKOUT_LEDGER_CONFIG` to an absolute path to a private JSON file
+before initialization and serving. Start the matching authenticated VSR
+groups first. Each has three brokers and three durable voters. The
+[route table](src/placement.rs) takes one to 32 entries and at most
+64 KiB. For example, an application using `/srv/private/state` as its
+state directory could use this single entry.
+
+```json
+[{
+  "root": "/srv/private/state/gnap",
+  "endpoint": {
+    "stream": 13,
+    "brokers": ["10.1.0.4:6100", "10.2.0.4:6100", "10.3.0.4:6100"],
+    "credentials": "/srv/private/application-client"
+  }
+}]
+```
+
+Replace the example addresses, stream and client credential directory
+with the deployment pins. Match the absolute root exactly. A configured
+native source requires additional entries for `control.store.root` and
+`business.store.root`. Use disjoint custody directories, distinct streams
+and separate credentials. The business example uses `<root>/store` and
+the demo control bootstrap uses `<root>/gnap`. Initialization requires a
+fresh stream. A serving process never provisions a missing stream.
+The first accepted table is fixed until process exit.
+
 ## Configuration and lifecycle
 
 Use a canonical absolute configuration path, owned by the current Unix user with
@@ -137,12 +166,12 @@ credentials. Grant the runtime role schema usage, table DML and sequence access;
 retain database ownership and DDL privileges with the migration operator.
 
 `init` is create-only. It generates cryptographic material from OS randomness,
-provisions encrypted disk-backed GNAP state, and retains application binding,
+provisions protected GNAP state on the selected VSR stream, and retains application binding,
 controller history and trusted checkpoint. The local trust lifetime is seven
 days; reopening never extends it or silently replaces missing authority. This is
 an initial local bootstrap, not a controller rotation/recovery or HSM service.
 Partial initialization is left for inspection. Protect and retain the state
-including its store encryption keys together.
+including its store encryption keys, owner identity and the independent voter disks.
 
 `serve` only reopens that state and holds an exclusive process lock. Restart with
 the same command after Ctrl-C/SIGTERM. Browser sessions expire at process restart;
@@ -183,8 +212,19 @@ The harness does not log page bodies or capture authenticated screenshots. Do no
 publish these private files. See [the demo guide](../../docs/DEMO.md) for setup.
 
 
-Run targeted Rust checks with `LOOKOUT_RUN` and `CARGO_TARGET_DIR` set to an owned
-run directory: `python3 scripts/native.py cargo test --locked -p lookout-server`.
+For Rust recovery tests, use a matching checkout of the pinned
+`lo-commons` revision. Set `LO_COMMONS` to that checkout and
+`CARGO_TARGET_DIR` and `TMPDIR` to the owned run's target and scratch
+directories. The fixture launches three authenticated voters and
+three brokers with disposable storage. Run these tests serially.
+
+```sh
+cargo build --locked --manifest-path "$LO_COMMONS/Cargo.toml" \
+  -p lo-ledger-vsr --no-default-features --features quic --bin lo-ledger-node
+export LO_LEDGER_NODE="$CARGO_TARGET_DIR/debug/lo-ledger-node"
+python3 scripts/native.py cargo test --locked -p lookout-server -- --test-threads=1
+```
+
 The browser harness safeguards run with `python3 scripts/web.py run test`; type
 checking uses `python3 scripts/web.py run check`.
 

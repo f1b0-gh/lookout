@@ -1,12 +1,12 @@
 # Online tenant authority experiment
 
-The original A/B campaign driver owns one analyst application credential and invokes separate tenant export workers. One process hosts two GNAP authorization servers. Each server owns its own native ML-DSA-44 issuer key, origin, resource audience, protected SlateDB store, current approval registry and Cedar policy. All private keys are generated from OS randomness at startup and stay in memory. The two customers explicitly approve the same analyst DID. Each export worker has a distinct LO controller, KEL, application key and approval.
+The original A/B campaign driver owns one analyst application credential and invokes separate tenant export workers. One process hosts two GNAP authorization servers. Each server owns its own native ML-DSA-44 issuer key, origin, resource audience, protected VSR stream, current approval registry and Cedar policy. All private keys are generated from OS randomness at startup and stay in memory. The two customers explicitly approve the same analyst DID. Each export worker has a distinct LO controller, KEL, application key and approval.
 
 The X1/X2/Y campaign uses independent processes and transmits the analyst proof on each HTTP request. Its interface is documented below.
 
 ## Build and run
 
-Use a release build of the Lookout server. Its Cargo fingerprint identifies compatible dependency archives, including their feature selections. A build from scratch follows the Lookout server instructions. Run the following commands from the demo directory containing `federation.py` with the Rust toolchain used for that build. Set `LOOKOUT_SERVER_FINGERPRINT` to the `bin-lookout-server.json` for a real release build with `.rlib` outputs.
+Build the Lookout server with `--release --features demo-ledger`. Set `LO_LEDGER_NODE` to the matching QUIC-enabled `lo-ledger-node` executable. Each demo authority starts its own disposable three-voter and three-broker group. Production binaries omit this feature. Its Cargo fingerprint identifies compatible dependency archives, including their feature selections. A build from scratch follows the Lookout server instructions. Run the following commands from the demo directory containing `federation.py` with the Rust toolchain used for that build. Set `LOOKOUT_SERVER_FINGERPRINT` to the `bin-lookout-server.json` for a real release build with `.rlib` outputs.
 
 ```sh
 umask 077
@@ -40,7 +40,7 @@ The analyst is an application-key principal provisioned into both tenants. Human
 
 ## Isolated X1, X2 and Y processes
 
-The second mode runs one headless analyst signer at Y and one independent GNAP issuer/resource verifier at each beneficiary. Each issuer provisions its own issuer key, encrypted in-memory grant store, approval registry, replay store, Cedar policy, Dogwood incident stream and export-worker credential. The experiment operator supplies Y's public KEL and application keyset to each beneficiary on its private provisioning pipe. The analyst's application private key remains in the signer process. This is explicit customer preauthorization of a service principal. All process state is ephemeral.
+The second mode runs one headless analyst signer at Y and one independent GNAP issuer/resource verifier at each beneficiary. Each issuer provisions its own issuer key, encrypted grant records on a disposable VSR group, approval registry, replay store, Cedar policy, Dogwood incident stream and export-worker credential. The experiment operator supplies Y's public KEL and application keyset to each beneficiary on its private provisioning pipe. The analyst's application private key remains in the signer process. This is explicit customer preauthorization of a service principal. All process state is ephemeral.
 
 The transport adapter in `peers.py` exposes the following sequence.
 

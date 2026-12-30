@@ -1,5 +1,5 @@
 //! Real signed GNAP transitions and signed OIDC with test-only identities/keys.
-use lo_gnap_db::{Aes256Gcm, SlateGnapStore, StoreClock, StoreError, StoreOptions};
+use lo_gnap_db::{Aes256Gcm, StoreClock, StoreError, StoreOptions};
 use lo_gnap_policy::{PolicySnapshot, SharedPolicy};
 use lookout_access::{Action, Config, Host, Owners, catalogue};
 use serde_json::json;
@@ -85,14 +85,16 @@ async fn api() -> Result<()> {
     let eve = signin(&auth, &clock, "outsider").await?;
     let policy = SharedPolicy::new(policy(1, &issuer.origin, true)?, clock.now()?)?;
     let store = Arc::new(
-        SlateGnapStore::open(
-            "lookout-access-test",
-            Arc::new(lo_gnap_db::object_store::memory::InMemory::new()),
-            Arc::new(Aes256Gcm::new([17; 32])?),
-            clock.clone(),
-            StoreOptions::default(),
-        )
-        .await?,
+        lo_gnap_db::LedgerFixture::start("lookout-access-test")
+            .await?
+            .into_store(
+                Arc::new(Aes256Gcm::new([17; 32])?),
+                clock.clone(),
+                StoreOptions::default(),
+                lo_gnap_db::Admission::default(),
+                [11; 32],
+            )
+            .await?,
     );
     let server = Arc::new(lo_gnap_as::Server::new(
         lo_gnap_as::ServerConfig {

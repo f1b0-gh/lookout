@@ -60,9 +60,7 @@ def main(run, fingerprint, executor=None):
     api_dependencies = json.loads(api_metadata.read_text())["deps"]
     for name in ("http", "httparse"):
         add(name, api_dependencies)
-    storage = next(d for d in dependencies if d[1] == "lo_storage_slatedb")
-    _, storage_metadata = resolve(storage[1], storage[3])
-    add("uuid", json.loads(storage_metadata.read_text())["deps"])
+    add("uuid", dependencies)
     # Dogwood belongs to the pinned lo-pdp dependency of the field-policy crate.
     fields = next(d for d in dependencies if d[1] == "lookout_policy_fields")
     _, fields_metadata = resolve(fields[1], fields[3])

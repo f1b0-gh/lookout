@@ -6,9 +6,8 @@ use lo_pdp_sdk::{
     CompilerMapping, DeploymentContract, ManagedCompiler, ManagedDeployment, ManagementCaller,
 };
 use lo_policy_journal::evidence::PolicyEvidenceReference;
-use lo_storage_slatedb::{
-    object_store::memory::InMemory,
-    policy::{Config, Error, PolicyStore},
+use lo_storage_host::{
+    policy::{Config, Error, open_vsr},
     protection::Aes256Gcm,
 };
 use lookout_access::{Host, SessionGrant};
@@ -20,10 +19,13 @@ use tokio::{
     time::Instant,
 };
 
-struct PolicyClock(Arc<Clock>);
-impl lo_storage_slatedb::policy::Clock for PolicyClock {
+struct PolicyClock {
+    clock: Arc<Clock>,
+    _group: Option<lo_gnap_db::LedgerFixture>,
+}
+impl lo_storage_host::policy::Clock for PolicyClock {
     fn unix_seconds(&self) -> std::result::Result<u64, Error> {
-        self.0
+        self.clock
             .now()
             .map_err(|_| Error::Journal(lo_policy_journal::Error::Clock))
     }
@@ -111,21 +113,29 @@ pub async fn check(
         "editors":["editor"],"activators":["activator"],"consumers":["lookout"],
         "valid_until":valid,"mapping_digest":mapping.digest(),"template":document}),
     )?;
-    let policy_clock = Arc::new(PolicyClock(clock.clone()));
+    let (endpoint, group) = match super::restart::context()? {
+        Some(context) => (context.endpoint("business")?, None),
+        None => {
+            let group = lo_gnap_db::LedgerFixture::start("lookout-business-test").await?;
+            (group.endpoint(), Some(group))
+        }
+    };
+    let policy_clock = Arc::new(PolicyClock {
+        clock: clock.clone(),
+        _group: group,
+    });
     super::restart::save_business(&definition, &serde_json::to_vec(&mapping_value)?)?;
     let mut store_config = Config::new("lookout-business-test", [8; 32]);
     if std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1") {
         store_config.operation_timeout = std::time::Duration::from_secs(120);
     }
-    let store = PolicyStore::provision(
-        match super::restart::context()? {
-            Some(context) => context.objects("business")?,
-            None => Arc::new(InMemory::new()),
-        },
+    let store = open_vsr(
+        &endpoint,
         store_config,
         Arc::new(Aes256Gcm::new([4; 32])?),
         policy_clock.clone(),
         deadline(),
+        true,
     )
     .await?;
     let mut manager = ManagedDeployment::new(

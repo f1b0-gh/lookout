@@ -1,7 +1,7 @@
 //! Exercise the real HTTP parser, browser S256 login, two P-384 holders, PostgreSQL and response writes.
 use super::{Clock, Result, fail, native, policy, require};
 use lo_gnap_client::{HttpOptions, IntrospectionClient, SoftwareSigner};
-use lo_gnap_db::{Aes256Gcm, SlateGnapStore, StoreClock, StoreOptions, SystemClock};
+use lo_gnap_db::{Aes256Gcm, StoreClock, StoreOptions, SystemClock};
 use lo_gnap_http::RequestEnvelope;
 use lookout_access::{Config, Host, Owners};
 use serde_json::{Value, json};
@@ -93,14 +93,16 @@ async fn fixture_host(
     let material = native::Fixture::new()?;
     let forbid = lo_gnap_policy::SharedPolicy::new(policy(1, issuer, false)?, clock.now()?)?;
     let store = Arc::new(
-        SlateGnapStore::open(
-            "lookout-deny-local",
-            Arc::new(lo_gnap_db::object_store::memory::InMemory::new()),
-            Arc::new(Aes256Gcm::new([12; 32])?),
-            clock.clone(),
-            StoreOptions::default(),
-        )
-        .await?,
+        lo_gnap_db::LedgerFixture::start("lookout-deny-local")
+            .await?
+            .into_store(
+                Arc::new(Aes256Gcm::new([12; 32])?),
+                clock.clone(),
+                StoreOptions::default(),
+                lo_gnap_db::Admission::default(),
+                [11; 32],
+            )
+            .await?,
     );
     let server = Arc::new(lo_gnap_as::Server::new(
         lo_gnap_as::ServerConfig {
@@ -381,14 +383,16 @@ async fn exercise() -> Result<()> {
     let roots = gateway.roots.clone();
     let issuer = gateway.origin.clone();
     let replay = Arc::new(
-        SlateGnapStore::open(
-            "lookout-reviewed-proof",
-            Arc::new(lo_gnap_db::object_store::memory::InMemory::new()),
-            Arc::new(Aes256Gcm::new([13; 32])?),
-            Arc::new(SystemClock),
-            StoreOptions::default(),
-        )
-        .await?,
+        lo_gnap_db::LedgerFixture::start("lookout-reviewed-proof")
+            .await?
+            .into_store(
+                Arc::new(Aes256Gcm::new([13; 32])?),
+                Arc::new(SystemClock),
+                StoreOptions::default(),
+                lo_gnap_db::Admission::default(),
+                [11; 32],
+            )
+            .await?,
     );
     let (holder, verifier) = credential(0x31, replay.clone())?;
     let (presenter, rs_verifier) = credential(0x42, replay.clone())?;

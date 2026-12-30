@@ -4,7 +4,7 @@ use crate::{
     config::{Config, private_read, write_new},
 };
 use lo_appkey::{Binding, KeySet, MlDsa44Key, Purpose};
-use lo_gnap_db::{SlateGnapStore, StoreClock};
+use lo_gnap_db::{GnapStore, StoreClock};
 use lo_kernel::{
     Sn,
     event::{Event, Profile, decode_event},
@@ -76,6 +76,7 @@ pub(crate) fn event(
     }
 }
 pub async fn init(config: &Config) -> Result<()> {
+    crate::placement::endpoint(&config.state.join("gnap"))?;
     // No automatic repair of partial provisioning: retain it for operator inspection.
     crate::config::private_directory(
         config
@@ -175,18 +176,18 @@ impl Material {
         }
         Ok(value)
     }
-    pub async fn store(&self, path: &Path, provision: bool) -> Result<SlateGnapStore> {
-        let objects = Arc::new(
-            lo_gnap_db::object_store::local::LocalFileSystem::new_with_prefix(path.join("gnap"))?,
-        );
+    pub async fn store(&self, path: &Path, provision: bool) -> Result<GnapStore> {
+        let root = path.join("gnap");
+        crate::config::private_directory(&root)?;
+        let endpoint = crate::placement::endpoint(&root)?;
         let protector = Arc::new(lo_gnap_db::Aes256Gcm::new(self.protection)?);
         let clock = Arc::new(lo_gnap_db::SystemClock);
         let opts = lo_gnap_db::StoreOptions::default();
         let admission = lo_gnap_db::Admission::default();
         Ok(if provision {
-            SlateGnapStore::provision_admitted(
+            GnapStore::provision_ledger(
                 "lookout-local",
-                objects,
+                endpoint,
                 protector,
                 clock,
                 opts,
@@ -195,9 +196,9 @@ impl Material {
             )
             .await?
         } else {
-            SlateGnapStore::open_existing_admitted(
+            GnapStore::open_ledger(
                 "lookout-local",
-                objects,
+                endpoint,
                 protector,
                 clock,
                 opts,
@@ -221,7 +222,7 @@ impl Material {
         server: Arc<lo_gnap_as::Server>,
         auth: Arc<lookout_auth::BrowserAuth>,
         policy: lo_gnap_policy::SharedPolicy,
-        replay: Arc<SlateGnapStore>,
+        replay: Arc<GnapStore>,
     ) -> Result<Arc<lookout_access::Host>> {
         Ok(lookout_access::Host::new(
             lookout_access::Config {

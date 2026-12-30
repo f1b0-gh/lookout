@@ -5,10 +5,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 use lo_appkey::{ApplicationProfile, Binding, KeySet};
 use lo_crypto_profiles::policy::{Decision, Operation, Request, Role};
 use lo_gnap_client::SoftwareSigner;
-use lo_gnap_db::{
-    Admission, Aes256Gcm, SlateGnapStore, StoreClock, StoreError, StoreOptions,
-    object_store::memory::InMemory,
-};
+use lo_gnap_db::{Admission, Aes256Gcm, StoreClock, StoreError, StoreOptions};
 use lo_gnap_http::RequestEnvelope;
 use std::sync::Arc;
 
@@ -65,17 +62,18 @@ async fn verifies_a_signed_request_with_the_guarded_operational_packet_and_indep
     let signed = signer
         .sign_envelope(&req, now, now + 25, "operational-packet-fixture")
         .unwrap();
-    let store = SlateGnapStore::provision_admitted(
-        "wic-packet-fixture",
-        Arc::new(InMemory::new()),
-        Arc::new(Aes256Gcm::new([2; 32]).unwrap()),
-        clock.clone(),
-        StoreOptions::default(),
-        Admission::default(),
-        [3; 32],
-    )
-    .await
-    .unwrap();
+    let store = lo_gnap_db::LedgerFixture::start("wic-packet-fixture")
+        .await
+        .unwrap()
+        .into_store(
+            Arc::new(Aes256Gcm::new([2; 32]).unwrap()),
+            clock.clone(),
+            StoreOptions::default(),
+            Admission::default(),
+            [3; 32],
+        )
+        .await
+        .unwrap();
     let gate = Arc::new(|r: Request| {
         if r.algorithm == lo_crypto_profiles::Algorithm::Es384
             && r.operation == Operation::AcceptLive

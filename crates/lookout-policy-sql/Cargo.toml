@@ -16,8 +16,9 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+lo-storage-host.workspace = true
+lo-gnap-db = { workspace = true, features = ["ledger-test-support"] }
 lo-policy-journal.workspace = true
-lo-storage-slatedb.workspace = true
 tokio = { workspace = true, features = ["time"] }
 
 [[example]]

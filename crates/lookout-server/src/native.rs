@@ -68,7 +68,11 @@ pub(crate) async fn validate_demo_business(bytes: &[u8], run: &Path) -> Result<(
     let deadline = Instant::now() + Duration::from_secs(30);
     let store = business
         .store
-        .open_business(clock.clone(), deadline)
+        .open_business(
+            crate::placement::endpoint(business.store.root())?,
+            clock.clone(),
+            deadline,
+        )
         .await?;
     let validation = async {
         let mut deployment = lo_pdp_sdk::ManagedDeployment::new(
@@ -219,6 +223,13 @@ pub(crate) async fn prepare(path: &Path, application_store: &Path) -> Result<Pre
     {
         return Err("Unsupported native source deployment configuration".into());
     }
+    for root in [
+        application_store,
+        document.business.store.root(),
+        document.control.store.root(),
+    ] {
+        crate::placement::endpoint(root)?;
+    }
     let mut roots = vec![
         application_store,
         document.business.store.root(),
@@ -289,7 +300,11 @@ async fn compose(
         .collect::<Result<Vec<_>>>()?;
     let policy_store = business
         .store
-        .open_business(clock.clone(), deadline)
+        .open_business(
+            crate::placement::endpoint(business.store.root())?,
+            clock.clone(),
+            deadline,
+        )
         .await?;
     stores.business = Some(policy_store.clone());
     let compiler = Arc::new(ManagedCompiler::new(
@@ -363,7 +378,14 @@ async fn compose(
         .ok_or("Missing approved source operation")?
         .clone();
     let mut journal = release.journal.open()?;
-    let gnap = control.store.open_gnap(clock.clone(), deadline).await?;
+    let gnap = control
+        .store
+        .open_gnap(
+            crate::placement::endpoint(control.store.root())?,
+            clock.clone(),
+            deadline,
+        )
+        .await?;
     stores.gnap = Some(gnap.clone());
     let client = trust::ClientConfig::read(&release.client)?.load(clock.as_ref())?;
     let issuer = trust::IssuerConfig::read(&release.issuer)?.load(clock.as_ref())?;

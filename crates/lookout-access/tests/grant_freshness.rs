@@ -1,5 +1,5 @@
 //! Real signed OIDC/GNAP cache admission with controlled elapsed time.
-use lo_gnap_db::{Aes256Gcm, SlateGnapStore, StoreClock, StoreError, StoreOptions};
+use lo_gnap_db::{Aes256Gcm, StoreClock, StoreError, StoreOptions};
 use lo_gnap_policy::{PolicySnapshot, SharedPolicy};
 use lookout_access::{Action, Config, Error, Host, Owners, catalogue};
 use serde_json::json;
@@ -72,14 +72,16 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
             let alice = signin(&auth, &clock, 300).await?;
             let policy_owner = SharedPolicy::new(policy(1, true)?, clock.now()?)?;
             let store = Arc::new(
-                SlateGnapStore::open(
-                    "lookout-grant-freshness",
-                    Arc::new(lo_gnap_db::object_store::memory::InMemory::new()),
-                    Arc::new(Aes256Gcm::new([0x83; 32])?),
-                    clock.clone(),
-                    StoreOptions::default(),
-                )
-                .await?,
+                lo_gnap_db::LedgerFixture::start("lookout-grant-freshness")
+                    .await?
+                    .into_store(
+                        Arc::new(Aes256Gcm::new([0x83; 32])?),
+                        clock.clone(),
+                        StoreOptions::default(),
+                        lo_gnap_db::Admission::default(),
+                        [11; 32],
+                    )
+                    .await?,
             );
             let server = Arc::new(lo_gnap_as::Server::new(
                 lo_gnap_as::ServerConfig {

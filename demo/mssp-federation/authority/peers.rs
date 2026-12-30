@@ -13,8 +13,7 @@ use lo_gnap_as::{
 };
 use lo_gnap_core::{Access, AccessToken, ActorScope, Principal, TokenResponses, parse_response};
 use lo_gnap_db::{
-    AuthorizationConstraint, OutputFence, OutputObservation, SlateGnapStore, StoreClock,
-    SystemClock,
+    AuthorizationConstraint, GnapStore, OutputFence, OutputObservation, StoreClock, SystemClock,
 };
 use lo_gnap_http::{AuthenticatedRequest, RequestEnvelope};
 use lo_gnap_policy::{Decision, Permission, PolicySnapshot, Right, SharedPolicy};
@@ -188,7 +187,7 @@ struct Authority {
     approvals: Arc<ApprovalRegistry>,
     policy: SharedPolicy,
     server: Server,
-    store: Arc<SlateGnapStore>,
+    store: Arc<GnapStore>,
     incident: Incident,
     pending: BTreeMap<String, Pending>,
     until: u64,

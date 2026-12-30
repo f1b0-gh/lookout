@@ -8,7 +8,7 @@ use crate::{
 };
 use lo_crypto_profiles::policy::{Decision, Operation, Request, Role};
 use lo_gnap_client::{HttpOptions, IntrospectionClient, standalone::ProvisionedSigner};
-use lo_gnap_db::{SlateGnapStore, StoreClock, SystemClock};
+use lo_gnap_db::{GnapStore, StoreClock, SystemClock};
 use lo_gnap_http::credential::{CredentialVerifier, ProvisionedEs384, ProvisionedKey};
 use lookout_api::EnrolledSiteAlerts;
 use lookout_store::site_alerts::SiteAlerts;
@@ -91,7 +91,7 @@ pub(crate) enum LoadedSite {
     Reviewed(lookout_api::ReviewedSite),
 }
 
-pub(crate) fn load(path: &Path, config: &Config, store: Arc<SlateGnapStore>) -> Result<LoadedSite> {
+pub(crate) fn load(path: &Path, config: &Config, store: Arc<GnapStore>) -> Result<LoadedSite> {
     let profile: Profile = serde_json::from_slice(&private_read(path)?)?;
     if let Some(binding) = &profile.reviewed_binding_id
         && (binding.is_empty()
@@ -227,7 +227,7 @@ pub(crate) fn load(path: &Path, config: &Config, store: Arc<SlateGnapStore>) -> 
 fn provisioned(
     presenter: &Key,
     holder: &Key,
-    store: Arc<SlateGnapStore>,
+    store: Arc<GnapStore>,
 ) -> Result<(Arc<dyn CredentialVerifier>, Arc<ProvisionedSigner>)> {
     let signer = Arc::new(ProvisionedSigner::from_pkcs8(
         &private_read(&presenter.file)?,

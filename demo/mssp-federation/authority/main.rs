@@ -10,7 +10,7 @@ use lo_gnap_as::{
 };
 use lo_gnap_core::{Access, AccessToken, ActorScope, Principal, TokenResponses, parse_response};
 use lo_gnap_db::{
-    Aes256Gcm, AuthorizationConstraint, OutputFence, OutputObservation, SlateGnapStore, StoreClock,
+    Aes256Gcm, AuthorizationConstraint, GnapStore, OutputFence, OutputObservation, StoreClock,
     StoreOptions, SystemClock,
 };
 use lo_gnap_http::actor::{ActorJournal, Error as JournalError};
@@ -114,7 +114,7 @@ struct Tenant {
     origin: String,
     audience: String,
     issuer_key: String,
-    store: Arc<SlateGnapStore>,
+    store: Arc<GnapStore>,
     server: Server,
     approvals: Arc<ApprovalRegistry>,
     policy: SharedPolicy,
@@ -126,7 +126,7 @@ struct Tenant {
 }
 async fn issue(
     server: &Server,
-    store: &SlateGnapStore,
+    store: &GnapStore,
     actor: &Credential,
     ops: &[&str],
 ) -> Result<AccessToken> {
@@ -156,16 +156,18 @@ async fn start_server(
     audience: &str,
     policy: &SharedPolicy,
     approvals: &Arc<ApprovalRegistry>,
-) -> Result<(Arc<SlateGnapStore>, String, Server)> {
+) -> Result<(Arc<GnapStore>, String, Server)> {
     let store = Arc::new(
-        SlateGnapStore::open(
-            &format!("mssp-{}", name.to_ascii_lowercase()),
-            Arc::new(lo_gnap_db::object_store::memory::InMemory::new()),
-            Arc::new(Aes256Gcm::new(seed()?)?),
-            Arc::new(SystemClock),
-            StoreOptions::default(),
-        )
-        .await?,
+        lo_gnap_db::LedgerFixture::start(&format!("mssp-{}", name.to_ascii_lowercase()))
+            .await?
+            .into_store(
+                Arc::new(Aes256Gcm::new(seed()?)?),
+                Arc::new(SystemClock),
+                StoreOptions::default(),
+                lo_gnap_db::Admission::default(),
+                seed()?,
+            )
+            .await?,
     );
     let jwt_seed = seed()?;
     let issuer_key = format!(

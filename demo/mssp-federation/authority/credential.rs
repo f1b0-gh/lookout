@@ -2,7 +2,7 @@
 //! Only public keysets, KELs and checkpoints participate in proof verification.
 use super::Result;
 use lo_appkey::{Binding, KeySet, MlDsa44Key, Purpose};
-use lo_gnap_db::{SlateGnapStore, StoreClock, StoreError, SystemClock};
+use lo_gnap_db::{GnapStore, StoreClock, StoreError, SystemClock};
 use lo_gnap_http::{
     AuthenticatedRequest, ProofContext, RequestEnvelope, authenticate_request, sign_request,
 };
@@ -142,7 +142,7 @@ impl Credential {
         uri: &str,
         token: Option<&str>,
         body: Vec<u8>,
-        replay: &SlateGnapStore,
+        replay: &GnapStore,
     ) -> Result<AuthenticatedRequest> {
         self.verify(self.sign(uri, token, body)?, replay).await
     }
@@ -154,7 +154,7 @@ impl Credential {
     async fn verify(
         &self,
         signed: RequestEnvelope,
-        replay: &SlateGnapStore,
+        replay: &GnapStore,
     ) -> Result<AuthenticatedRequest> {
         verify(
             signed,
@@ -207,7 +207,7 @@ impl PublicActor {
     pub async fn verify(
         &self,
         signed: RequestEnvelope,
-        replay: &SlateGnapStore,
+        replay: &GnapStore,
     ) -> Result<AuthenticatedRequest> {
         verify(
             signed,
@@ -223,7 +223,7 @@ impl PublicActor {
 
 async fn verify(
     signed: RequestEnvelope,
-    replay: &SlateGnapStore,
+    replay: &GnapStore,
     keyset: &KeySet,
     kel: &[Vec<u8>; 2],
     checkpoint: &TrustedCheckpoint,
