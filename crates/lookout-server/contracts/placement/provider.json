@@ -1,0 +1,27 @@
+{
+  "profile": "atka-obligations/1",
+  "operation": "placement",
+  "binding": "placement.v1",
+  "site": "step",
+  "offers": [
+    "Isolated",
+    "Existing"
+  ],
+  "assumptions": [
+    "exclusive_namespace",
+    "pinned_credentials",
+    "authenticated_quorum",
+    "trusted_admission",
+    "stable_attempt_identity"
+  ],
+  "policy": "transition",
+  "observer": "state",
+  "target": "model",
+  "evidence": {
+    "quint": {
+      "runs": 40,
+      "steps": 16,
+      "seed": 13
+    }
+  }
+}

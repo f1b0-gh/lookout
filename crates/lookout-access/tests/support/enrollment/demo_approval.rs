@@ -1,11 +1,11 @@
 //! Explicit wall-clock demo controller uses a dedicated loopback OIDC issuer.
 use crate::Result;
 use lo_gnap_core::{BrowserSessionId, VerifiedIdentity};
-use lo_gnap_db::SlateGnapStore;
+use lo_gnap_db::GnapStore;
 use std::{os::unix::fs::MetadataExt, path::PathBuf};
 #[path = "../../../../lookout-server/src/state/demo_oidc.rs"]
 mod demo_oidc;
-pub(super) async fn verify(store: &SlateGnapStore) -> Result<VerifiedIdentity> {
+pub(super) async fn verify(store: &GnapStore) -> Result<VerifiedIdentity> {
     let provider = demo_oidc::provider(&std::env::var("LOOKOUT_DEMO_APPROVAL_ISSUER")?).await?;
     let root = PathBuf::from(std::env::var("LOOKOUT_DEMO_APPROVAL_TOKENS")?);
     assert_eq!(root.canonicalize()?, root);

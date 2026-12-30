@@ -1,7 +1,7 @@
 use super::*;
 use crate::{native::tests::Directory, state::event};
 use lo_appkey::{Binding, KeySet};
-use lo_gnap_db::{Admission, Aes256Gcm, StoreClock, StoreOptions, object_store::memory::InMemory};
+use lo_gnap_db::{Admission, Aes256Gcm, StoreClock, StoreOptions};
 use lo_gnap_http::ProofMethod;
 use lo_kernel::{event::decode_event, signing::SlhDsaShake128sKey};
 use rand_chacha::ChaCha20Rng;
@@ -78,17 +78,18 @@ async fn verifies_anchored_holder_and_an_independent_introspection_presenter() {
     let rs = enroll(&dir, "resource", 0x75, issued);
     let app = enroll(&dir, "application", 0x76, issued);
     let store = Arc::new(
-        SlateGnapStore::provision_admitted(
-            "site-proof-test",
-            Arc::new(InMemory::new()),
-            Arc::new(Aes256Gcm::new([2; 32]).unwrap()),
-            Arc::new(SystemClock),
-            StoreOptions::default(),
-            Admission::default(),
-            [3; 32],
-        )
-        .await
-        .unwrap(),
+        lo_gnap_db::LedgerFixture::start("site-proof-test")
+            .await
+            .unwrap()
+            .into_store(
+                Arc::new(Aes256Gcm::new([2; 32]).unwrap()),
+                Arc::new(SystemClock),
+                StoreOptions::default(),
+                Admission::default(),
+                [3; 32],
+            )
+            .await
+            .unwrap(),
     );
     let origin = url::Url::parse("https://gnap.example").unwrap();
     let load_roles =
@@ -227,17 +228,18 @@ async fn operational_client_uses_only_current_observations_of_its_enrolled_head(
             .sign_envelope(&req, now, now + 25, "after-observation-renewal")
             .unwrap()
     };
-    let store = SlateGnapStore::provision_admitted(
-        "wic-renewal-test",
-        Arc::new(InMemory::new()),
-        Arc::new(Aes256Gcm::new([2; 32]).unwrap()),
-        Arc::new(Fixed(now)),
-        StoreOptions::default(),
-        Admission::default(),
-        [3; 32],
-    )
-    .await
-    .unwrap();
+    let store = lo_gnap_db::LedgerFixture::start("wic-renewal-test")
+        .await
+        .unwrap()
+        .into_store(
+            Arc::new(Aes256Gcm::new([2; 32]).unwrap()),
+            Arc::new(Fixed(now)),
+            StoreOptions::default(),
+            Admission::default(),
+            [3; 32],
+        )
+        .await
+        .unwrap();
     let accept = gate(&trust, Operation::AcceptLive, Fixed(now));
     let clock = Fixed(now);
     let verify = || trust.authenticate_with_gate(signed(), &clock, &store, accept.clone());

@@ -494,7 +494,8 @@ selection, retries, concurrent appends, rollback after a database error, reopeni
 through a fresh connection and membership revocation. They are storage tests,
 not proof of OIDC sign-in or live extension query enforcement.
 
-The authentication crate uses GNAP's native cryptography toolchain. With its
+For grant and policy tests, [build the matching ledger node](../crates/lookout-server/README.md#deployment-verification)
+and export `LO_LEDGER_NODE`. The authentication crate uses GNAP's native cryptography toolchain. With its
 reviewed native packages installed, the wrapper finds the pinned dependency's
 toolchain script through Cargo metadata (no sibling checkout required):
 

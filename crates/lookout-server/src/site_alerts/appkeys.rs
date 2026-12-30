@@ -9,7 +9,7 @@ use crate::{
 use lo_appkey::{ApplicationProfile, Purpose};
 use lo_crypto_profiles::policy::{Decision, Gate, Operation, Request, Role};
 use lo_gnap_client::SoftwareSigner;
-use lo_gnap_db::{SlateGnapStore, StoreClock, SystemClock};
+use lo_gnap_db::{GnapStore, StoreClock, SystemClock};
 use lo_gnap_http::{
     AuthenticatedRequest, ProofError, RequestEnvelope, credential::CredentialVerifier,
 };
@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 struct HolderVerifier {
     trust: Arc<PinnedClient>,
-    replay: Arc<SlateGnapStore>,
+    replay: Arc<GnapStore>,
     gate: Arc<dyn Gate>,
 }
 
@@ -78,7 +78,7 @@ pub(super) fn load(
     scalar_file: &Path,
     holder: &PinnedFile,
     authority: &url::Url,
-    replay: Arc<SlateGnapStore>,
+    replay: Arc<GnapStore>,
 ) -> Result<(Arc<dyn CredentialVerifier>, Arc<SoftwareSigner>)> {
     let host = authority
         .host_str()

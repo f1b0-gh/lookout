@@ -91,6 +91,7 @@ impl SourceFence for Fence<'_> {
     }
 }
 struct Lab {
+    group: lo_gnap_db::LedgerFixture,
     root: PathBuf,
     clock: Arc<TestClock>,
     material: Value,
@@ -199,6 +200,9 @@ impl Lab {
             "editors":[deployment_principal(editor.principal()).unwrap()],"activators":[deployment_principal(activator.principal()).unwrap()],"consumers":["test-controller"],
             "valid_until":10000,"mapping_digest":"11".repeat(32),"template":bundle})).unwrap();
         let lab = Self {
+            group: lo_gnap_db::LedgerFixture::start("schedule-test")
+                .await
+                .unwrap(),
             root,
             clock,
             material,
@@ -270,18 +274,12 @@ impl Lab {
     fn field<T: serde::de::DeserializeOwned>(&self, name: &str) -> T {
         serde_json::from_value(self.material[name].clone()).unwrap()
     }
-    async fn store(&self, provision: bool) -> Arc<SlateGnapStore> {
-        let objects = Arc::new(
-            lo_gnap_db::object_store::local::LocalFileSystem::new_with_prefix(
-                self.root.join("gnap"),
-            )
-            .unwrap(),
-        );
+    async fn store(&self, provision: bool) -> Arc<GnapStore> {
         let protector = Arc::new(lo_gnap_db::Aes256Gcm::new(self.field("protection")).unwrap());
         Arc::new(if provision {
-            SlateGnapStore::provision_admitted(
+            GnapStore::provision_ledger(
                 "schedule-test",
-                objects,
+                self.group.endpoint(),
                 protector,
                 self.clock.clone(),
                 StoreOptions::default(),
@@ -291,9 +289,9 @@ impl Lab {
             .await
             .unwrap()
         } else {
-            SlateGnapStore::open_existing_admitted(
+            GnapStore::open_ledger(
                 "schedule-test",
-                objects,
+                self.group.endpoint(),
                 protector,
                 self.clock.clone(),
                 StoreOptions::default(),
@@ -304,7 +302,7 @@ impl Lab {
             .unwrap()
         })
     }
-    async fn schedule(&self, store: Arc<SlateGnapStore>) -> Schedule {
+    async fn schedule(&self, store: Arc<GnapStore>) -> Schedule {
         let binding = lo_appkey::Binding::decode(&self.field::<Vec<u8>>("binding")).unwrap();
         let keyset = lo_appkey::KeySet::decode(&self.field::<Vec<u8>>("keyset")).unwrap();
         let key_id = lo_sig_appkey::key_id(&binding);

@@ -2,10 +2,7 @@
 // Changes: maintained Lookout imports/visibility and owned lifecycle; see SOURCE.json.
 use super::files::{self, PinnedFile};
 use lo_control::cas::Error;
-use lo_storage_slatedb::{
-    object_store::local::LocalFileSystem,
-    policy::{Clock, Config, PolicyStore},
-};
+use lo_storage_host::policy::{Clock, Config, PolicyStore, open_vsr};
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
 use tokio::time::Instant;
@@ -37,7 +34,7 @@ impl ExistingStore {
     pub(super) fn in_demo_run(&self, run: &std::path::Path) -> bool {
         self.root.starts_with(run) && self.protection_key.path.starts_with(run)
     }
-    fn inputs(&self, deadline: Instant) -> Result<(Arc<LocalFileSystem>, [u8; 32]), Error> {
+    fn inputs(&self, deadline: Instant) -> Result<[u8; 32], Error> {
         if Instant::now() >= deadline
             || self.identity == [0; 32]
             || self.namespace.len() > 256
@@ -56,22 +53,23 @@ impl ExistingStore {
             .read(32)?
             .try_into()
             .map_err(|_| "SQL store protection requires exactly 32 bytes")?;
-        Ok((Arc::new(LocalFileSystem::new_with_prefix(&self.root)?), key))
+        Ok(key)
     }
     pub async fn open_gnap(
         &self,
+        endpoint: lo_gnap_db::LedgerSettings,
         clock: Arc<dyn lo_gnap_db::StoreClock>,
         deadline: Instant,
-    ) -> Result<Arc<lo_gnap_db::SlateGnapStore>, Error> {
+    ) -> Result<Arc<lo_gnap_db::GnapStore>, Error> {
         if self.observation_seconds.is_some() {
             return Err("Observation time limit belongs to the business policy store".into());
         }
-        let (objects, key) = self.inputs(deadline)?;
+        let key = self.inputs(deadline)?;
         let store = tokio::time::timeout_at(
             deadline,
-            lo_gnap_db::SlateGnapStore::open_existing_admitted(
+            lo_gnap_db::GnapStore::open_ledger(
                 &self.namespace,
-                objects,
+                endpoint,
                 Arc::new(lo_gnap_db::Aes256Gcm::new(key)?),
                 clock,
                 lo_gnap_db::StoreOptions::default(),
@@ -84,19 +82,21 @@ impl ExistingStore {
     }
     pub(crate) async fn open_business(
         &self,
+        endpoint: lo_gnap_db::LedgerSettings,
         clock: Arc<dyn Clock>,
         deadline: Instant,
     ) -> Result<PolicyStore, Error> {
-        let (objects, key) = self.inputs(deadline)?;
+        let key = self.inputs(deadline)?;
         let mut config = Config::new(&self.namespace, self.identity);
         config.operation_timeout =
             std::time::Duration::from_secs(self.business_observation_seconds()?);
-        Ok(PolicyStore::open_existing(
-            objects,
+        Ok(open_vsr(
+            &endpoint,
             config,
-            Arc::new(lo_storage_slatedb::protection::Aes256Gcm::new(key)?),
+            Arc::new(lo_storage_host::protection::Aes256Gcm::new(key)?),
             clock,
             deadline,
+            false,
         )
         .await?)
     }

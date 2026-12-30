@@ -121,7 +121,7 @@ pub struct Owners {
     pub keyset: lo_appkey::KeySet,
     pub events: Vec<Vec<u8>>,
     pub checkpoint: lo_sig_appkey::TrustedCheckpoint,
-    pub replay: Arc<lo_gnap_db::SlateGnapStore>,
+    pub replay: Arc<lo_gnap_db::GnapStore>,
     pub clock: Arc<dyn lo_gnap_db::StoreClock>,
 }
 pub struct Host {

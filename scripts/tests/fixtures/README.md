@@ -33,6 +33,9 @@ analyst query on the retained snapshot, sends the rows over guarded TCP,
 expires their snapshot, and checks that the same socket delivers zero
 additional bytes before the original proof expires.
 
+For GNAP grant fixtures, follow the [ledger test setup](../../../crates/lookout-server/README.md#deployment-verification)
+and export `LO_LEDGER_NODE` before running the fixture suite.
+
 Use JDK 21, the existing native Rust build prerequisites and the digest-pinned
 images named by the three launchers. `LOOKOUT_ICEBERG_CLASSPATH` supplies the
 Apache Iceberg Java fixture writer. For example, with Coursier available:

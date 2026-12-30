@@ -3,7 +3,7 @@ use super::{Result, native, now};
 use lo_appkey::{Binding, KeySet, Purpose};
 use lo_crypto_profiles::policy::{Decision, Gate, Operation, Request, Role};
 use lo_gnap_client::SoftwareSigner;
-use lo_gnap_db::SlateGnapStore;
+use lo_gnap_db::GnapStore;
 use lo_gnap_http::{
     AuthenticatedRequest, ProofContext, ProofError, RequestEnvelope,
     authenticate_request_for_key_with_gate, credential::CredentialVerifier,
@@ -23,7 +23,7 @@ struct RoleTrust {
     keys: KeySet,
     events: Vec<Vec<u8>>,
     head: lo_sig_appkey::TrustedCheckpoint,
-    store: Arc<SlateGnapStore>,
+    store: Arc<GnapStore>,
     gate: Arc<dyn Gate>,
 }
 impl CredentialVerifier for RoleTrust {
@@ -70,13 +70,13 @@ fn gate(operation: Operation) -> Arc<dyn Gate> {
 }
 pub fn credential(
     seed: u8,
-    store: Arc<SlateGnapStore>,
+    store: Arc<GnapStore>,
 ) -> Result<(Arc<SoftwareSigner>, Arc<dyn CredentialVerifier>)> {
     fixture_credential(seed, store, b"hsig-lo-http-v1:localhost", None)
 }
 pub fn fixture_credential(
     seed: u8,
-    store: Arc<SlateGnapStore>,
+    store: Arc<GnapStore>,
     domain: &[u8],
     directory: Option<&std::path::Path>,
 ) -> Result<(Arc<SoftwareSigner>, Arc<dyn CredentialVerifier>)> {

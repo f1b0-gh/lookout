@@ -7,6 +7,12 @@ require their own explicit deployment descriptors.
 
 ## Prerequisites
 
+Start a disposable VSR group and set `LOOKOUT_LEDGER_CONFIG` to the private
+[ledger routes](../crates/lookout-server/README.md#ledger-placement).
+Use the expanded absolute path of `$LOOKOUT_RUN/state/gnap` for the
+application root. The demo inherits this setting. It does not create,
+stop or delete voter disks. Use a fresh stream for each new run.
+
 - Authorized Git access to this repository and its private pinned dependencies:
   `f1b0-gh/gnap`, `f1b0-gh/lo`, `f1b0-gh/lo-commons`, and `f1b0-gh/promise`.
 - Access to the private Cargo registry for the `lo-sim` test dependency. Set

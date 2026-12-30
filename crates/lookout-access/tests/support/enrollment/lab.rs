@@ -26,7 +26,7 @@ impl lo_sig::Clock for Clock {
 }
 pub struct Lab {
     pub server: Arc<Server>,
-    pub store: Arc<SlateGnapStore>,
+    pub store: Arc<GnapStore>,
     pub admission: Admission,
     pub clock: Arc<Clock>,
     pub fixture: Arc<support::Fixture>,
@@ -160,12 +160,9 @@ impl Lab {
             let identity = support::demo_seed();
             let key = support::demo_seed();
             let jwt_seed = support::demo_seed();
-            let store = SlateGnapStore::provision_admitted(
+            let store = GnapStore::provision_ledger(
                 "demo-native-adoption",
-                Arc::new(
-                    lo_gnap_db::object_store::local::LocalFileSystem::new_with_prefix(&objects)
-                        .unwrap(),
-                ),
+                crate::placement::endpoint(&objects).unwrap(),
                 Arc::new(Aes256Gcm::new(key).unwrap()),
                 clock.clone(),
                 StoreOptions::default(),
@@ -187,16 +184,18 @@ impl Lab {
             (store, jwt_seed)
         } else {
             (
-                SlateGnapStore::open_admitted(
-                    "control-test",
-                    Arc::new(lo_gnap_db::object_store::memory::InMemory::new()),
-                    protector,
-                    clock.clone(),
-                    StoreOptions::default(),
-                    admission.clone(),
-                )
-                .await
-                .unwrap(),
+                lo_gnap_db::LedgerFixture::start("control-test")
+                    .await
+                    .unwrap()
+                    .into_store(
+                        protector,
+                        clock.clone(),
+                        StoreOptions::default(),
+                        admission.clone(),
+                        [11; 32],
+                    )
+                    .await
+                    .unwrap(),
                 [44; 32],
             )
         };

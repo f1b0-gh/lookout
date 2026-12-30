@@ -4,8 +4,7 @@ use super::{
     owners::Stores,
     stores::ExistingStore,
 };
-use lo_gnap_db::{SlateGnapStore, StoreClock, StoreError, StoreOptions};
-use lo_storage_slatedb::object_store::local::LocalFileSystem;
+use lo_gnap_db::{GnapStore, StoreClock, StoreError, StoreOptions};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
@@ -148,17 +147,18 @@ fn startup_json_refuses_nested_and_escaped_duplicate_members() {
 fn config(root: &Path, key: &PinnedFile, identity: u8) -> ExistingStore {
     serde_json::from_value(json!({"root":root,"namespace":"original-gnap","identity":vec![identity;32],"protection_key":{"path":key.path,"sha256":key.sha256}})).unwrap()
 }
-async fn provision(root: &Path) -> Arc<SlateGnapStore> {
-    let store = SlateGnapStore::open(
+async fn provision(group: &lo_gnap_db::LedgerFixture) -> Arc<GnapStore> {
+    let store = GnapStore::provision_ledger(
         "original-gnap",
-        Arc::new(LocalFileSystem::new_with_prefix(root).unwrap()),
+        group.endpoint(),
         Arc::new(lo_gnap_db::Aes256Gcm::new([17; 32]).unwrap()),
         Arc::new(Clock),
         StoreOptions::default(),
+        lo_gnap_db::Admission::default(),
+        [7; 32],
     )
     .await
     .unwrap();
-    store.initialize_identity([7; 32]).await.unwrap();
     Arc::new(store)
 }
 
@@ -168,14 +168,17 @@ async fn retained_gnap_reopen_refuses_missing_changed_identity_and_key_and_keeps
     let root = dir.directory("gnap");
     let key = dir.file("key", &[17; 32]);
     let original = config(&root, &key, 7);
+    let group = lo_gnap_db::LedgerFixture::start("original-gnap")
+        .await
+        .unwrap();
     assert!(
         original
-            .open_gnap(Arc::new(Clock), deadline())
+            .open_gnap(group.endpoint(), Arc::new(Clock), deadline())
             .await
             .is_err()
     );
     assert!(snapshot(&root).is_empty());
-    let store = provision(&root).await;
+    let store = provision(&group).await;
     assert!(
         store
             .consume_nonce("original-key", "original-proof", 1100)
@@ -187,7 +190,7 @@ async fn retained_gnap_reopen_refuses_missing_changed_identity_and_key_and_keeps
     let before = snapshot(&root);
     assert!(
         config(&root, &key, 8)
-            .open_gnap(Arc::new(Clock), deadline())
+            .open_gnap(group.endpoint(), Arc::new(Clock), deadline())
             .await
             .is_err()
     );
@@ -195,13 +198,13 @@ async fn retained_gnap_reopen_refuses_missing_changed_identity_and_key_and_keeps
     let wrong = dir.file("wrong-key", &[18; 32]);
     assert!(
         config(&root, &wrong, 7)
-            .open_gnap(Arc::new(Clock), deadline())
+            .open_gnap(group.endpoint(), Arc::new(Clock), deadline())
             .await
             .is_err()
     );
     assert_eq!(snapshot(&root), before);
     let reopened = original
-        .open_gnap(Arc::new(Clock), deadline())
+        .open_gnap(group.endpoint(), Arc::new(Clock), deadline())
         .await
         .unwrap();
     assert!(
@@ -222,9 +225,10 @@ async fn retained_gnap_reopen_refuses_missing_changed_identity_and_key_and_keeps
 #[tokio::test]
 async fn dropping_shutdown_waiter_and_owner_still_closes_original_store() {
     for drop_owner in [false, true] {
-        let dir = Directory::new();
-        let root = dir.directory("gnap");
-        let store = provision(&root).await;
+        let group = lo_gnap_db::LedgerFixture::start("original-gnap")
+            .await
+            .unwrap();
+        let store = provision(&group).await;
         assert!(store.consume_nonce("key", "accepted", 1100).await.unwrap());
         let mut owners = Stores::new().unwrap();
         owners.gnap = Some(store.clone());
@@ -247,34 +251,38 @@ async fn dropping_shutdown_waiter_and_owner_still_closes_original_store() {
     }
 }
 
-impl lo_storage_slatedb::policy::Clock for Clock {
-    fn unix_seconds(&self) -> Result<u64, lo_storage_slatedb::policy::Error> {
+impl lo_storage_host::policy::Clock for Clock {
+    fn unix_seconds(&self) -> Result<u64, lo_storage_host::policy::Error> {
         Ok(1000)
     }
 }
 #[tokio::test]
 async fn retained_business_store_rejects_missing_or_substituted_identity_without_repair() {
-    use lo_storage_slatedb::{
-        policy::{Config, PolicyStore},
+    use lo_storage_host::{
+        policy::{Config, open_vsr},
         protection::Aes256Gcm,
     };
     let dir = Directory::new();
     let root = dir.directory("business");
     let key = dir.file("key", &[17; 32]);
     let original = config(&root, &key, 7);
+    let group = lo_gnap_db::LedgerFixture::start("original-gnap")
+        .await
+        .unwrap();
     assert!(
         original
-            .open_business(Arc::new(Clock), deadline())
+            .open_business(group.endpoint(), Arc::new(Clock), deadline())
             .await
             .is_err()
     );
     assert!(snapshot(&root).is_empty());
-    let store = PolicyStore::provision(
-        Arc::new(LocalFileSystem::new_with_prefix(&root).unwrap()),
+    let store = open_vsr(
+        &group.endpoint(),
         Config::new("original-gnap", [7; 32]),
         Arc::new(Aes256Gcm::new([17; 32]).unwrap()),
         Arc::new(Clock),
         deadline(),
+        true,
     )
     .await
     .unwrap();
@@ -283,7 +291,7 @@ async fn retained_business_store_rejects_missing_or_substituted_identity_without
     let before = snapshot(&root);
     assert!(
         config(&root, &key, 8)
-            .open_business(Arc::new(Clock), deadline())
+            .open_business(group.endpoint(), Arc::new(Clock), deadline())
             .await
             .is_err()
     );
@@ -291,13 +299,13 @@ async fn retained_business_store_rejects_missing_or_substituted_identity_without
     let wrong = dir.file("wrong-key", &[18; 32]);
     assert!(
         config(&root, &wrong, 7)
-            .open_business(Arc::new(Clock), deadline())
+            .open_business(group.endpoint(), Arc::new(Clock), deadline())
             .await
             .is_err()
     );
     assert_eq!(snapshot(&root), before);
     original
-        .open_business(Arc::new(Clock), deadline())
+        .open_business(group.endpoint(), Arc::new(Clock), deadline())
         .await
         .unwrap()
         .close()

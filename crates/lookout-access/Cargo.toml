@@ -27,6 +27,10 @@ sha2.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+serde.workspace = true
+lo-host-input = { version = "=0.1.0", registry = "kellnr" }
+lo-storage-host.workspace = true
+lo-gnap-db = { workspace = true, features = ["ledger-test-support"] }
 rcgen.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
@@ -38,7 +42,6 @@ lookout-query = { path = "../lookout-query" }
 lookout-policy-sql = { path = "../lookout-policy-sql" }
 tokio-postgres.workspace = true
 lo-policy-journal.workspace = true
-lo-storage-slatedb.workspace = true
 lo-gnap-host.workspace = true
 lo-kernel.workspace = true
 lo-sim = { version = "=0.1.0", registry = "kellnr" }

@@ -19,8 +19,9 @@ tokio = { workspace = true, features = ["time", "net", "sync", "process", "io-ut
 tokio-postgres.workspace = true
 
 [dev-dependencies]
+lo-storage-host.workspace = true
+lo-gnap-db = { workspace = true, features = ["ledger-test-support"] }
 lookout-policy-sql = { path = "../lookout-policy-sql", features = ["managed"] }
 lookout-query = { path = "../lookout-query" }
 lo-pdp.workspace = true
 lo-policy-journal.workspace = true
-lo-storage-slatedb.workspace = true

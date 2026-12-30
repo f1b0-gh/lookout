@@ -2,9 +2,9 @@
 //! The first child provisions disposable disk-backed owners; the second only
 //! reopens them. The IdP and source live outside both application processes.
 use crate::{Clock, Result, native, oidc};
-use lo_gnap_db::{Aes256Gcm, SlateGnapStore, StoreClock, StoreOptions};
+use lo_gnap_db::{Aes256Gcm, GnapStore, StoreClock, StoreOptions};
 use lo_pdp_sdk::{CompilerMapping, DeploymentContract, ManagedCompiler};
-use lo_storage_slatedb::policy::PolicyStore;
+use lo_storage_host::policy::open_vsr;
 use serde_json::{Value, json};
 use std::{
     io::Write,
@@ -38,16 +38,11 @@ pub fn context() -> Result<Option<Context>> {
     Ok(Some(Context { directory, phase }))
 }
 impl Context {
-    pub fn objects(&self, name: &str) -> Result<Arc<dyn lo_gnap_db::object_store::ObjectStore>> {
-        let path = self.directory.join(name);
-        if self.phase == Phase::Before {
-            std::fs::create_dir(&path)?;
-        }
-        // Reopening never creates a missing directory or replaces a store.
-        assert_eq!(path.canonicalize()?, path);
-        Ok(Arc::new(
-            lo_gnap_db::object_store::local::LocalFileSystem::new_with_prefix(path)?,
-        ))
+    pub fn endpoint(&self, name: &str) -> Result<lo_gnap_db::LedgerSettings> {
+        let endpoint: lo_gnap_db::LedgerSettings =
+            serde_json::from_value(read_json(&self.directory.join(format!("{name}.json")))?)?;
+        assert!(endpoint.brokers.iter().all(|addr| addr.ip().is_loopback()));
+        Ok(endpoint)
     }
 }
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -177,14 +172,14 @@ pub fn save_business(definition: &[u8], mapping: &[u8]) -> Result<()> {
     }
     Ok(())
 }
-pub async fn gnap_store(context: &Context, clock: Arc<Clock>) -> Result<SlateGnapStore> {
-    let objects = context.objects("gnap")?;
+pub async fn gnap_store(context: &Context, clock: Arc<Clock>) -> Result<GnapStore> {
+    let endpoint = context.endpoint("gnap")?;
     let protector = Arc::new(Aes256Gcm::new([17; 32])?); // Disposable fixture only.
     let store = match context.phase {
         Phase::Before => {
-            SlateGnapStore::provision_admitted(
+            GnapStore::provision_ledger(
                 "lookout-access-test",
-                objects,
+                endpoint,
                 protector,
                 clock.clone(),
                 StoreOptions::default(),
@@ -194,9 +189,9 @@ pub async fn gnap_store(context: &Context, clock: Arc<Clock>) -> Result<SlateGna
             .await?
         }
         Phase::After => {
-            SlateGnapStore::open_existing_admitted(
+            GnapStore::open_ledger(
                 "lookout-access-test",
-                objects,
+                endpoint,
                 protector,
                 clock.clone(),
                 StoreOptions::default(),
@@ -230,6 +225,15 @@ pub async fn check() -> Result<()> {
     let directory = root.join(format!("restart-{}", std::process::id()));
     std::fs::create_dir(&directory)?;
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))?;
+    // Both child processes connect to the same parent-owned groups.
+    let grants = lo_gnap_db::LedgerFixture::start("lookout-access-test").await?;
+    let policy = lo_gnap_db::LedgerFixture::start("lookout-business-test").await?;
+    for (name, group) in [("gnap", &grants), ("business", &policy)] {
+        write(
+            &directory.join(format!("{name}.json")),
+            &serde_json::to_vec(&group.endpoint())?,
+        )?;
+    }
     let material = native::Fixture::new()?;
     save_material(&directory, &material)?;
     drop(material);
@@ -318,8 +322,8 @@ pub async fn child() -> Result<()> {
 }
 
 struct PolicyClock(Arc<Clock>);
-impl lo_storage_slatedb::policy::Clock for PolicyClock {
-    fn unix_seconds(&self) -> std::result::Result<u64, lo_storage_slatedb::policy::Error> {
+impl lo_storage_host::policy::Clock for PolicyClock {
+    fn unix_seconds(&self) -> std::result::Result<u64, lo_storage_host::policy::Error> {
         self.0
             .now()
             .map_err(|_| lo_policy_journal::Error::Clock.into())
@@ -384,12 +388,13 @@ async fn reopen(context: Context) -> Result<()> {
         },
     )?;
     let policy_clock = Arc::new(PolicyClock(clock.clone()));
-    let data = PolicyStore::open_existing(
-        context.objects("business")?,
-        lo_storage_slatedb::policy::Config::new("lookout-business-test", [8; 32]),
-        Arc::new(lo_storage_slatedb::protection::Aes256Gcm::new([4; 32])?),
+    let data = open_vsr(
+        &context.endpoint("business")?,
+        lo_storage_host::policy::Config::new("lookout-business-test", [8; 32]),
+        Arc::new(lo_storage_host::protection::Aes256Gcm::new([4; 32])?),
         policy_clock,
         tokio::time::Instant::now() + Duration::from_secs(20),
+        false,
     )
     .await?;
     let mapping = CompilerMapping::from_host_document(&std::fs::read(

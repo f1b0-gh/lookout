@@ -4,8 +4,7 @@ use lo_pdp_sdk::{
     ManagementCaller,
 };
 use lo_policy_journal::{PolicyRevision, evidence::PolicyEvidenceReference};
-use lo_storage_slatedb::{
-    object_store::memory::InMemory,
+use lo_storage_host::{
     policy::{Clock, Config, Error, PolicyStore},
     protection::Aes256Gcm,
 };
@@ -23,7 +22,7 @@ pub const SCHEMA: &str = "entity User; entity Item { owner: String, source_ip: S
 pub const OWNER: &str = "permit(principal, action, resource) when { resource.owner == \"alice\" }; forbid(principal, action, resource) when { resource.source_ip == \"blocked\" };";
 pub const SOURCE: &str =
     "permit(principal, action, resource) when { resource.source_ip == \"approved\" };";
-pub struct Time(pub AtomicU64);
+pub struct Time(pub AtomicU64, lo_gnap_db::LedgerFixture);
 impl Clock for Time {
     fn unix_seconds(&self) -> Result<u64, Error> {
         Ok(self.0.load(Ordering::SeqCst))
@@ -81,13 +80,19 @@ pub fn reference(p: &PolicyRevision) -> PolicyEvidenceReference {
     }
 }
 pub async fn fixture() -> (PolicyStore, Arc<Time>) {
-    let clock = Arc::new(Time(AtomicU64::new(100)));
-    let store = PolicyStore::provision(
-        Arc::new(InMemory::new()),
+    let clock = Arc::new(Time(
+        AtomicU64::new(100),
+        lo_gnap_db::LedgerFixture::start("mapped-compilation")
+            .await
+            .unwrap(),
+    ));
+    let store = lo_storage_host::policy::open_vsr(
+        &clock.1.endpoint(),
         Config::new("mapped-compilation", [8; 32]),
         Arc::new(Aes256Gcm::new([4; 32]).unwrap()),
         clock.clone(),
         deadline(),
+        true,
     )
     .await
     .unwrap();

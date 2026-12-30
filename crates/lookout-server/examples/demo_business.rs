@@ -2,9 +2,10 @@
 #![forbid(unsafe_code)]
 use lo_pdp_sdk::{CompilerMapping, DeploymentContract, ManagedDeployment, ManagementCaller};
 use lo_policy_journal::evidence::PolicyEvidenceReference;
-use lo_storage_slatedb::{
-    object_store::local::LocalFileSystem,
-    policy::{Clock, Config, Error, PolicyStore},
+#[path = "../src/placement.rs"]
+mod placement;
+use lo_storage_host::{
+    policy::{Clock, Config, Error, open_vsr},
     protection::Aes256Gcm,
 };
 use lookout_policy_fields::FieldDefinition;
@@ -79,6 +80,7 @@ fn main() -> Result<()> {
     {
         return Err("An owned canonical private run directory is required".into());
     }
+    placement::endpoint(&root.join("store"))?;
     fs::DirBuilder::new().mode(0o700).create(&root)?;
     lookout_access::runtime()?.block_on(provision(&root))
 }
@@ -127,12 +129,13 @@ async fn provision(root: &Path) -> Result<()> {
     OsRng.try_fill_bytes(&mut identity)?;
     let protection_key = pin(&root.join("protection.key"), &key)?;
     let namespace = "lookout-demo-business";
-    let store = PolicyStore::provision(
-        Arc::new(LocalFileSystem::new_with_prefix(&store_root)?),
+    let store = open_vsr(
+        &placement::endpoint(&store_root)?,
         Config::new(namespace, identity),
         Arc::new(Aes256Gcm::new(key)?),
         clock.clone(),
         deadline,
+        true,
     )
     .await?;
     let publish = async {

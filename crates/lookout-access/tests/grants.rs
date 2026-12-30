@@ -1,5 +1,5 @@
 //! Real signed GNAP transitions and signed OIDC with test-only identities/keys.
-use lo_gnap_db::{Aes256Gcm, SlateGnapStore, StoreClock, StoreError, StoreOptions};
+use lo_gnap_db::{Aes256Gcm, StoreClock, StoreError, StoreOptions};
 use lo_gnap_policy::{PolicySnapshot, SharedPolicy};
 use lookout_access::{Action, Config, Error, Host, Owners, catalogue};
 use serde_json::json;
@@ -16,6 +16,8 @@ mod enrollment;
 mod native;
 #[path = "../../lookout-auth/tests/support/mod.rs"]
 mod oidc;
+#[path = "../../lookout-server/src/placement.rs"]
+mod placement;
 #[path = "support/restart.rs"]
 mod restart;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -210,14 +212,16 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
     let store = Arc::new(if let Some(context) = restart::context()? {
         restart::gnap_store(&context, clock.clone()).await?
     } else {
-        SlateGnapStore::open(
-            "lookout-access-test",
-            Arc::new(lo_gnap_db::object_store::memory::InMemory::new()),
-            Arc::new(Aes256Gcm::new([17; 32])?),
-            clock.clone(),
-            StoreOptions::default(),
-        )
-        .await?
+        lo_gnap_db::LedgerFixture::start("lookout-access-test")
+            .await?
+            .into_store(
+                Arc::new(Aes256Gcm::new([17; 32])?),
+                clock.clone(),
+                StoreOptions::default(),
+                lo_gnap_db::Admission::default(),
+                [11; 32],
+            )
+            .await?
     });
     let joined = std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1");
     let server = Arc::new(lo_gnap_as::Server::new(

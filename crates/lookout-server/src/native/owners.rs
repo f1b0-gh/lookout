@@ -1,8 +1,8 @@
 // Adapted from SQLCoord startup/host/owners.rs; Apache-2.0.
 // Changes: maintained Lookout imports/visibility and owned lifecycle; see SOURCE.json.
 use lo_control::cas::Error;
-use lo_gnap_db::{SlateGnapStore, StoreClock, StoreError};
-use lo_storage_slatedb::policy::{Clock as PolicyClock, PolicyStore};
+use lo_gnap_db::{GnapStore, StoreClock, StoreError};
+use lo_storage_host::policy::{Clock as PolicyClock, PolicyStore};
 use std::{
     sync::{
         Arc,
@@ -26,7 +26,7 @@ impl StoreClock for Clock {
     }
 }
 impl PolicyClock for Clock {
-    fn unix_seconds(&self) -> Result<u64, lo_storage_slatedb::policy::Error> {
+    fn unix_seconds(&self) -> Result<u64, lo_storage_host::policy::Error> {
         self.now()
             .map_err(|_| lo_policy_journal::Error::Clock.into())
     }
@@ -35,7 +35,7 @@ impl PolicyClock for Clock {
 /// Every path closes the acquired original stores through one retained task.
 /// Dropping a shutdown waiter does not drop an already-started close future.
 pub(crate) struct Stores {
-    pub gnap: Option<Arc<SlateGnapStore>>,
+    pub gnap: Option<Arc<GnapStore>>,
     pub business: Option<PolicyStore>,
     pub(super) runtime: tokio::runtime::Handle,
     #[cfg(test)]

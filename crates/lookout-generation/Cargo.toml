@@ -7,8 +7,8 @@ license = "Apache-2.0"
 
 [dependencies]
 lookout-generation-component = { path = "../lookout-generation-component" }
-lo-executor = { git = "https://github.com/f1b0-gh/promise.git", rev = "5330797d25dcb7c8aaff39c5236ad7afdbbdf281" }
-lo-mcp-wit = { git = "https://github.com/f1b0-gh/promise.git", rev = "5330797d25dcb7c8aaff39c5236ad7afdbbdf281", features = ["runtime"] }
+lo-executor = { git = "https://github.com/f1b0-gh/promise.git", rev = "74a649c75d71fff6836ef4993454f439994f5147" }
+lo-mcp-wit = { git = "https://github.com/f1b0-gh/promise.git", rev = "74a649c75d71fff6836ef4993454f439994f5147", features = ["runtime"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["time", "sync", "process", "io-util"] }

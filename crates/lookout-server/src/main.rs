@@ -7,6 +7,7 @@ mod config;
 mod native;
 mod native_probe;
 mod native_source;
+mod placement;
 mod security_events;
 mod site_alerts;
 mod state;

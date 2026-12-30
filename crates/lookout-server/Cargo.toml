@@ -4,7 +4,12 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+demo-ledger = ["lo-gnap-db/ledger-test-support", "dep:uuid"]
+
 [dependencies]
+uuid = { version = "=1.28.0", features = ["v4"], optional = true }
+lo-host-input = { version = "=0.1.0", registry = "kellnr" }
 httpdate = "=1.0.3"
 lookout-api = { path = "../lookout-api" }
 lookout-auth = { path = "../lookout-auth" }
@@ -16,7 +21,7 @@ lookout-native = { path = "../lookout-native" }
 lookout-policy-fields = { path = "../lookout-policy-fields" }
 lo-control.workspace = true
 lo-pdp-sdk.workspace = true
-lo-storage-slatedb.workspace = true
+lo-storage-host.workspace = true
 lo-policy-journal.workspace = true
 lo-gnap-http.workspace = true
 lo-gnap-core.workspace = true
@@ -26,7 +31,7 @@ lo-gnap-binding-host.workspace = true
 lo-gnap-host.workspace = true
 lo-gnap-as.workspace = true
 lo-gnap-client = {workspace = true, features = ["standalone", "appkey-es384"]}
-lo-crypto-profiles = {git = "https://github.com/f1b0-gh/lo-commons.git", rev = "98f96ff9eacae0f6696897551bcb55a95236d739"}
+lo-crypto-profiles = {git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a"}
 lo-gnap-db.workspace = true
 lo-gnap-policy.workspace = true
 lo-gnap-jwt.workspace = true
@@ -50,4 +55,5 @@ p384 = { version = "=0.14.0", default-features = false, features = ["arithmetic"
 x509-parser = { version = "=0.16.0", default-features = false }
 
 [dev-dependencies]
+lo-gnap-db = { workspace = true, features = ["ledger-test-support"] }
 rcgen.workspace = true

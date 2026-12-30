@@ -8,7 +8,7 @@ use lo_control::{
 };
 use lo_gnap_as::{Server, policy_management::DeploymentPolicy};
 use lo_gnap_core::TokenResponses;
-use lo_gnap_db::{SlateGnapStore, StoreClock};
+use lo_gnap_db::{GnapStore, StoreClock};
 use lo_gnap_http::RequestEnvelope;
 use lookout_api::{EnrollmentFuture, SourceEnrollment};
 use serde::Deserialize;
@@ -45,7 +45,7 @@ pub(super) struct Schedule {
     pub selected: Arc<DeploymentPolicy>,
     pub authority: Arc<ControlAuthority>,
     pub clock: Arc<dyn StoreClock>,
-    pub store: Arc<SlateGnapStore>,
+    pub store: Arc<GnapStore>,
     pub client: ClientTrust,
     pub seed: [u8; 32],
     pub origin: String,
