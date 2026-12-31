@@ -9,7 +9,7 @@ pub mod io;
 use lo_gnap_binding_host::oauth_client::random_secret;
 use lo_gnap_client::{ClientFlow, Event, PreparedRequest};
 use lo_gnap_core::{Access, Secret};
-use lo_gnap_db::{OutputFence, OutputObservation, StoreClock, StoreError};
+use lo_gnap_db::{OutputFence, OutputObservation, PublicationError, StoreClock, StoreError};
 use lo_gnap_policy::{Decision, Permission, PolicySnapshot, Right};
 use lookout_auth::Session;
 use serde_json::json;
@@ -171,7 +171,6 @@ pub struct Lease {
     policy_ids: Vec<String>,
     deadline: u64,
     authorization: lo_gnap_as::ResourceAuthorization,
-    observations: Vec<OutputObservation>,
     site_read: Option<lo_gnap_client::OwnedResourceObservation>,
     data_policy: data_policy::Binding,
 }
@@ -189,14 +188,7 @@ impl Publication {
         // Business source first, independent GNAP stores second. GNAP providers
         // must not reenter this business store while the source fence is held.
         let data_fence = lease.data_fence().await?;
-        lease.refresh().await?;
-        let fence = OutputFence::acquire(&lease.observations)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        fence
-            .check_public_admission()
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let fence = lease.refresh_for_output().await?;
         Ok(Self {
             lease,
             fence,
@@ -654,7 +646,6 @@ impl Host {
             policy_version: grant.policy_version.clone(),
             policy_ids: report.policy_ids,
             authorization,
-            observations: vec![],
             site_read: None,
             data_policy: data_policy::Binding::Unbound,
         };
@@ -668,14 +659,7 @@ impl Lease {
     /// This does not make a remote PostgreSQL commit atomic with authorization.
     pub async fn publish<T>(&mut self, publish: impl FnOnce() -> T) -> Result<T> {
         let data_fence = self.data_fence().await?;
-        self.refresh().await?;
-        let fence = OutputFence::acquire(&self.observations)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        fence
-            .check_public_admission()
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let fence = self.refresh_for_output().await?;
         self.publish_fenced(&fence, data_fence.as_ref(), publish)
     }
     /// Keep the holder-bound site operation current through native response delivery.
@@ -689,8 +673,8 @@ impl Lease {
         self.site_read = Some(observation);
         self.check()
     }
-    /// Synchronous session/GNAP/expiry check. Current business source currency
-    /// additionally requires the original-store fence acquired for publication.
+    /// Reject a stale session, GNAP observation or deadline. Every effect still
+    /// requires its own independent refresh and live publication guards.
     pub fn check(&self) -> Result<()> {
         self.host.current_session(&self.session)?;
         self.check_authority()
@@ -729,9 +713,32 @@ impl Lease {
         self.data_policy.check(now)?;
         self.authorization.check_at(now).map_err(|_| Error::Denied)
     }
+    // Nothing escapes the read-only refresh until the original store is
+    // fenced and has confirmed the exact revision at public admission.
+    async fn refresh_for_output(&mut self) -> Result<OutputFence> {
+        self.check()?;
+        let (authorization, fence) = OutputFence::reauthorize(boxed(|| {
+            self.host
+                .owners
+                .server
+                .refresh_resource(&self.authorization)
+        }))
+        .await
+        .map_err(|error| match error {
+            PublicationError::Refresh => Error::Denied,
+            PublicationError::Fence(_) => Error::Unavailable,
+        })?;
+        // Keep the confirmed observation for evidence, negative checks and
+        // the next refresh. The lease deadline stays fixed. Only this fence
+        // can admit the current poll, and no admission survives its drop.
+        self.authorization = authorization;
+        self.check()?;
+        Ok(fence)
+    }
+
     pub async fn refresh(&mut self) -> Result<()> {
         self.check()?;
-        let (authorization, observations) = OutputObservation::capture(boxed(|| {
+        let (authorization, _) = OutputObservation::capture(boxed(|| {
             self.host
                 .owners
                 .server
@@ -740,7 +747,6 @@ impl Lease {
         .await
         .map_err(|_| Error::Denied)?;
         self.authorization = authorization;
-        self.observations = observations;
         self.check()
     }
     /// Historical metadata only; never deserialize it into current authority.
