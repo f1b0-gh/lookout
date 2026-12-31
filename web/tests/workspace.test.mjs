@@ -293,6 +293,36 @@ test('an analyst traces a Sysmon observation and prepares a nearby event search'
   } finally { await page.close(); }
 });
 
+test('closing a case leaves the assessment alone and allows reopening', async () => {
+  const page = await browser.newPage();
+  let status = 'open', revision = 1;
+  try {
+    await page.route('**/auth/session', route => route.fulfill({json:{issuer:'local',subject:'alice',csrf:'a',expires_at:4102444800}}));
+    await page.route('**/api/alerts', route => route.fulfill({json:[]}));
+    await page.route(`**/api/cases/${caseId}`, route => route.fulfill({json:{
+      id:caseId,title:'Case workflow',team_id:'team',revision,status,conclusion:'unassessed',
+      alert:{id:alertId,title:'Alert',source:'pipelinr',external_id:'a',revision:'1',context:null},
+      recent_evidence:[],recent_activity:[],evidence_has_more:false,activity_has_more:false,
+    }}));
+    await page.route(`**/api/cases/${caseId}/status`, route => {
+      const command = route.request().postDataJSON();
+      assert.equal(command.expected_revision,revision);
+      assert.equal(route.request().headers()['x-csrf-token'],'a');
+      status = command.status;
+      return route.fulfill({json:{id:caseId,status,revision:++revision}});
+    });
+    await page.goto(origin+'/#case/'+caseId);
+    await page.getByRole('heading',{name:'Case workflow'}).waitFor();
+    for (const [label, expected] of [['Mark waiting','waiting'],['Close case','closed'],['Reopen case','open']]) {
+      await page.getByRole('button',{name:label,exact:true}).click();
+      await page.getByText('Case status: '+expected,{exact:true}).waitFor();
+      assert.equal(status,expected);
+    }
+    await page.getByText('Alert details',{exact:true}).click();
+    await page.getByText('Recorded conclusion: unassessed').waitFor();
+  } finally { await page.close(); }
+});
+
 test('an existing investigation displays late uncalibrated class scores as percentages', async () => {
   const page = await browser.newPage();
   let advice = [];
@@ -387,7 +417,7 @@ test('analyst workspace: sign in, create, query, retry save and read as another 
       if (pathname === `/api/cases/${caseId}/evidence/${evidenceId}`) {
         if (detailStatus !== 200) return json({ error: detailStatus === 403 ? 'denied' : 'unavailable' }, detailStatus);
         return json({ id: evidenceId, label: 'Selected owner observation', rows: [rows[1]], actor: { id: 'actor-a', name: 'Alice' }, recorded_at: recorded,
-          query: { id: queryId, sql: query.sql, window_availability: 'restricted' },
+          query: { id: queryId, sql: query.sql, window_availability: 'restricted', truncated: true },
           notes: [{ id: 'note', body: note, recorded_at: recorded, actor: { id: 'actor-a', name: 'Alice' } }],
           notes_has_more: true, availability: 'available' });
       }
@@ -452,6 +482,7 @@ test('analyst workspace: sign in, create, query, retry save and read as another 
     await bob.locator('.evidence-section > summary').click();
     await bob.getByRole('button', { name: 'Open evidence by Alice' }).click();
     await bob.getByRole('heading', { name: 'Selected owner observation' }).waitFor();
+    assert.equal(await bob.getByText(/The original result was truncated/).isVisible(), true);
     assert.equal(await bob.getByTestId('evidence-note').innerText(), note);
     assert.equal(await bob.locator('img').count(), 0);
     assert.equal(await bob.evaluate(() => window.injected), undefined);
@@ -683,7 +714,7 @@ test('returned pages preserve evidence indices and byte/timeline exploration is 
     const json=body=>route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
     if(pathname==='/api/alerts')return json([{id:alertId,title:'Returned events',source:'pipelinr',external_id:'a',revision:'1',observed_at:recorded,context:null,cases:[{id:caseId,title:'Returned events',status:'open',revision:1}]}]);
     if(pathname===`/api/cases/${caseId}`)return json({id:caseId,team_id:'team',title:'Returned events',revision:1,status:'open',conclusion:null,alert:{id:alertId,title:'Returned events',source:'pipelinr',external_id:'a',revision:'1',context:null},recent_evidence:[],recent_activity:[],evidence_has_more:false,activity_has_more:false});
-    if(pathname===`/api/cases/${caseId}/queries`){executions++;return json({id:queryId,rows:resultRows,query,completion:'complete',origin:{kind:'generation',edited:true}});}
+    if(pathname===`/api/cases/${caseId}/queries`){executions++;return json({id:queryId,rows:resultRows,query,completion:'complete',truncated:true,origin:{kind:'generation',edited:true}});}
     if(pathname===`/api/cases/${caseId}/evidence`){saves.push(request.postDataJSON());return json({evidence_id:evidenceId,note_id:'note',revision:2});}
     unexpected.push(pathname);return route.fulfill({status:500,contentType:'application/json',body:'{"error":"unexpected"}'});
   });
@@ -694,6 +725,7 @@ test('returned pages preserve evidence indices and byte/timeline exploration is 
     await page.getByLabel('From (UTC)').fill('2026-11-01T00:00');await page.getByLabel('To (UTC)').fill('2026-11-02T00:00');
     await page.getByRole('button',{name:'Run query',exact:true}).click();
     await page.getByRole('button',{name:'Next rows',exact:true}).waitFor();
+    assert.equal(await page.getByText(/Result truncated/).isVisible(),true);
     assert.equal(await page.getByRole('checkbox',{name:'Select result row 26',exact:true}).count(),0);
     await page.getByRole('button',{name:'Next rows',exact:true}).click();
     const grid=page.getByRole('region',{name:'Result rows',exact:true});

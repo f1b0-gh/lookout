@@ -25,6 +25,7 @@ fn require(condition: bool, message: &str) -> Result<()> {
         Err(fail(message))
     }
 }
+const POLICY_EXPIRY: u64 = 1900;
 struct Clock {
     started: std::time::Instant,
     offset: AtomicU64,
@@ -44,7 +45,7 @@ fn policy(generation: u64, issuer: &str, allow: bool) -> Result<PolicySnapshot> 
         "forbid(principal, action, resource);".into()
     };
     Ok(PolicySnapshot::from_document(&serde_json::to_vec(
-        &json!({"version":1,"generation":generation,"expires_at":1900,"source":source,"actions":Action::ALL.map(|a|a.name()),"catalogue":catalogue("lookout:lab")}),
+        &json!({"version":1,"generation":generation,"expires_at":POLICY_EXPIRY,"source":source,"actions":Action::ALL.map(|a|a.name()),"catalogue":catalogue("lookout:lab")}),
     )?)?)
 }
 async fn signin(
@@ -64,7 +65,7 @@ fn inbox_and_case_creation_use_session_identity_and_current_membership() -> Resu
 async fn api() -> Result<()> {
     // Provisioning is outside the test's session/proof lifetime, just as at startup.
     let started = std::time::Instant::now();
-    let material = native::Fixture::new()?;
+    let material = native::Fixture::for_case_workflow(POLICY_EXPIRY)?;
     eprintln!(
         "native public trust fixture prepared in {:?}",
         started.elapsed()
@@ -271,6 +272,39 @@ async fn api() -> Result<()> {
     assert_eq!(status, 200);
     assert_eq!(overview["alert"]["context"], inbox[0]["context"]);
     assert_eq!(overview["conclusion"], "unassessed");
+    let path = format!("/api/cases/{case}/status");
+    let close = json!({"status":"closed","expected_revision":1,"request_key":"close-1"});
+    for denied in [&bob, &nonmember] {
+        assert_eq!(
+            invoke(
+                &service,
+                incoming(denied, "POST", &path, Some(close.clone()))?
+            )
+            .await?
+            .0,
+            403
+        );
+    }
+    let receipt = invoke(
+        &service,
+        incoming(&alice, "POST", &path, Some(close.clone()))?,
+    )
+    .await?;
+    assert_eq!(
+        receipt,
+        (200, json!({"id":case,"status":"closed","revision":2}))
+    );
+    assert_eq!(
+        invoke(&service, incoming(&alice, "POST", &path, Some(close))?).await?,
+        receipt
+    );
+    let stale = json!({"status":"open","expected_revision":1,"request_key":"reopen-1"});
+    assert_eq!(
+        invoke(&service, incoming(&alice, "POST", &path, Some(stale))?)
+            .await?
+            .0,
+        409
+    );
     // Query-route and replay checks are separate requests under current rights,
     // not a lifetime test of the initial inbox grant.
     let alice = signin(&auth, &clock, "alice").await?;
@@ -402,7 +436,18 @@ async fn api() -> Result<()> {
         .0,
         403
     );
-    http_workflow(service.clone(), &clock).await?;
+    // A host upgraded before the operator adds case.status must still be
+    // able to issue the other rights in the existing policy.
+    let mut rights = catalogue("lookout:lab");
+    rights.retain(|right| right.checks[0].action != Action::ChangeStatus.name());
+    let actions: Vec<_> = rights.iter().map(|right| &right.checks[0].action).collect();
+    let legacy = PolicySnapshot::from_document(&serde_json::to_vec(&json!({
+        "version":1,"generation":2,"expires_at":POLICY_EXPIRY,
+        "source":format!("permit(principal, action, resource) when {{ principal.issuer == {} }};",json!(issuer.origin)),
+        "actions":actions,"catalogue":rights
+    }))?)?;
+    policy.replace(legacy, clock.now()?)?;
+    http_workflow(service.clone(), &clock, &path).await?;
     // A response prepared while authorized must still be checked at TCP publication.
     // Obtain this independent request before replacement; do not accidentally
     // test an already expired cached token from the earlier inbox scenario.
@@ -410,9 +455,16 @@ async fn api() -> Result<()> {
     let reply = service
         .handle(incoming(&bob, "GET", "/api/alerts", None)?)
         .await;
-    policy.replace(policy_document(2, &issuer.origin, false)?, clock.now()?)?;
+    policy.replace(policy_document(3, &issuer.origin, false)?, clock.now()?)?;
     let (written, bytes) = wire(reply).await?;
-    assert!(written.is_err());
+    assert!(
+        written.is_err(),
+        "expected publication refusal at {}, got {:?}",
+        clock.now()?,
+        std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|s| s.lines().next())
+    );
     assert!(bytes.is_empty());
     drop(service);
     drop(admin);
@@ -563,7 +615,11 @@ async fn searches_workflow(
     );
     Ok(())
 }
-async fn http_workflow(service: Arc<lookout_api::Service>, clock: &Clock) -> Result<()> {
+async fn http_workflow(
+    service: Arc<lookout_api::Service>,
+    clock: &Clock,
+    status_path: &str,
+) -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let (shutdown, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -665,6 +721,29 @@ async fn http_workflow(service: Arc<lookout_api::Service>, clock: &Clock) -> Res
     );
     let inbox: serde_json::Value = serde_json::from_slice(&inbox.bytes().await?)?;
     assert_eq!(inbox[0]["title"], "LSASS access");
+    // The same signed session can read alerts but the legacy catalogue
+    // cannot grant permission to reopen the case.
+    let reopen = client
+        .post(format!("{origin}{status_path}"))
+        .header("host", "client.example")
+        .header("cookie", &session)
+        .header("origin", "https://client.example")
+        .header(
+            "x-csrf-token",
+            identity["csrf"].as_str().ok_or_else(|| fail("csrf"))?,
+        )
+        .header("content-type", "application/json")
+        .body(
+            json!({"status":"open","expected_revision":2,"request_key":"legacy-reopen"})
+                .to_string(),
+        )
+        .send()
+        .await?;
+    assert_eq!(reopen.status().as_u16(), 403);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&reopen.bytes().await?)?,
+        json!({"error":"denied"})
+    );
     let logout = client
         .post(format!("{origin}/auth/logout"))
         .header("host", "client.example")

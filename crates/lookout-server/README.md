@@ -1,4 +1,4 @@
-# Local application host
+# Application host
 
 `lookout-server` serves the built Astrok/SolidJS application and existing Rust
 investigation API from one HTTPS origin. It composes the maintained OIDC verifier,
@@ -8,11 +8,12 @@ use the independent local-account probe service for authentication.
 Optional `security_events_file` configures public SET-role trust from the same GNAP AS;
 see [security events](../../config/security-events.md) for invalidation and coverage limits.
 
-This deployment profile is Linux and loopback only. Optional `source_file` and
+The Linux host defaults to loopback. The [private-network profile](../../docs/PRIVATE-NETWORK.md)
+serves remote analysts on a named HTTPS origin. Optional `source_file` and
 `generation_file` references configure the original native source/policy owners
 and isolated text-to-SQL provider. See [source configuration](SOURCES.md) and the
-Nickel templates. Omitted services remain unavailable. Remote deployment,
-identity rotation and live configuration reload remain separate work.
+Nickel templates. Omitted services remain unavailable. Identity rotation and
+live configuration reload remain separate work.
 
 ## Enrolled site alert reads
 
@@ -124,12 +125,14 @@ configuration loading, permits a trailing line ending, rejects empty or oversize
 files, then applies the existing loopback database checks. Use separate secret
 files for runtime and migration roles. No configuration or secret is exposed in
 the analyst UI. Exporting checks structure; startup still validates HTTPS,
-loopback endpoints, identity settings and deployment paths.
+listener scope, identity settings and deployment paths.
 
 
-Register an OIDC public client using S256 PKCE, `openid profile` scopes, and the
-exact redirect URI `https://localhost:4349/auth/callback`. HTTP is permitted only
-for a loopback issuer; PostgreSQL `hostaddr` overrides are rejected. The application origin must use HTTPS. Provision and trust
+Register an OIDC public client using S256 PKCE, `openid profile` scopes and the
+exact redirect URI for the chosen origin. The local example uses
+`https://localhost:4349/auth/callback`. Only the local profile can use an
+HTTP loopback issuer. PostgreSQL `hostaddr` overrides are rejected.
+The application origin must use HTTPS. Provision and trust
 a local certificate explicitly. The host never disables certificate verification
 for provider HTTPS requests.
 
@@ -145,12 +148,19 @@ in local demo permits. GNAP authorization does not replace database actor/team
 membership. Seed demonstration alerts through a separate operator step, clearly
 identified as synthetic; production alert publication belongs to Pipelinr.
 
-The current action catalogue includes `catalogue.read`, `sql.generate`,
+The current action catalogue includes `case.status`, `catalogue.read`, `sql.generate`,
 `search.read` and `search.write` alongside the investigation/query rights.
 Update the operator policy's declared actions and catalogue deliberately during
 upgrade; permit the new rights only to their intended analysts. Loading a saved
 search grants no telemetry execution access. Sharing a search discloses its SQL,
 including literals, to the selected team.
+
+To let an analyst close, reopen or mark a case waiting, include `case.status`
+in both the action list and the catalogue and permit it for that principal.
+The [demo launcher](../../scripts/demo.py) provisions it for members on a
+fresh initialization. Restarting an existing demo preserves its policy.
+The [workflow](../../ARCHITECTURE.md#how-the-team-changes-a-case) also checks
+current membership and the expected case revision.
 
 ```sh
 # Run from the repository root. Set an existing owned run/target directory.
@@ -212,23 +222,18 @@ The harness does not log page bodies or capture authenticated screenshots. Do no
 publish these private files. See [the demo guide](../../docs/DEMO.md) for setup.
 
 
-For Rust recovery tests, use a matching checkout of the pinned
-`lo-commons` revision. Set `LO_COMMONS` to that checkout and
-`CARGO_TARGET_DIR` and `TMPDIR` to the owned run's target and scratch
-directories. The fixture launches three authenticated voters and
-three brokers with disposable storage. Run these tests serially.
+For Rust recovery tests, set `CARGO_TARGET_DIR` and `TMPDIR` inside the owned
+run as described in the [build guide](../../docs/DEMO.md#build). Fetch the
+matching test executable sources from GitHub. The fixture launches three
+authenticated voters and three brokers with disposable storage.
 
 ```sh
-cargo build --locked --manifest-path "$LO_COMMONS/Cargo.toml" \
-  -p lo-ledger-vsr --no-default-features --features quic --bin lo-ledger-node
+python3 scripts/native.py fetch-tests
+(cd "$LOOKOUT_RUN/lo-commons" && cargo build --locked \
+  -p lo-ledger-vsr --no-default-features --features quic --bin lo-ledger-node)
 export LO_LEDGER_NODE="$CARGO_TARGET_DIR/debug/lo-ledger-node"
 python3 scripts/native.py cargo test --locked -p lookout-server -- --test-threads=1
 ```
-
-The browser harness safeguards run with `python3 scripts/web.py run test`; type
-checking uses `python3 scripts/web.py run check`.
-
-Case indicator hunts use the authenticated investigation and the qualified hot log source. [Hunt deployment and source contract](HUNTS.md)
 
 ## Commission the site reader
 

@@ -298,6 +298,18 @@ function AlertWorkspace(props:{app:Controller;state:()=>State;blocked:()=>boolea
     <header class="case-heading">
       <div class="section-title"><small>{alert()?.source}</small><Show when={props.state().case} fallback={<button class="quiet" type="button" disabled={props.blocked()} onClick={()=>void props.app.saveInvestigation()}>Save investigation</button>}>{current=><a href={`/#case/${current().id}`}>Share investigation</a>}</Show></div>
       <h1>{props.state().case?.title ?? alert()?.title}</h1>
+      <Show when={props.state().case}>{current => <div class="actions">
+        <span class="tag" role="status">Case status: {current().status}</span>
+        <Show when={current().status !== 'open'}>
+          <button type="button" class="quiet" disabled={props.blocked()} onClick={() => void props.app.changeStatus('open')}>Reopen case</button>
+        </Show>
+        <Show when={current().status === 'open'}>
+          <button type="button" class="quiet" disabled={props.blocked()} onClick={() => void props.app.changeStatus('waiting')}>Mark waiting</button>
+        </Show>
+        <Show when={current().status !== 'closed'}>
+          <button type="button" class="quiet" disabled={props.blocked()} onClick={() => void props.app.changeStatus('closed')}>Close case</button>
+        </Show>
+      </div>}</Show>
       <Show when={alert()?.context || !alert()?.detectr}><AlertContext context={alert()?.context ?? null} /></Show>
       <Show when={alert()?.detectr}>{finding => <>
         <SourceObservation finding={finding()} canPrepare={!props.blocked() && !!observationWindow(finding().observed_at).from}
@@ -365,7 +377,13 @@ function Results(props: { openEvidence:(id:string)=>void; prepare:(draft:Draft)=
     catch (error) { setPivotError(error instanceof Error ? error.message : 'Cannot prepare this pivot.'); }
   };
   return <section class="panel results">
-    <div class="section-title"><h2>Query results</h2><span class="tag">Confirmed · {props.execution.rows.length} returned rows</span></div>
+    <div class="section-title"><h2>Query results</h2><span class="tag" role="status">{props.execution.truncated ? 'Partial result' : 'Confirmed'} · {props.execution.rows.length} {props.execution.rows.length===1 ? 'row' : 'rows'} returned</span></div>
+    <Show when={props.execution.truncated}>
+      <p class="notice" role="alert">Result truncated. More rows matched than Lookout returned. Narrow the time window or filters before drawing conclusions.</p>
+    </Show>
+    <Show when={props.execution.truncated === undefined && props.execution.rows.length === 201}>
+      <p class="notice" role="alert">This older result reached the row limit. More rows may have matched.</p>
+    </Show>
     <details><summary>SQL guard and query</summary><GuardExplanation guard={props.execution.guard} receipt={props.execution.id} /><p>{originText(props.execution.origin)}</p><p>Submitted SQL</p><pre>{props.execution.query.sql}</pre><p>{'from' in props.execution.query ? `${time(props.execution.query.from)} to ${time(props.execution.query.to)} (end excluded)` : 'Event window restricted by your current permissions.'}</p></details>
     <Show when={'from' in props.execution.query ? props.execution.query : null}>{query=><Pivot query={query()} rows={props.execution.rows} origin={`query:${props.execution.id}`} prepare={props.prepare} disabled={props.blocked()} />}</Show>
     <Show when={'from' in props.execution.query ? props.execution.query : null}>{query=><ReturnedTimeline rows={props.execution.rows} query={query()} origin={`query:${props.execution.id}`} prepare={props.prepare} disabled={props.blocked()} />}</Show>
@@ -400,6 +418,9 @@ function EvidenceDetail(props: { evidence: Evidence; prepare:(draft:Draft)=>void
   return <section class="panel evidence">
     <p class="eyebrow">Saved observation</p><h2>{props.evidence.label}</h2>
     <p>Saved by <strong>{props.evidence.actor.name}</strong> · {time(props.evidence.recorded_at)}</p>
+    <Show when={props.evidence.query.truncated}>
+      <p class="notice" role="alert">The original result was truncated. This observation contains selected rows from a partial result.</p>
+    </Show>
     <Show when={window()}>{query=><Pivot query={query()} rows={props.evidence.rows} origin={`evidence:${props.evidence.id}`} prepare={props.prepare} disabled={props.disabled} />}</Show>
     <Show when={pivotError()}><p role="alert">{pivotError()}</p></Show>
     <Rows rows={props.evidence.rows} explore={window() ? explore : undefined} disabled={props.disabled} />

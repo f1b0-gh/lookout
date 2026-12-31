@@ -55,7 +55,100 @@ impl QuestionCommand {
         Ok(())
     }
 }
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusCommand {
+    pub status: String,
+    pub expected_revision: i64,
+    pub request_key: String,
+}
+
+impl StatusCommand {
+    pub fn validate(&self) -> Result<()> {
+        if !matches!(self.status.as_str(), "open" | "waiting" | "closed")
+            || !(1..i64::MAX).contains(&self.expected_revision)
+            || !bounded(&self.request_key, 128)
+            || self.request_key.contains('\0')
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+}
+
+// Hold the membership and case locks even on replay. The same key cannot
+// authorize different commands, including across cases or types of edit.
+async fn previous_edit(
+    tx: &tokio_postgres::Transaction<'_>,
+    actor: &str,
+    case: &str,
+    key: &str,
+    request: &str,
+) -> Result<Option<Value>> {
+    case_access(tx, actor, case, true).await?;
+    tx.query_one(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        &[&format!("{actor}/{key}")],
+    )
+    .await?;
+    let row = tx.query_opt(
+        "SELECT request_digest,result FROM lookout.operation WHERE actor_id=$1::text::uuid AND request_key=$2",
+        &[&actor,&key],
+    ).await?;
+    match row {
+        Some(row) if row.get::<_, String>(0) != request => Err(Error::Conflict),
+        Some(row) => Ok(Some(row.get(1))),
+        None => Ok(None),
+    }
+}
+
 impl Store {
+    pub async fn change_status(
+        &mut self,
+        actor: &str,
+        case: &str,
+        command: &StatusCommand,
+    ) -> Result<Value> {
+        command.validate()?;
+        let request = digest(
+            &serde_json::to_vec(&json!({
+                "action":"case.status","case":case,"command":command
+            }))
+            .map_err(|_| Error::Invalid)?,
+        );
+        let tx = self.client.transaction().await?;
+        if let Some(result) =
+            previous_edit(&tx, actor, case, &command.request_key, &request).await?
+        {
+            tx.commit().await?;
+            return Ok(result);
+        }
+        let revision: i64 = tx
+            .query_opt(
+                "UPDATE lookout.investigation SET workflow_status=$2, revision=revision+1
+             WHERE id=$1::text::uuid AND revision=$3 AND workflow_status<>$2 RETURNING revision",
+                &[&case, &command.status, &command.expected_revision],
+            )
+            .await?
+            .ok_or(Error::Conflict)?
+            .get(0);
+        let result = json!({"id":case,"status":command.status,"revision":revision});
+        tx.execute(
+            "INSERT INTO lookout.activity(investigation_id,actor_id,kind,detail)
+             VALUES($1::text::uuid,$2::text::uuid,$3,$4)",
+            &[&case, &actor, &format!("case_{}", command.status), &result],
+        )
+        .await?;
+        tx.execute(
+            "INSERT INTO lookout.operation(actor_id,request_key,request_digest,result)
+             VALUES($1::text::uuid,$2,$3,$4)",
+            &[&actor, &command.request_key, &request, &result],
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
     pub async fn put_question(
         &mut self,
         actor: &str,
@@ -69,15 +162,11 @@ impl Store {
                 .map_err(|_| Error::Invalid)?,
         );
         let tx = self.client.transaction().await?;
-        case_access(&tx, actor, case, true).await?;
-        tx.query_one(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-            &[&format!("{actor}/{}", command.request_key)],
-        )
-        .await?;
-        if let Some(row)=tx.query_opt("SELECT request_digest,result FROM lookout.operation WHERE actor_id=$1::text::uuid AND request_key=$2", &[&actor,&command.request_key]).await? {
-            if row.get::<_,String>(0)!=request {return Err(Error::Conflict)}
-            let result=row.get(1); tx.commit().await?; return Ok(result)
+        if let Some(result) =
+            previous_edit(&tx, actor, case, &command.request_key, &request).await?
+        {
+            tx.commit().await?;
+            return Ok(result);
         }
         let assigned=tx.query_opt("SELECT 1 FROM lookout.actor a JOIN lookout.membership m ON m.actor_id=a.id JOIN lookout.investigation i ON i.team_id=m.team_id WHERE i.id=$1::text::uuid AND a.id=$2::text::uuid AND a.active AND m.active FOR SHARE OF a,m", &[&case,&command.assignee_id]).await?;
         if assigned.is_none() {

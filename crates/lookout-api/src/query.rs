@@ -167,7 +167,7 @@ impl QuerySource {
         // The protected source/policy receipt is retained, never serialized into
         // the public response. Original request authority still guards delivery.
         let mut public = serde_json::json!({
-            "id":retained.id(), "rows":result.rows(), "completion":"complete",
+            "id":retained.id(), "rows":result.rows(), "completion":"complete", "truncated":receipt["truncated"],
             "origin":public_origin(&receipt["origin"]),
             "query":{"sql":receipt["sql"],"from":receipt["from"],"to":receipt["to"]}
         });

@@ -25,11 +25,7 @@ pub(crate) async fn serve(
             biased;
             _ = &mut shutdown => break,
             _ = maintenance.tick() => service.expire_proposals(),
-            result = requests.join_next(), if !requests.is_empty() => {
-                if let Some(Err(_)) = result { return Err(std::io::Error::other("request task failed")); }
-            },
-            accepted = listener.accept(), if requests.len() < 64 => {
-                let (stream, peer) = accepted?;
+            (stream, peer) = crate::next_connection(&mut requests, 64, "HTTP", || listener.accept()) => {
                 let service = service.clone();
                 requests.spawn(async move {
                     let started = std::time::Instant::now();

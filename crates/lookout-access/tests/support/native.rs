@@ -140,6 +140,17 @@ impl Fixture {
     pub fn new() -> Result<Self, Error> {
         Self::new_seeded(7001, [0x71; 32])
     }
+    /// Provision one controller for the full initial policy interval of
+    /// the multi-session API scenario. No issued grant can be extended.
+    pub fn for_case_workflow(policy_expiry: u64) -> Result<Self, Error> {
+        Self::generate(
+            Entropy(lo_sim::Rng::new(7001)),
+            [0x71; 32],
+            DOMAIN,
+            1000,
+            policy_expiry,
+        )
+    }
     /// Explicit independent identity for disposable holder-binding controls.
     pub fn new_seeded(seed: u64, application_seed: [u8; 32]) -> Result<Self, Error> {
         Self::new_seeded_domain(seed, application_seed, DOMAIN)

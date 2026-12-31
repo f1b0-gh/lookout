@@ -7,12 +7,23 @@ use std::{
     path::{Path, PathBuf},
 };
 pub const MAX_FILE: usize = 262144;
+#[derive(Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    #[default]
+    Loopback,
+    PrivateNetwork,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(try_from = "RawConfig")]
 pub struct Config {
+    pub access: Access,
     pub origin: String,
     pub listen: SocketAddr,
     pub issuer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issuer_ca_file: Option<PathBuf>,
     pub client_id: String,
     pub state: PathBuf,
     pub site: PathBuf,
@@ -39,9 +50,13 @@ pub struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    #[serde(default)]
+    access: Access,
     origin: String,
     listen: SocketAddr,
     issuer: String,
+    #[serde(default, deserialize_with = "present")]
+    issuer_ca_file: Option<PathBuf>,
     client_id: String,
     state: PathBuf,
     site: PathBuf,
@@ -92,9 +107,11 @@ impl TryFrom<RawConfig> for Config {
             return Err(invalid().into());
         }
         Ok(Self {
+            access: raw.access,
             origin: raw.origin,
             listen: raw.listen,
             issuer: raw.issuer,
+            issuer_ca_file: raw.issuer_ca_file,
             client_id: raw.client_id,
             state: raw.state,
             site: raw.site,
@@ -121,12 +138,26 @@ fn invalid() -> std::io::Error {
 impl Config {
     pub fn validate(&self) -> Result<()> {
         let origin = url::Url::parse(&self.origin)?;
-        if !self.listen.ip().is_loopback()
+        let endpoint = match self.access {
+            Access::Loopback => {
+                self.listen.ip().is_loopback()
+                    && matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            }
+            Access::PrivateNetwork => {
+                matches!(self.listen.ip(), std::net::IpAddr::V4(ip) if ip.is_private())
+                    && network_name(&origin)
+                    && network_name(&url::Url::parse(&self.issuer)?)
+            }
+        };
+        if !endpoint
             || self.listen.port() == 0
             || origin.scheme() != "https"
             || origin.origin().ascii_serialization() != self.origin
             || origin.port_or_known_default() != Some(self.listen.port())
-            || !matches!(origin.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
+            || self
+                .issuer_ca_file
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
             || self.resource.is_empty()
             || self.resource.len() > 512
             || self.resource.chars().any(char::is_control)
@@ -173,14 +204,31 @@ impl Config {
         Ok(())
     }
     pub fn oidc(&self) -> Result<lookout_auth::OidcConfig> {
-        Ok(lookout_auth::OidcConfig::public_client(
+        let transport = match self.access {
+            Access::Loopback => lookout_auth::Transport::LoopbackHttp,
+            Access::PrivateNetwork => lookout_auth::Transport::Https,
+        };
+        let provider = lookout_auth::OidcConfig::public_client(
             &self.issuer,
             &self.client_id,
             &self.origin,
-            lookout_auth::Transport::LoopbackHttp,
+            transport,
         )?
-        .with_scopes("openid profile")?)
+        .with_scopes("openid profile")?;
+        match &self.issuer_ca_file {
+            Some(path) => Ok(provider.with_ca_pem(&private_read(path)?)?),
+            None => Ok(provider),
+        }
     }
+}
+fn network_name(url: &url::Url) -> bool {
+    url.scheme() == "https"
+        && url.domain().is_some_and(|name| {
+            name.contains('.')
+                && !name.ends_with(".localhost")
+                && !name.ends_with('.')
+                && rustls::pki_types::DnsName::try_from(name).is_ok()
+        })
 }
 fn owned(path: &Path, metadata: &std::fs::Metadata) -> Result<()> {
     if !path.is_absolute()
@@ -245,6 +293,41 @@ mod tests {
         }))
         .unwrap()
     }
+    #[test]
+    fn shared_host_requires_explicit_private_binding_and_https_issuer() {
+        let mut c = config();
+        c.listen = "10.40.1.5:4349".parse().unwrap();
+        c.origin = "https://lookout.team.example:4349".into();
+        c.issuer = "https://identity.team.example/realms/lookout".into();
+        assert!(c.validate().is_err());
+        c.access = Access::PrivateNetwork;
+        c.validate().unwrap();
+        assert_eq!(
+            c.oidc().unwrap().callback_uri(),
+            "https://lookout.team.example:4349/auth/callback"
+        );
+        for listen in [
+            "127.0.0.1:4349",
+            "0.0.0.0:4349",
+            "8.8.8.8:4349",
+            "[::]:4349",
+            "10.40.1.5:4351",
+        ] {
+            c.listen = listen.parse().unwrap();
+            assert!(c.validate().is_err());
+        }
+        c.listen = "10.40.1.5:4349".parse().unwrap();
+        for issuer in [
+            "http://127.0.0.1/realm",
+            "http://identity.team.example",
+            "https://localhost",
+            "https://bad.localhost",
+        ] {
+            c.issuer = issuer.into();
+            assert!(c.validate().is_err());
+        }
+    }
+
     #[test]
     fn refuses_public_listeners_and_mismatched_origins() {
         let mut c = config();

@@ -1,6 +1,7 @@
 {
   "name": "lookout-workspace",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "engines": { "node": ">=24 <25" },
   "scripts": {
@@ -12,9 +13,9 @@
     "preview": "astro preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@astrokjs/astro": "0.1.0-beta.1",
-    "@astrokjs/okf": "0.1.0-beta.1",
-    "@astrojs/markdown-remark": "7.3.9",
+    "@astrokjs/astro": "0.2.0-beta.3",
+    "@astrokjs/okf": "0.2.0-beta.3",
+    "@astrojs/markdown-remark": "7.4.0",
     "@solidports/solid-table": "0.1.1",
     "@tanstack/table-core": "9.3.1",
     "astro": "7.4.13",
@@ -27,5 +28,12 @@
     "typescript": "6.0.3",
     "@types/node": "26.6.6",
     "playwright": "1.65.1"
+  },
+  "overrides": {
+    "css-what": "8.1.0",
+    "parse5": "8.1.1",
+    "svgo": {
+      "css-select": "7.0.0"
+    }
   }
 }

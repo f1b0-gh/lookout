@@ -7,7 +7,13 @@ exclude = ["vendor/lo-executor"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 publish = false
+
+# The registry omits the native build scripts and the test ledger executable.
+[workspace.metadata.native]
+gnap = "1f4c488d5b2bfd255e41b5ffaa8626e5a671bcc9"
+lo-commons = "9c33d201aacd4a924d84c1c8bcdc6892b324dbd8"
 
 [workspace.dependencies]
 lo-control = { version = "=0.1.0", registry = "gitea" }

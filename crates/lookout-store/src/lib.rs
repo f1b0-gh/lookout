@@ -26,7 +26,7 @@ const MIGRATIONS: [(i32, &str); 10] = [
     ),
 ];
 mod investigation;
-pub use investigation::{QuestionCommand, canonical_id};
+pub use investigation::{QuestionCommand, StatusCommand, canonical_id};
 mod read;
 pub mod registry;
 pub mod saved_search;

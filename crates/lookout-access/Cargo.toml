@@ -3,6 +3,7 @@ name = "lookout-access"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 
 [dependencies]
 lookout-native = { path = "../lookout-native" }

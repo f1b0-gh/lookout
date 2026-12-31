@@ -26,7 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PG_IMAGE = 'postgres@sha256:4ea94de574c17f0372722806c949757050fbb1cd7648410fe45d6bba275cc00e'
 KC_IMAGE = 'quay.io/keycloak/keycloak@sha256:3879c623248408de29a5303178b5816c77e8dfef3890c361f8c0bbeaa979ba3b'
 OPTIONAL = {'source_file', 'generation_file', 'security_events_file', 'hunts_file'}
-ACTIONS = ['alerts.read', 'case.create', 'case.read', 'query.execute', 'query.read',
+ACTIONS = ['alerts.read', 'case.create', 'case.read', 'case.status', 'query.execute', 'query.read',
            'case.append', 'catalogue.read', 'sql.generate', 'search.read',
            'search.write', 'hunt.create', 'hunt.read', 'hunt.release']
 MAX_FILE = 262144
@@ -156,13 +156,13 @@ def debug_realm(origin, users):
                        for u in users]}
 
 
-def resource_policy(issuer, users, now):
+def resource_policy(issuer, users, now, actions=ACTIONS):
     subjects = ' || '.join('principal.subject == ' + json.dumps(u['id']) for u in users if u['member'])
     return {'version': 1, 'generation': 1, 'expires_at': now + 7 * 86400,
             'source': 'permit(principal, action, resource) when { principal.issuer == '
                       + json.dumps(issuer) + ' && (' + subjects + ') };',
-            'actions': ACTIONS, 'catalogue': [{'access': a, 'checks': [
-                {'action': a, 'resource': 'lookout:demo'}]} for a in ACTIONS]}
+            'actions': actions, 'catalogue': [{'access': a, 'checks': [
+                {'action': a, 'resource': 'lookout:demo'}]} for a in actions]}
 
 
 def validate_container(manifest, kind, metadata):
@@ -486,6 +486,39 @@ def running_server(run, manifest):
     return pid
 
 
+def upgrade_status(run, server):
+    """Explicitly update a stopped, unmodified demo without renewing its trust."""
+    with locked(run):
+        manifest = manifest_at(run)
+        if manifest['state'] != 'ready' or running_server(run, manifest):
+            raise Refused('Stop the initialized demo before updating its policy')
+        binary_pin = pin_file(server)
+        policy_path = run / 'policy.json'
+        config = read(run / 'config.json')
+        if (config['policy'] != str(policy_path) or config['issuer'] != manifest['issuer']
+                or config['resource'] != 'lookout:demo' or config['origin'] != manifest['origin']):
+            raise Refused('Only the original local demo policy can be upgraded')
+        users = read(run / 'credentials.json')
+        if [{k: user[k] for k in ('name', 'display_name', 'member')} for user in users] != manifest['settings']['accounts']:
+            raise Refused('Demo accounts changed')
+        current = read(policy_path)
+        expiry = current['expires_at']
+        if type(expiry) is not int or expiry <= time.time():
+            raise Refused('An expired demo policy requires new operator provisioning')
+        issued = expiry - 7 * 86400
+        old = resource_policy(manifest['issuer'], users, issued, [a for a in ACTIONS if a != 'case.status'])
+        updated = resource_policy(manifest['issuer'], users, issued)
+        updated['generation'] = old['generation'] + 1
+        if current == old:
+            save(policy_path, updated)
+        elif current != updated:
+            raise Refused('Custom policies require an operator-reviewed update')
+        # A retry after interruption between the two atomic publications is safe.
+        manifest.update(server=str(server), server_sha256=binary_pin)
+        save(run / 'demo.json', manifest)
+    print(json.dumps({'generation': updated['generation'], 'expires_at': expiry, 'action': 'case.status'}))
+
+
 def serve(run):
     with locked(run):
         manifest = manifest_at(run)
@@ -581,6 +614,9 @@ def main():
     for option in ('run', 'settings', 'server', 'site'):
         initialize.add_argument('--' + option, type=Path, required=True)
     initialize.add_argument('--nickel', default='nickel')
+    upgrade = commands.add_parser('upgrade-status', help='Authorize case status edits for existing demo members')
+    upgrade.add_argument('--run', type=Path, required=True)
+    upgrade.add_argument('--server', type=Path, required=True)
     for name in ('serve', 'status', 'credentials', 'stop', 'destroy'):
         item = commands.add_parser(name)
         item.add_argument('--run', type=Path, required=True)
@@ -594,6 +630,8 @@ def main():
             run = run_path(args.run)
             if args.command == 'serve':
                 serve(run)
+            elif args.command == 'upgrade-status':
+                upgrade_status(run, args.server)
             elif args.command == 'status':
                 status(run)
             elif args.command == 'credentials':

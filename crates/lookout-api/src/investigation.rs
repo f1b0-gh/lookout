@@ -2,20 +2,23 @@
 use crate::{Reply, ReplyLease, Service, content_type, error, storage_error, unavailable};
 use http::{Request, StatusCode};
 use lookout_auth::Session;
-use lookout_store::QuestionCommand;
+use lookout_store::{QuestionCommand, StatusCommand};
 use serde_json::json;
 
-pub(crate) fn question_case(path: &str) -> Option<&str> {
-    path.strip_prefix("/api/cases/")?
-        .strip_suffix("/questions")
-        .filter(|id| crate::uuid(id))
+enum Edit {
+    Question(QuestionCommand),
+    Status(StatusCommand),
+}
+pub(crate) fn edit_case(path: &str) -> Option<&str> {
+    let (case, field) = path.strip_prefix("/api/cases/")?.split_once('/')?;
+    (crate::uuid(case) && matches!(field, "questions" | "status")).then_some(case)
 }
 pub(crate) fn recovery(path: &str) -> Option<(&str, &str)> {
     let (case, id) = path.strip_prefix("/api/cases/")?.split_once("/queries/")?;
     (crate::uuid(case) && crate::uuid(id)).then_some((case, id))
 }
 impl Service {
-    pub(crate) async fn put_question(
+    pub(crate) async fn edit_case(
         &self,
         session: &Session,
         request: &Request<Vec<u8>>,
@@ -25,9 +28,17 @@ impl Service {
         if request.body().len() > 65536 {
             return Err(error(400, "invalid_request"));
         }
-        let command: QuestionCommand =
-            serde_json::from_slice(request.body()).map_err(|_| error(400, "invalid_request"))?;
-        command.validate().map_err(|e| storage_error(e, false))?;
+        let invalid = |_| error(400, "invalid_request");
+        let command = if request.uri().path().ends_with("/status") {
+            let change: StatusCommand = serde_json::from_slice(request.body()).map_err(invalid)?;
+            change.validate().map_err(|e| storage_error(e, false))?;
+            Edit::Status(change)
+        } else {
+            let question: QuestionCommand =
+                serde_json::from_slice(request.body()).map_err(invalid)?;
+            question.validate().map_err(|e| storage_error(e, false))?;
+            Edit::Question(question)
+        };
         let lease = self.authorize(session, request).await?;
         let mut connection = self.database.connect(lease.clone()).await?;
         let principal = session.identity().principal();
@@ -36,11 +47,13 @@ impl Service {
             .actor_for_identity(&principal.issuer, &principal.subject)
             .await
             .map_err(|e| storage_error(e, false))?;
-        let body = connection
-            .store
-            .put_question(&actor, case, &command)
-            .await
-            .map_err(|e| storage_error(e, true))?;
+        let body = match command {
+            Edit::Status(change) => connection.store.change_status(&actor, case, &change).await,
+            Edit::Question(question) => {
+                connection.store.put_question(&actor, case, &question).await
+            }
+        }
+        .map_err(|e| storage_error(e, true))?;
         connection.close().await.map_err(|_| unavailable(true))?;
         Ok(Reply {
             status: StatusCode::OK,
@@ -107,6 +120,9 @@ impl Service {
                 }
             }
             body["execution"] = json!({"id":query_id,"rows":query.rows,"completion":"complete","query":public_query,"origin":crate::query::public_origin(&query.source["origin"])});
+            if let Some(truncated) = query.source["truncated"].as_bool() {
+                body["execution"]["truncated"] = truncated.into();
+            }
         }
         body.as_object_mut()
             .ok_or_else(|| unavailable(false))?

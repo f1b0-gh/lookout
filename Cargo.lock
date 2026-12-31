@@ -3552,6 +3552,7 @@ dependencies = [
  "hyper-util",
  "lo-gnap-binding-host",
  "lo-gnap-core",
+ "lo-gnap-db",
  "lo-gnap-host",
  "reqwest",
  "ring",

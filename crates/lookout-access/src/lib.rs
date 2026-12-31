@@ -52,6 +52,7 @@ pub enum Action {
     Alerts,
     OpenCase,
     ReadCase,
+    ChangeStatus,
     Query,
     ReadQuery,
     Append,
@@ -64,10 +65,11 @@ pub enum Action {
     ReleaseHunt,
 }
 impl Action {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Alerts,
         Self::OpenCase,
         Self::ReadCase,
+        Self::ChangeStatus,
         Self::Query,
         Self::ReadQuery,
         Self::Append,
@@ -84,6 +86,7 @@ impl Action {
             Self::Alerts => "alerts.read",
             Self::OpenCase => "case.create",
             Self::ReadCase => "case.read",
+            Self::ChangeStatus => "case.status",
             Self::Query => "query.execute",
             Self::ReadQuery => "query.read",
             Self::Append => "case.append",
@@ -298,17 +301,18 @@ impl Host {
                 continue;
             }
 
-            if snapshot
-                .authorize(
-                    session.identity(),
-                    &self.permission(action),
-                    &self.owners.signer.key_id(),
-                    self.now()?,
-                )
-                .map_err(|_| Error::Unavailable)?
-                == Decision::Allow
-            {
-                actions.push(action);
+            match snapshot.authorize(
+                session.identity(),
+                &self.permission(action),
+                &self.owners.signer.key_id(),
+                self.now()?,
+            ) {
+                Ok(Decision::Allow) => actions.push(action),
+                Ok(_) => {}
+                // Older policy schemas cannot construct this request. Leave the
+                // new right out of the grant without disabling existing reads.
+                Err(lo_gnap_policy::Error::Request) if action == Action::ChangeStatus => {}
+                Err(_) => return Err(Error::Unavailable),
             }
         }
         if actions.is_empty() {
@@ -791,6 +795,7 @@ fn route(method: &str, path: &str) -> Result<Action> {
         ("POST", "hunts/view") => Ok(Action::ReadHunt),
         ("POST", "hunts/release") => Ok(Action::ReleaseHunt),
         ("POST", "queries") => Ok(Action::Query),
+        ("POST", "status") => Ok(Action::ChangeStatus),
         ("POST", "evidence" | "questions") => Ok(Action::Append),
         ("GET", suffix) if suffix.strip_prefix("queries/").is_some_and(canonical_id) => {
             Ok(Action::ReadQuery)
@@ -849,6 +854,13 @@ fn boxed<'a, F: std::future::Future + Send + 'a>(
 #[cfg(test)]
 mod route_tests {
     use super::*;
+    #[test]
+    fn workflow_changes_have_their_own_permission() {
+        let path = "/api/cases/00000000-0000-4000-8000-000000000001/status";
+        assert_eq!(route("POST", path).unwrap().name(), "case.status");
+        assert!(route("GET", path).is_err());
+        assert!(route("POST", &format!("{path}/")).is_err());
+    }
     #[test]
     fn recovery_is_a_read_and_question_changes_append() {
         let id = "00000000-0000-4000-8000-000000000001";

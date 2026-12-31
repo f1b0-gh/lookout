@@ -11,6 +11,8 @@ const bootstrapHash = `sha256-${createHash('sha256').update(bootstrap[1]).digest
 
 export default defineConfig({
   output: 'static',
+  // The workspace renders SQL as text. Avoid Shiki's inline styles under CSP.
+  markdown: { syntaxHighlight: false },
   integrations: [solidIntegration()],
   security: { csp: {
     directives: ["default-src 'self'", "object-src 'none'", "base-uri 'none'", "form-action 'self'"],

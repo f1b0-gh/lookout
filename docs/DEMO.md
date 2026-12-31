@@ -13,6 +13,9 @@ Use the expanded absolute path of `$LOOKOUT_RUN/state/gnap` for the
 application root. The demo inherits this setting. It does not create,
 stop or delete voter disks. Use a fresh stream for each new run.
 
+- GitHub read access to `f1b0-gh/gnap` for the native build scripts and
+  `f1b0-gh/lo-commons` for the ledger test executable. The [workspace](../Cargo.toml)
+  pins both revisions to match [Cargo.lock](../Cargo.lock).
 - A checkout of Lookout and read access to the private Gitea `ops` Cargo
   registry for the packages in [Cargo.lock](../Cargo.lock). The checkout
   [configures the index](../.cargo/config.toml). Supply `Bearer <read-token>` through
@@ -54,12 +57,11 @@ python3 scripts/web.py run check
 python3 scripts/web.py run build
 ```
 
-`native.py setup` resolves the pinned GNAP checkout through Cargo metadata and
-runs its native setup tool. It provisions the reviewed binary inputs; ordinary
-builds retain the strict native-package guard. A missing trusted binary-cache
-input is an error, not permission to substitute another cryptography provider.
-Build outputs stay in the selected run. A fresh build can take substantial time
-and disk space; the repository does not ship a prebuilt server.
+`native.py setup` fetches the pinned GNAP checkout into `$LOOKOUT_RUN/gnap`
+and runs its setup tool. The registry package omits those build scripts.
+Subsequent commands check the Git revision and reject local modifications.
+The native guard requires the reviewed binary inputs. Build outputs stay
+in the selected run. A fresh build takes substantial time and disk space.
 
 ## Choose ports and accounts, then initialize
 
@@ -141,6 +143,31 @@ The fresh localhost profile can use direct WebAuthn; the two-realm compatibility
 broker is only needed when retaining the older numeric-loopback issuer. OATH codes
 are not part of the configured FIDO2 flow. Physical enrollment cannot be performed
 by the headless virtual-authenticator tests.
+
+## Enable case status changes in an older demo
+
+Fresh demos already include `case.status`. For an existing run, stop the host
+before rebuilding the server and site. Keep the same `LOOKOUT_RUN`, target
+directory and site location. To grant the existing demo members permission to
+close, reopen and mark cases waiting, run these commands from the repository root.
+
+```sh
+python3 scripts/demo.py stop --run "$LOOKOUT_RUN"
+python3 scripts/native.py setup
+python3 scripts/native.py cargo build --locked --release -p lookout-server
+python3 scripts/web.py ci --ignore-scripts
+python3 scripts/web.py run build
+python3 scripts/demo.py upgrade-status --run "$LOOKOUT_RUN" \
+  --server "$CARGO_TARGET_DIR/release/lookout-server"
+python3 scripts/demo.py serve --run "$LOOKOUT_RUN"
+```
+
+The command checks the original generated policy and accounts, adds the new
+action and catalogue entry, advances the policy generation once and records
+the new server digest. A retry preserves that generation. The original issuer,
+subject restrictions and expiry remain in force. The command refuses running
+hosts, expired policies and custom rules. For a managed installation, use the
+[operator policy instructions](../crates/lookout-server/README.md#configuration-and-lifecycle).
 
 ## Stop, restart and reset
 

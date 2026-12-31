@@ -3,6 +3,23 @@ use p384::pkcs8::DecodePublicKey;
 use rustls::pki_types::CertificateDer;
 use x509_parser::{oid_registry::OID_SIG_ECDSA_WITH_SHA384, parse_x509_certificate};
 
+pub(super) fn check_network_leaf(der: &CertificateDer<'_>, hostname: &str) -> Result<()> {
+    use x509_parser::extensions::GeneralName;
+    let (_, leaf) =
+        parse_x509_certificate(der.as_ref()).map_err(|_| "invalid HTTPS leaf certificate")?;
+    let san = leaf
+        .subject_alternative_name()?
+        .ok_or("missing HTTPS subject alternative name")?;
+    if !leaf.validity().is_valid()
+        || !san.value.general_names.iter().any(
+            |name| matches!(name, GeneralName::DNSName(dns) if dns.eq_ignore_ascii_case(hostname)),
+        )
+    {
+        return Err("network certificate must be current and name the exact Lookout host".into());
+    }
+    Ok(())
+}
+
 pub(super) fn check_certificate_chain(certs: &[CertificateDer<'_>]) -> Result<()> {
     for der in certs {
         let (remaining, cert) = parse_x509_certificate(der.as_ref())
@@ -29,6 +46,20 @@ mod tests {
     use rcgen::{
         CertificateParams, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_ECDSA_P384_SHA384,
     };
+
+    #[test]
+    fn shared_host_rejects_an_unrelated_origin_or_wildcard() -> Result<()> {
+        let key = KeyPair::generate_for(&PKCS_ECDSA_P384_SHA384)?;
+        let hostname = "lookout.team.example";
+        for name in [hostname, "other.team.example", "*.team.example"] {
+            let cert = CertificateParams::new(vec![name.to_owned()])?.self_signed(&key)?;
+            assert_eq!(
+                check_network_leaf(cert.der(), hostname).is_ok(),
+                name == hostname
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn checks_signature_and_subject_key_throughout_the_presented_chain() -> Result<()> {

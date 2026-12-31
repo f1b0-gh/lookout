@@ -313,8 +313,132 @@ async fn expired_login_wrong_nonce_and_issuer_never_create_sessions() -> Result<
         auth.finish(start.browser.expose(), &wrong_issuer).await,
         Err(Error::Callback)
     ));
-    let _one = auth.begin()?;
-    let _two = auth.begin()?;
-    assert!(matches!(auth.begin(), Err(Error::Capacity)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn login_flood_preserves_pending_browsers_and_other_analysts_sessions() -> Result<()> {
+    let issuer = support::Issuer::start().await?;
+    let auth = BrowserAuth::new(
+        support::provider(&issuer.origin).await?,
+        Arc::new(|| Ok(1000)),
+        2,
+    )?;
+    let recent = auth.begin()?;
+    for _ in 0..512 {
+        auth.begin()?;
+    }
+    let latest = auth.begin()?;
+    let callback = support::authorize(&recent.authorization_url, "alice", 1000, 100).await?;
+    let alice = auth.finish(recent.browser.expose(), &callback).await?;
+    let callback = support::authorize(&latest.authorization_url, "alice", 1000, 100).await?;
+    assert!(matches!(
+        auth.finish(latest.browser.expose(), &callback).await,
+        Err(Error::Capacity)
+    ));
+    let bob = auth.begin()?;
+    let callback = support::authorize(&bob.authorization_url, "bob", 1000, 100).await?;
+    auth.finish(bob.browser.expose(), &callback).await?;
+    auth.authenticate(alice.token().expose(), None)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn login_cookie_rejects_tampering_restart_and_parallel_replay() -> Result<()> {
+    let issuer = support::Issuer::start().await?;
+    let auth = BrowserAuth::new(
+        support::provider(&issuer.origin).await?,
+        Arc::new(|| Ok(1000)),
+        4,
+    )?;
+    let start = auth.begin()?;
+    let callback = support::authorize(&start.authorization_url, "alice", 1000, 100).await?;
+    let browser = start.browser.expose();
+    let prefix = if browser.starts_with('A') { "B" } else { "A" };
+    let tampered = format!("{prefix}{}", &browser[1..]);
+    let other = auth.begin()?;
+    let restarted = BrowserAuth::new(
+        support::provider(&issuer.origin).await?,
+        Arc::new(|| Ok(1000)),
+        4,
+    )?;
+    for (instance, cookie) in [
+        (&auth, tampered.as_str()),
+        (&auth, other.browser.expose()),
+        (&restarted, browser),
+    ] {
+        assert!(matches!(
+            instance.finish(cookie, &callback).await,
+            Err(Error::Callback)
+        ));
+    }
+    let (a, b) = tokio::join!(
+        auth.finish(browser, &callback),
+        auth.finish(browser, &callback)
+    );
+    assert!(matches!(
+        (a, b),
+        (Ok(_), Err(Error::Callback)) | (Err(Error::Callback), Ok(_))
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn restarting_login_replaces_only_that_browsers_pending_state() -> Result<()> {
+    let issuer = support::Issuer::start().await?;
+    let auth = BrowserAuth::new(
+        support::provider(&issuer.origin).await?,
+        Arc::new(|| Ok(1000)),
+        2,
+    )?;
+    let other = auth.begin()?;
+    let previous = auth.begin()?;
+    let login = request(
+        "GET",
+        "/auth/login",
+        &format!("__Host-lookout_login={}", previous.browser.expose()),
+    )
+    .header("sec-fetch-site", "same-origin")
+    .body(vec![])?;
+    let response = lookout_auth::http::handle(&auth, login).await;
+    assert_eq!(response.status(), 302);
+    let old_callback = support::authorize(&previous.authorization_url, "alice", 1000, 100).await?;
+    assert!(matches!(
+        auth.finish(previous.browser.expose(), &old_callback).await,
+        Err(Error::Callback)
+    ));
+    let callback = support::authorize(&other.authorization_url, "bob", 1000, 100).await?;
+    auth.finish(other.browser.expose(), &callback).await?;
+    let callback =
+        support::authorize(response.headers()["location"].to_str()?, "alice", 1000, 100).await?;
+    let login_cookie = cookie(&response, "__Host-lookout_login=")?;
+    let path = format!("/auth/callback?{callback}");
+    let reply =
+        lookout_auth::http::handle(&auth, request("GET", &path, &login_cookie).body(vec![])?).await;
+    assert_eq!(reply.status(), 303);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cross_origin_starts_cannot_displace_a_pending_login() -> Result<()> {
+    let issuer = support::Issuer::start().await?;
+    let auth = BrowserAuth::new(
+        support::provider(&issuer.origin).await?,
+        Arc::new(|| Ok(1000)),
+        1,
+    )?;
+    let start = auth.begin()?;
+    for (name, value) in [
+        ("sec-fetch-site", "cross-site"),
+        ("sec-fetch-site", "same-site"),
+        ("origin", "https://other.example"),
+    ] {
+        let req = request("GET", "/auth/login", "")
+            .header(name, value)
+            .body(vec![])?;
+        assert_eq!(lookout_auth::http::handle(&auth, req).await.status(), 403);
+    }
+    let callback = support::authorize(&start.authorization_url, "alice", 1000, 100).await?;
+    auth.finish(start.browser.expose(), &callback).await?;
     Ok(())
 }

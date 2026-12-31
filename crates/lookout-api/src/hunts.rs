@@ -210,9 +210,7 @@ impl Hunts {
         loop {
             tokio::select! {
                 _=expiry.tick()=>{self.rank_snapshots.expire(); self.authorities.lock().map_err(|_|io::Error::other("hunt authority registry"))?.retain(|_,v|v.delivery.0.work_deadline()>Instant::now());}
-                Some(join)=active.join_next(), if !active.is_empty()=>{join.map_err(io::Error::other)?;}
-                accepted=self.transport.accept(), if active.len()<16=>{
-                    let pending=accepted?;
+                pending = crate::next_connection(&mut active, 16, "hunt callback", || self.transport.accept()) => {
                     let service=service.clone();
                     let budget=Duration::from_secs(self.request_budget());
                     active.spawn(async move {let _=tokio::time::timeout(budget,socket::callback(service,pending)).await;});
