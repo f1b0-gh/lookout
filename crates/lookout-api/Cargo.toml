@@ -29,14 +29,14 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sha2.workspace = true
 http = "=1.5.0"
-rustls = { version = "=0.23.49", default-features = false, features = ["std", "ring"] }
+rustls = { version = "=0.23.50", default-features = false, features = ["std", "ring"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
 webpki = { package = "rustls-webpki", version = "=0.103.17", default-features = false }
 
 [dev-dependencies]
 lo-gnap-db = { workspace = true, features = ["ledger-test-support"] }
 lo-gnap-client = {workspace = true, features = ["appkey-es384"]}
-lo-crypto-profiles = {git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a"}
+lo-crypto-profiles = { version = "=0.1.1", registry = "gitea" }
 rcgen.workspace = true
 url.workspace = true
 lo-gnap-as.workspace = true
@@ -48,8 +48,8 @@ lo-sig.workspace = true
 lo-gnap-host.workspace = true
 lo-gnap-jwt.workspace = true
 lo-kernel.workspace = true
-lo-sim = { version = "=0.1.0", registry = "kellnr" }
-slh-dsa = { version = "=0.1.0", default-features = false }
+lo-sim = { version = "=0.1.2", registry = "gitea" }
+slh-dsa = { version = "=0.1.1", default-features = false }
 base64 = "=0.22.1"
 bytes = "=1.12.1"
 http = "=1.5.0"

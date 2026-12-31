@@ -15,11 +15,9 @@ stop or delete voter disks. Use a fresh stream for each new run.
 
 - Authorized Git access to this repository and its private pinned dependencies:
   `f1b0-gh/gnap`, `f1b0-gh/lo`, `f1b0-gh/lo-commons`, and `f1b0-gh/promise`.
-- Access to the private Cargo registry for the `lo-sim` test dependency. Set
-  `CARGO_REGISTRIES_KELLNR_INDEX` to the sparse URL supplied by your operator, or
-  set `registries.kellnr.index` in your user Cargo configuration. Use
-  `cargo login --registry kellnr` or `CARGO_REGISTRIES_KELLNR_TOKEN` for the
-  reader credential. To use a replica of the locked source, configure
+- Access to the private Cargo registry for the `lo-sim` test dependency. The checkout
+  includes the index. Supply `Bearer <read-token>` through
+  `CARGO_REGISTRIES_GITEA_TOKEN` or `cargo login --registry gitea`. To use a replica of the locked source, configure
   [Cargo source replacement](https://doc.rust-lang.org/cargo/reference/source-replacement.html).
 - Docker available to the operator, Python 3.11+, OpenSSL 3 CLI, Nickel 1.18+,
   Node 24/npm, Rustup, and Nix with `nix-prefetch-url`.

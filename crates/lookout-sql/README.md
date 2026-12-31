@@ -83,3 +83,5 @@ The `managed-query` example is a synthetic host fixture for native conformance. 
 actual FDW remote SQL over quiescent ordinary tables. An error is withheld by the
 test driver; this does not prove production gateway behavior or concurrent data
 snapshot safety. Actual Iceberg qualification remains a separate campaign.
+
+[Architecture](ARCHITECTURE.md)

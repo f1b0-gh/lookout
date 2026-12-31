@@ -114,3 +114,5 @@ an HTTP route or qualify a database: the reader still needs the matching field
 configuration, actual native schema/text/NULL semantics, enrolled alert target,
 current caller and business authority, and delivery checks. Native enum columns
 must not be assumed to have the text semantics required by mapped attributes.
+
+[Architecture](ARCHITECTURE.md)

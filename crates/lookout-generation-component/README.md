@@ -19,3 +19,5 @@ The workspace Cargo lock pins the native and WASI dependency graph. Build and
 qualification commands, host configuration and cancellation limitations are in
 [the host README](../lookout-generation/README.md). Source extraction hashes for
 both packages are in [SOURCE.json](../lookout-generation/SOURCE.json).
+
+[Architecture](ARCHITECTURE.md)

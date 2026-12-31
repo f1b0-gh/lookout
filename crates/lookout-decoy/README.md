@@ -89,3 +89,5 @@ process termination and disconnected clients prevent completeness guarantees;
 missing events are not evidence of no activity. A broken event writer causes
 further simulator requests to fail closed. Collectors must monitor process exits
 and stream gaps. No production authorization depends on the sensor or collector.
+
+[Architecture](ARCHITECTURE.md)

@@ -197,3 +197,5 @@ event time, provenance and separately published advice.
 ## Reviewed site alert routing
 
 Migration 10 installs `lookout.retain_active_site_route(text)`, owned by the trusted registry table owner that runs the migrations. The function locks an active tenant row through the reader's transaction and returns its team UUID. Its search path is fixed and its body performs only the registry lookup with a row lock. After the reviewed reader is approved, grant its existing database role `EXECUTE ON FUNCTION lookout.retain_active_site_route(text)`. It also requires `USAGE` on the schema and `SELECT` on the registry and alert overview. These privileges belong to the service identity. Browser authorization and the site publication pins are checked for each request.
+
+[Architecture](ARCHITECTURE.md)
