@@ -564,13 +564,13 @@ impl Service {
         let lease = self.authorize(&session, &request).await?;
         let mut connection = self.database.connect(lease.clone()).await?;
         let principal = session.identity().principal();
-        let actor = connection
-            .store
-            .actor_for_identity(&principal.issuer, &principal.subject)
-            .await
-            .map_err(|e| storage_error(e, false))?;
         let (status, body) = match command {
             Some(command) => {
+                let actor = connection
+                    .store
+                    .actor_for_identity(&principal.issuer, &principal.subject)
+                    .await
+                    .map_err(|e| storage_error(e, false))?;
                 let id = connection
                     .store
                     .create_case_once(
@@ -584,6 +584,11 @@ impl Service {
                 (StatusCode::CREATED, json!({"id":id}))
             }
             None if let Some(site) = &self.site_alerts => {
+                let actor = connection
+                    .store
+                    .actor_for_identity(&principal.issuer, &principal.subject)
+                    .await
+                    .map_err(|e| storage_error(e, false))?;
                 let observation = site.account_read(&request, &actor).await?;
                 lease
                     .lock()
@@ -607,7 +612,7 @@ impl Service {
                 StatusCode::OK,
                 connection
                     .store
-                    .alerts(&actor)
+                    .alerts_for_identity(&principal.issuer, &principal.subject)
                     .await
                     .map_err(|e| storage_error(e, false))?,
             ),
@@ -651,6 +656,14 @@ fn access_error(e: lookout_access::Error) -> Reply {
     match e {
         lookout_access::Error::Denied => error(403, "denied"),
         lookout_access::Error::StalePolicy => error(409, "authority_changed"),
+        lookout_access::Error::GrantInProgress => {
+            let mut reply = error(429, "grant_rate_limited");
+            reply.headers.get_or_insert_with(Default::default).insert(
+                http::header::RETRY_AFTER,
+                http::HeaderValue::from_static("5"),
+            );
+            reply
+        }
         lookout_access::Error::Invalid => error(400, "invalid_request"),
         _ => unavailable(false),
     }

@@ -60,9 +60,22 @@ async fn signin(
 #[test]
 fn inbox_and_case_creation_use_session_identity_and_current_membership() -> Result<()> {
     let runtime = lookout_access::runtime()?;
-    runtime.block_on(runtime.spawn(api()))?
+    runtime.block_on(runtime.spawn(api(Scenario::Workflow)))?
 }
-async fn api() -> Result<()> {
+
+#[test]
+#[ignore = "timing sample with a real signed grant, ledger and disposable PostgreSQL"]
+fn signed_inbox_latency() -> Result<()> {
+    let runtime = lookout_access::runtime()?;
+    runtime.block_on(runtime.spawn(api(Scenario::InboxLatency)))?
+}
+
+enum Scenario {
+    Workflow,
+    InboxLatency,
+}
+
+async fn api(scenario: Scenario) -> Result<()> {
     // Provisioning is outside the test's session/proof lifetime, just as at startup.
     let started = std::time::Instant::now();
     let material = native::Fixture::for_case_workflow(POLICY_EXPIRY)?;
@@ -97,7 +110,7 @@ async fn api() -> Result<()> {
             )
             .await?,
     );
-    let server = Arc::new(lo_gnap_as::Server::new(
+    let server = lo_gnap_as::Server::new(
         lo_gnap_as::ServerConfig {
             origin: "https://as.example".into(),
             grant_lifetime: 120,
@@ -113,7 +126,10 @@ async fn api() -> Result<()> {
             "https://client.example",
         )?,
         clock.clone(),
-    )?);
+    )?;
+    let signer =
+        lo_gnap_client::SoftwareSigner::from_seed(&[0x71; 32], &material.binding.encode())?;
+    let server = lookout_access::browser_server(server, &signer)?;
     let host = Host::new(
         Config {
             resource_origin: "https://client.example".into(),
@@ -123,10 +139,7 @@ async fn api() -> Result<()> {
             server,
             auth: auth.clone(),
             policy: policy.clone(),
-            signer: lo_gnap_client::SoftwareSigner::from_seed(
-                &[0x71; 32],
-                &material.binding.encode(),
-            )?,
+            signer,
             keyset: material.set,
             events: material.kel,
             checkpoint: material.checkpoint,
@@ -190,6 +203,31 @@ async fn api() -> Result<()> {
         .header("host", "client.example")
         .body(vec![])?;
     assert_eq!(invoke(&service, request).await?.0, 401);
+    if matches!(scenario, Scenario::InboxLatency) {
+        for sample in 0..6 {
+            let request = incoming(&alice, "GET", "/api/alerts", None)?;
+            let started = std::time::Instant::now();
+            let reply = service.handle(request).await;
+            let handler = started.elapsed();
+            let (result, bytes) = wire(reply).await?;
+            let total = started.elapsed();
+            result?;
+            let (status, inbox) = parse_reply(&bytes)?;
+            eprintln!(
+                "inbox sample={sample} status={status} handler_ms={} delivery_ms={} total_ms={}",
+                handler.as_millis(),
+                (total - handler).as_millis(),
+                total.as_millis()
+            );
+            assert_eq!(status, 200);
+            assert_eq!(inbox[0]["title"], "LSASS access");
+        }
+        drop(service);
+        drop(admin);
+        admin_driver.await??;
+        store.close().await?;
+        return Ok(());
+    }
     let (status, inbox) = invoke(&service, incoming(&alice, "GET", "/api/alerts", None)?).await?;
     assert_eq!(status, 200);
     assert_eq!(inbox[0]["title"], "LSASS access");
@@ -817,7 +855,10 @@ async fn invoke(
 ) -> Result<(u16, serde_json::Value)> {
     let (result, bytes) = wire(service.handle(request).await).await?;
     result?;
-    let text = std::str::from_utf8(&bytes)?;
+    parse_reply(&bytes)
+}
+fn parse_reply(bytes: &[u8]) -> Result<(u16, serde_json::Value)> {
+    let text = std::str::from_utf8(bytes)?;
     let (headers, body) = text
         .split_once("\r\n\r\n")
         .ok_or_else(|| fail("HTTP reply"))?;

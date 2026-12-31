@@ -224,7 +224,7 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
             .await?
     });
     let joined = std::env::var("LOOKOUT_HUNT_JOIN").as_deref() == Ok("1");
-    let server = Arc::new(lo_gnap_as::Server::new(
+    let server = lo_gnap_as::Server::new(
         lo_gnap_as::ServerConfig {
             origin: "https://as.example".into(),
             grant_lifetime: if joined { 240 } else { 120 },
@@ -240,7 +240,10 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
             "https://client.example",
         )?,
         clock.clone(),
-    )?);
+    )?;
+    let signer =
+        lo_gnap_client::SoftwareSigner::from_seed(&[0x71; 32], &material.binding.encode())?;
+    let server = lookout_access::browser_server(server, &signer)?;
     let host = Host::new(
         Config {
             resource_origin: "https://client.example".into(),
@@ -250,10 +253,7 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
             server,
             auth: auth.clone(),
             policy: policy.clone(),
-            signer: lo_gnap_client::SoftwareSigner::from_seed(
-                &[0x71; 32],
-                &material.binding.encode(),
-            )?,
+            signer,
             keyset: material.set.clone(),
             events: material.kel.clone(),
             checkpoint: material.checkpoint.clone(),
@@ -311,6 +311,7 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
     }
     business::check(
         &host,
+        store.clone(),
         &clock,
         &alice,
         &bob,
@@ -421,12 +422,57 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
     let lease = host
         .admit(&bob, &mut current, "GET", "/api/alerts", vec![])
         .await?;
-    let mut socket =
-        lookout_access::io::AuthorizedSocket::new(socket, Arc::new(tokio::sync::Mutex::new(lease)));
+    let lease = Arc::new(tokio::sync::Mutex::new(lease));
+    let mut socket = lookout_access::io::AuthorizedSocket::new(socket, lease.clone());
+    // Both flushes must complete on the first poll, even with the lease locked.
+    // Waiting for a remote admission on this path would otherwise deadlock.
+    let immediate_flush = |stream: &mut lookout_access::io::AuthorizedSocket| {
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(matches!(
+            tokio::io::AsyncWrite::poll_flush(std::pin::Pin::new(stream), &mut cx),
+            std::task::Poll::Ready(Ok(()))
+        ));
+    };
+    {
+        let _held = lease.lock().await;
+        immediate_flush(&mut socket);
+    }
     socket.write_all(b"first").await?;
+    {
+        let _held = lease.lock().await;
+        immediate_flush(&mut socket);
+    }
     let mut received = [0; 5];
     receiver.read_exact(&mut received).await?;
     assert_eq!(&received, b"first");
+    // Dropping a write while admission is pending must never make its bytes
+    // available to flush, or let another write take over the pending decision.
+    let stream = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+    let (mut peer, _) = listener.accept().await?;
+    stream.writable().await?;
+    let mut abandoned = lookout_access::io::AuthorizedSocket::new(stream, lease.clone());
+    {
+        let _held = lease.lock().await;
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            tokio::io::AsyncWrite::poll_write(
+                std::pin::Pin::new(&mut abandoned),
+                &mut cx,
+                b"abandoned",
+            )
+            .is_pending()
+        );
+    }
+    assert_eq!(
+        abandoned.flush().await.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        abandoned.write_all(b"later").await.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    drop(abandoned);
+    assert_eq!(peer.read(&mut received).await?, 0);
     policy.replace(policy_document(4, &issuer_origin, false)?, clock.now()?)?;
     assert_eq!(
         socket
@@ -434,6 +480,10 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
             .await
             .expect_err("stale policy wrote to socket")
             .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(
+        socket.flush().await.unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied
     );
     drop(socket);

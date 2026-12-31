@@ -87,6 +87,11 @@ the change. The query's UTC window describes when events occurred.
   It rejects exchanges at capacity and logs sampled failure categories.
   A restart invalidates cookies and sessions. The host allows 128 active
   sessions and at most eight per principal.
+- [Grant pacing](crates/lookout-access/src/grant_spacing.rs) applies across
+  sessions for the same issuer and subject on one host. The first grant can
+  start immediately. A subsequent grant waits five seconds after the last
+  attempt ends. Reusing an existing grant still requires a fresh proof and
+  current authorization for each request.
 - [Connection handling](crates/lookout-api/src/connections.rs) bounds concurrent
   tasks, reports failed tasks and backs off after accept errors. Startup
   failures such as an invalid certificate or an occupied port still stop startup.

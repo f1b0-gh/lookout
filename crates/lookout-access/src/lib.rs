@@ -2,13 +2,14 @@
 mod data_policy;
 mod enrolled;
 mod enrolled_io;
+mod grant_spacing;
 pub mod security_events;
 pub use enrolled::{EnrolledGuard, EnrolledLease};
 pub mod io;
 use lo_gnap_binding_host::oauth_client::random_secret;
 use lo_gnap_client::{ClientFlow, Event, PreparedRequest};
 use lo_gnap_core::{Access, Secret};
-use lo_gnap_db::{OutputFence, OutputObservation, StoreClock, StoreError};
+use lo_gnap_db::{OutputFence, OutputObservation, PublicationError, StoreClock, StoreError};
 use lo_gnap_policy::{Decision, Permission, PolicySnapshot, Right};
 use lookout_auth::Session;
 use serde_json::json;
@@ -36,6 +37,7 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 pub enum Error {
     Denied,
     StalePolicy,
+    GrantInProgress,
     Invalid,
     Unavailable,
     Protocol(&'static str),
@@ -116,6 +118,19 @@ pub struct Config {
     pub resource_origin: String,
     pub resource: String,
 }
+
+/// Configure the dedicated in-process browser AS before sharing it. Only the
+/// provisioned signer can finish a redirect immediately after consent. GNAP
+/// still verifies the proof, interaction reference and single-use continuation.
+pub fn browser_server(
+    server: lo_gnap_as::Server,
+    signer: &lo_gnap_client::SoftwareSigner,
+) -> std::result::Result<Arc<lo_gnap_as::Server>, lo_gnap_as::ServerError> {
+    server
+        .with_immediate_redirect_client_keys(vec![signer.key_id()])
+        .map(Arc::new)
+}
+
 pub struct Owners {
     pub server: Arc<lo_gnap_as::Server>,
     pub auth: Arc<lookout_auth::BrowserAuth>,
@@ -132,6 +147,7 @@ pub struct Host {
     owners: Owners,
     identity: Arc<()>,
     openings: tokio::sync::Semaphore,
+    spacing: grant_spacing::GrantSpacing,
     hunt_proof_seconds: std::sync::atomic::AtomicU64,
 }
 /// Server-side only. Neither browser JSON nor historical evidence can create a grant.
@@ -155,7 +171,6 @@ pub struct Lease {
     policy_ids: Vec<String>,
     deadline: u64,
     authorization: lo_gnap_as::ResourceAuthorization,
-    observations: Vec<OutputObservation>,
     site_read: Option<lo_gnap_client::OwnedResourceObservation>,
     data_policy: data_policy::Binding,
 }
@@ -173,14 +188,7 @@ impl Publication {
         // Business source first, independent GNAP stores second. GNAP providers
         // must not reenter this business store while the source fence is held.
         let data_fence = lease.data_fence().await?;
-        lease.refresh().await?;
-        let fence = OutputFence::acquire(&lease.observations)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        fence
-            .check_public_admission()
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let fence = lease.refresh_for_output().await?;
         Ok(Self {
             lease,
             fence,
@@ -218,6 +226,7 @@ impl Host {
             owners,
             identity: Arc::new(()),
             openings: tokio::sync::Semaphore::new(16),
+            spacing: grant_spacing::GrantSpacing::default(),
             hunt_proof_seconds: std::sync::atomic::AtomicU64::new(0),
         }))
     }
@@ -284,10 +293,16 @@ impl Host {
     /// No response/remediation or third-party delegation is consented here.
     /// The canonical OIDC session is checked again after every protocol wait.
     pub async fn open(&self, session: &Session) -> Result<SessionGrant> {
+        let current = self.current_session(session)?;
+        let mut reservation = self.spacing.reserve(current.identity().principal())?;
+        // A cooldown must not tie up an authorization server permit. open_inner
+        // checks the original session and policy again after this wait.
+        reservation.wait().await;
         let _permit = self
             .openings
             .try_acquire()
             .map_err(|_| Error::Unavailable)?;
+        reservation.start();
         tokio::time::timeout(Duration::from_secs(30), boxed(|| self.open_inner(session)))
             .await
             .map_err(|_| Error::Unavailable)?
@@ -631,7 +646,6 @@ impl Host {
             policy_version: grant.policy_version.clone(),
             policy_ids: report.policy_ids,
             authorization,
-            observations: vec![],
             site_read: None,
             data_policy: data_policy::Binding::Unbound,
         };
@@ -645,14 +659,7 @@ impl Lease {
     /// This does not make a remote PostgreSQL commit atomic with authorization.
     pub async fn publish<T>(&mut self, publish: impl FnOnce() -> T) -> Result<T> {
         let data_fence = self.data_fence().await?;
-        self.refresh().await?;
-        let fence = OutputFence::acquire(&self.observations)
-            .await
-            .map_err(|_| Error::Unavailable)?;
-        fence
-            .check_public_admission()
-            .await
-            .map_err(|_| Error::Unavailable)?;
+        let fence = self.refresh_for_output().await?;
         self.publish_fenced(&fence, data_fence.as_ref(), publish)
     }
     /// Keep the holder-bound site operation current through native response delivery.
@@ -666,8 +673,8 @@ impl Lease {
         self.site_read = Some(observation);
         self.check()
     }
-    /// Synchronous session/GNAP/expiry check. Current business source currency
-    /// additionally requires the original-store fence acquired for publication.
+    /// Reject a stale session, GNAP observation or deadline. Every effect still
+    /// requires its own independent refresh and live publication guards.
     pub fn check(&self) -> Result<()> {
         self.host.current_session(&self.session)?;
         self.check_authority()
@@ -706,9 +713,32 @@ impl Lease {
         self.data_policy.check(now)?;
         self.authorization.check_at(now).map_err(|_| Error::Denied)
     }
+    // Nothing escapes the read-only refresh until the original store is
+    // fenced and has confirmed the exact revision at public admission.
+    async fn refresh_for_output(&mut self) -> Result<OutputFence> {
+        self.check()?;
+        let (authorization, fence) = OutputFence::reauthorize(boxed(|| {
+            self.host
+                .owners
+                .server
+                .refresh_resource(&self.authorization)
+        }))
+        .await
+        .map_err(|error| match error {
+            PublicationError::Refresh => Error::Denied,
+            PublicationError::Fence(_) => Error::Unavailable,
+        })?;
+        // Keep the confirmed observation for evidence, negative checks and
+        // the next refresh. The lease deadline stays fixed. Only this fence
+        // can admit the current poll, and no admission survives its drop.
+        self.authorization = authorization;
+        self.check()?;
+        Ok(fence)
+    }
+
     pub async fn refresh(&mut self) -> Result<()> {
         self.check()?;
-        let (authorization, observations) = OutputObservation::capture(boxed(|| {
+        let (authorization, _) = OutputObservation::capture(boxed(|| {
             self.host
                 .owners
                 .server
@@ -717,7 +747,6 @@ impl Lease {
         .await
         .map_err(|_| Error::Denied)?;
         self.authorization = authorization;
-        self.observations = observations;
         self.check()
     }
     /// Historical metadata only; never deserialize it into current authority.

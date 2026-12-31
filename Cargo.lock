@@ -2735,9 +2735,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-core"
-version = "0.1.2+lo.g8d2bda7bb769"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "f3a1a7a3522ae353bd19bd17688f1ec07ee042d2b3a666dbd4f17c49630addb8"
+version = "0.1.2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=613cb2ba8b1aae2f58108cfc6589ddc1bd64c584#613cb2ba8b1aae2f58108cfc6589ddc1bd64c584"
 dependencies = [
  "base64 0.22.1",
  "lo-parser",
@@ -2749,9 +2748,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-db"
-version = "0.1.3+lo.g8d2bda7bb769"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "e7f8c6e3cdee58d2ece6786547ea4207de5f74b3259755769e7d9d94c75b9d94"
+version = "0.1.3"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=613cb2ba8b1aae2f58108cfc6589ddc1bd64c584#613cb2ba8b1aae2f58108cfc6589ddc1bd64c584"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2869,9 +2867,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-jwt"
-version = "0.1.2+lo.g8d2bda7bb769"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "4a46bd6f8eb49b7441a022f29e14feb1443300ff03f9f7822b23669bb29813e5"
+version = "0.1.2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=613cb2ba8b1aae2f58108cfc6589ddc1bd64c584#613cb2ba8b1aae2f58108cfc6589ddc1bd64c584"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -2903,9 +2900,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-supervisor"
-version = "0.1.0+lo.g8d2bda7bb769"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "8ded656435cff2430d229cf1ea510d7cbceea755fc3fe575cd3fd84467b5151d"
+version = "0.1.0"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=613cb2ba8b1aae2f58108cfc6589ddc1bd64c584#613cb2ba8b1aae2f58108cfc6589ddc1bd64c584"
 dependencies = [
  "getrandom 0.4.3",
  "rustix",
@@ -2917,9 +2913,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-validation"
-version = "0.1.2+lo.g8d2bda7bb769"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "7833b56cfafb38f82629f54fd91758a27e379b3c7be9dcfb856cf1208dc508c8"
+version = "0.1.2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=613cb2ba8b1aae2f58108cfc6589ddc1bd64c584#613cb2ba8b1aae2f58108cfc6589ddc1bd64c584"
 dependencies = [
  "jsonschema",
  "lo-gnap-core",

@@ -1,6 +1,9 @@
 //! Attributed questions and at-most-once execution claims. These records confer
 //! no data access: retained rows must pass the reader's current policy separately.
-use crate::{CompletedQuery, Error, Result, Store, bounded, case_access, digest, query_digest};
+use crate::{
+    CompletedQuery, Error, Result, Store, bounded, case_access, digest, previous_operation,
+    query_digest, record_operation,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_postgres::types::{ToSql, Type};
@@ -86,20 +89,7 @@ async fn previous_edit(
     request: &str,
 ) -> Result<Option<Value>> {
     case_access(tx, actor, case, true).await?;
-    tx.query_one(
-        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-        &[&format!("{actor}/{key}")],
-    )
-    .await?;
-    let row = tx.query_opt(
-        "SELECT request_digest,result FROM lookout.operation WHERE actor_id=$1::text::uuid AND request_key=$2",
-        &[&actor,&key],
-    ).await?;
-    match row {
-        Some(row) if row.get::<_, String>(0) != request => Err(Error::Conflict),
-        Some(row) => Ok(Some(row.get(1))),
-        None => Ok(None),
-    }
+    previous_operation(tx, actor, key, request).await
 }
 
 impl Store {
@@ -124,27 +114,31 @@ impl Store {
             return Ok(result);
         }
         let revision: i64 = tx
-            .query_opt(
+            .query_typed_opt(
                 "UPDATE lookout.investigation SET workflow_status=$2, revision=revision+1
              WHERE id=$1::text::uuid AND revision=$3 AND workflow_status<>$2 RETURNING revision",
-                &[&case, &command.status, &command.expected_revision],
+                &[
+                    (&case, Type::TEXT),
+                    (&command.status, Type::TEXT),
+                    (&command.expected_revision, Type::INT8),
+                ],
             )
             .await?
             .ok_or(Error::Conflict)?
-            .get(0);
+            .try_get(0)?;
         let result = json!({"id":case,"status":command.status,"revision":revision});
-        tx.execute(
+        tx.execute_typed(
             "INSERT INTO lookout.activity(investigation_id,actor_id,kind,detail)
              VALUES($1::text::uuid,$2::text::uuid,$3,$4)",
-            &[&case, &actor, &format!("case_{}", command.status), &result],
+            &[
+                (&case, Type::TEXT),
+                (&actor, Type::TEXT),
+                (&format!("case_{}", command.status), Type::TEXT),
+                (&result, Type::JSONB),
+            ],
         )
         .await?;
-        tx.execute(
-            "INSERT INTO lookout.operation(actor_id,request_key,request_digest,result)
-             VALUES($1::text::uuid,$2,$3,$4)",
-            &[&actor, &command.request_key, &request, &result],
-        )
-        .await?;
+        record_operation(&tx, actor, &command.request_key, &request, &result).await?;
         tx.commit().await?;
         Ok(result)
     }
@@ -210,7 +204,7 @@ impl Store {
         .await?;
         tx.execute("INSERT INTO lookout.activity(investigation_id,actor_id,kind,detail) VALUES($1::text::uuid,$2::text::uuid,'question_updated',$3)", &[&case,&actor,&json!({"question_id":command.id,"revision":revision})]).await?;
         let result = json!({"id":command.id,"revision":revision});
-        tx.execute("INSERT INTO lookout.operation(actor_id,request_key,request_digest,result) VALUES($1::text::uuid,$2,$3,$4)", &[&actor,&command.request_key,&request,&result]).await?;
+        record_operation(&tx, actor, &command.request_key, &request, &result).await?;
         tx.commit().await?;
         Ok(result)
     }

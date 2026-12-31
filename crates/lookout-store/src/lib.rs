@@ -171,23 +171,45 @@ impl Store {
     /// Unknown identities are not enrolled implicitly by signing in.
     pub async fn actor_for_identity(&self, issuer: &str, subject: &str) -> Result<String> {
         self.client
-            .query_opt(
+            .query_typed_opt(
                 "SELECT id::text FROM lookout.actor WHERE issuer=$1 AND subject=$2 AND active",
-                &[&issuer, &subject],
+                &[(&issuer, Type::TEXT), (&subject, Type::TEXT)],
             )
             .await?
-            .map(|r| r.get(0))
-            .ok_or(Error::Denied)
+            .ok_or(Error::Denied)?
+            .try_get(0)
+            .map_err(Error::Database)
     }
     /// The newest 200 alert references visible through current team membership.
     /// Resource policy must still be enforced by the service before release.
     pub async fn alerts(&self, actor: &str) -> Result<Value> {
-        let rows = self.client.query("SELECT jsonb_build_object('id',a.id,'team_id',a.team_id,'title',a.title,'source',a.source,'external_id',a.external_id,'revision',a.revision,'observed_at',COALESCE(d.finding->'observed_at',to_jsonb(a.observed_at)),'context',a.context,'detectr',d.finding,
-            'cases',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',i.id,'title',i.title,'status',i.workflow_status,'revision',i.revision,'created_at',i.created_at) ORDER BY i.created_at,i.id) FROM lookout.investigation i WHERE i.alert_id=a.id AND i.team_id=a.team_id),'[]'::jsonb))
-            FROM lookout.alert_reference a JOIN lookout.membership m ON m.team_id=a.team_id JOIN lookout.actor u ON u.id=m.actor_id
-            LEFT JOIN lookout.detectr_alert_overview d ON d.alert_id=a.id AND d.team_id=a.team_id
-            WHERE m.actor_id=$1::text::uuid AND m.active AND u.active ORDER BY a.observed_at DESC,a.id LIMIT 200",&[&actor]).await?;
-        Ok(Value::Array(rows.into_iter().map(|r| r.get(0)).collect()))
+        let row = self
+            .client
+            .query_typed_opt(
+                concat!(include_str!("alerts.sql"), " AND u.id=$1::text::uuid"),
+                &[(&actor, Type::TEXT)],
+            )
+            .await?;
+        match row {
+            Some(row) => Ok(row.try_get(0)?),
+            None => Ok(json!([])),
+        }
+    }
+    /// Resolve the signed-in actor and current memberships in one snapshot.
+    /// An unknown or disabled actor is distinct from a member with no alerts.
+    pub async fn alerts_for_identity(&self, issuer: &str, subject: &str) -> Result<Value> {
+        let row = self
+            .client
+            .query_typed_opt(
+                concat!(
+                    include_str!("alerts.sql"),
+                    " AND u.issuer=$1 AND u.subject=$2"
+                ),
+                &[(&issuer, Type::TEXT), (&subject, Type::TEXT)],
+            )
+            .await?
+            .ok_or(Error::Denied)?;
+        Ok(row.try_get(0)?)
     }
     pub async fn create_case(&mut self, actor: &str, alert: &str, title: &str) -> Result<String> {
         self.create_case_inner(actor, alert, title, None).await
@@ -214,46 +236,57 @@ impl Store {
         }
         let tx = self.client.transaction().await?;
         let row = tx
-            .query_opt(
+            .query_typed_opt(
                 "SELECT a.team_id::text FROM lookout.alert_reference a
             JOIN lookout.membership m ON m.team_id=a.team_id
             JOIN lookout.actor u ON u.id=m.actor_id
             WHERE a.id=$1::text::uuid AND m.actor_id=$2::text::uuid AND m.active AND u.active
             FOR SHARE OF a,m,u",
-                &[&alert, &actor],
+                &[(&alert, Type::TEXT), (&actor, Type::TEXT)],
             )
             .await?
             .ok_or(Error::Denied)?;
-        let team: String = row.get(0);
+        let team: String = row.try_get(0)?;
         let request = digest(
             &serde_json::to_vec(&json!({"operation":"case.create","alert":alert,"title":title}))
                 .map_err(|_| Error::Invalid)?,
         );
-        if let Some(key) = key {
-            tx.query_one(
-                "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-                &[&format!("{actor}/{key}")],
-            )
-            .await?;
-            if let Some(row) = tx.query_opt("SELECT request_digest,result FROM lookout.operation WHERE actor_id=$1::text::uuid AND request_key=$2", &[&actor,&key]).await? {
-                if row.get::<_,String>(0) != request { return Err(Error::Conflict); }
-                let result: Value = row.get(1);
-                let id = result.get("case_id").and_then(Value::as_str).ok_or(Error::Invalid)?.to_owned();
-                tx.commit().await?;
-                return Ok(id);
-            }
+        if let Some(key) = key
+            && let Some(result) = previous_operation(&tx, actor, key, &request).await?
+        {
+            let id = result
+                .get("case_id")
+                .and_then(Value::as_str)
+                .ok_or(Error::Invalid)?
+                .to_owned();
+            tx.commit().await?;
+            return Ok(id);
         }
         let id: String = tx
-            .query_one(
+            .query_typed_one(
                 "INSERT INTO lookout.investigation(team_id,alert_id,title,created_by)
             VALUES($1::text::uuid,$2::text::uuid,$3,$4::text::uuid) RETURNING id::text",
-                &[&team, &alert, &title, &actor],
+                &[
+                    (&team, Type::TEXT),
+                    (&alert, Type::TEXT),
+                    (&title, Type::TEXT),
+                    (&actor, Type::TEXT),
+                ],
             )
             .await?
-            .get(0);
-        tx.execute("INSERT INTO lookout.activity(investigation_id,actor_id,kind,detail) VALUES($1::text::uuid,$2::text::uuid,'case_created',$3)",&[&id,&actor,&json!({"alert_id":alert})]).await?;
+            .try_get(0)?;
+        tx.execute_typed(
+            "INSERT INTO lookout.activity(investigation_id,actor_id,kind,detail)
+             VALUES($1::text::uuid,$2::text::uuid,'case_created',$3)",
+            &[
+                (&id, Type::TEXT),
+                (&actor, Type::TEXT),
+                (&json!({"alert_id":alert}), Type::JSONB),
+            ],
+        )
+        .await?;
         if let Some(key) = key {
-            tx.execute("INSERT INTO lookout.operation(actor_id,request_key,request_digest,result) VALUES($1::text::uuid,$2,$3,$4)", &[&actor,&key,&request,&json!({"case_id":id})]).await?;
+            record_operation(&tx, actor, key, &request, &json!({"case_id":id})).await?;
         }
         tx.commit().await?;
         Ok(id)
@@ -423,17 +456,11 @@ impl Store {
         );
         let tx = self.client.transaction().await?;
         case_access(&tx, actor, case, true).await?;
-        // The case lock serializes revisions; the key lock serializes cross-case retries.
-        tx.query_one(
-            "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
-            &[&format!("{actor}/{}", command.request_key)],
-        )
-        .await?;
-        if let Some(row)=tx.query_opt("SELECT request_digest,result FROM lookout.operation WHERE actor_id=$1::text::uuid AND request_key=$2",&[&actor,&command.request_key]).await? {
-            if row.get::<_,String>(0)!=request {return Err(Error::Conflict)}
-            let saved=serde_json::from_value(row.get(1)).map_err(|_|Error::Invalid)?;
+        if let Some(result) = previous_operation(&tx, actor, &command.request_key, &request).await?
+        {
+            let saved = serde_json::from_value(result).map_err(|_| Error::Invalid)?;
             tx.commit().await?;
-            return Ok(saved)
+            return Ok(saved);
         }
         let query=tx.query_opt("SELECT rows FROM lookout.query_execution WHERE id=$1::text::uuid AND investigation_id=$2::text::uuid AND actor_id=$3::text::uuid AND completion='confirmed'",&[&command.query_id,&case,&actor]).await?.ok_or(Error::Denied)?;
         let rows: Value = query.get(0);
@@ -462,7 +489,7 @@ impl Store {
         };
         let result = json!(saved);
         tx.execute("INSERT INTO lookout.activity(investigation_id,actor_id,kind,detail) VALUES($1::text::uuid,$2::text::uuid,'evidence_and_note_saved',$3)",&[&case,&actor,&result]).await?;
-        tx.execute("INSERT INTO lookout.operation(actor_id,request_key,request_digest,result) VALUES($1::text::uuid,$2,$3,$4)",&[&actor,&command.request_key,&request,&result]).await?;
+        record_operation(&tx, actor, &command.request_key, &request, &result).await?;
         tx.commit().await?;
         Ok(saved)
     }
@@ -533,16 +560,68 @@ fn digest(bytes: &[u8]) -> String {
 }
 async fn case_access(tx: &Transaction<'_>, actor: &str, case: &str, write: bool) -> Result<()> {
     let mode = if write { "UPDATE" } else { "SHARE" };
-    tx.query_opt(
+    tx.query_typed_opt(
         &format!(
             "SELECT m.actor_id FROM lookout.investigation i
         JOIN lookout.membership m ON m.team_id=i.team_id JOIN lookout.actor a ON a.id=m.actor_id
         WHERE i.id=$1::text::uuid AND m.actor_id=$2::text::uuid AND m.active AND a.active
         FOR SHARE OF m,a FOR {mode} OF i"
         ),
-        &[&case, &actor],
+        &[(&case, Type::TEXT), (&actor, Type::TEXT)],
     )
     .await?
     .ok_or(Error::Denied)?;
+    Ok(())
+}
+
+// Callers lock current membership and any case first. Keep lock acquisition
+// and receipt lookup in separate statements so a waiter sees the preceding
+// commit under READ COMMITTED. Typed parameters avoid a separate prepare
+// exchange on these short-lived, publication-guarded connections.
+async fn previous_operation(
+    tx: &Transaction<'_>,
+    actor: &str,
+    key: &str,
+    request: &str,
+) -> Result<Option<Value>> {
+    tx.query_typed_one(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1,0))",
+        &[(&format!("{actor}/{key}"), Type::TEXT)],
+    )
+    .await?;
+    let Some(row) = tx
+        .query_typed_opt(
+            "SELECT request_digest,result FROM lookout.operation
+         WHERE actor_id=$1::text::uuid AND request_key=$2",
+            &[(&actor, Type::TEXT), (&key, Type::TEXT)],
+        )
+        .await?
+    else {
+        return Ok(None);
+    };
+    if row.try_get::<_, &str>(0)? != request {
+        return Err(Error::Conflict);
+    }
+    Ok(Some(row.try_get(1)?))
+}
+
+async fn record_operation(
+    tx: &Transaction<'_>,
+    actor: &str,
+    key: &str,
+    request: &str,
+    result: &Value,
+) -> Result<()> {
+    tx.execute_typed(
+        "INSERT INTO lookout.operation(actor_id,request_key,request_digest,result)
+         VALUES($1::text::uuid,$2,$3,$4)",
+        &[
+            (&actor, Type::TEXT),
+            (&key, Type::TEXT),
+            (&request, Type::TEXT),
+            (result, Type::JSONB),
+        ],
+    )
+    .await?;
     Ok(())
 }

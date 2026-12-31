@@ -37,6 +37,7 @@ fn deadline() -> Instant {
 #[allow(clippy::too_many_arguments)]
 pub async fn check(
     host: &Arc<Host>,
+    grant_store: Arc<lo_gnap_db::GnapStore>,
     clock: &Arc<Clock>,
     alice: &Session,
     bob: &Session,
@@ -258,6 +259,7 @@ pub async fn check(
 
     let enrolled = super::enrollment::check(
         host,
+        grant_store,
         clock,
         alice,
         alice_grant,

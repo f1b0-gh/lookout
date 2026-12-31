@@ -27,7 +27,6 @@ impl lo_sig::Clock for Clock {
 pub struct Lab {
     pub server: Arc<Server>,
     pub store: Arc<GnapStore>,
-    pub admission: Admission,
     pub clock: Arc<Clock>,
     pub fixture: Arc<support::Fixture>,
     pub nonce: AtomicU64,
@@ -81,22 +80,27 @@ impl Lab {
         clock: Arc<Clock>,
     ) -> Self {
         let base = StoreClock::now(clock.as_ref()).unwrap();
-        Self::configured_with_fixture(
-            Vec::new(),
-            clock,
-            Arc::new(Aes256Gcm::new([17; 32]).unwrap()),
-            fixture,
-            operations,
-            base,
-        )
-        .await
+        Self::configured_with_fixture(Vec::new(), clock, fixture, operations, base, None).await
     }
     pub async fn enrolled(
         cohort: Arc<control::participants::Cohort>,
         fixture: Arc<support::Fixture>,
         clock: Arc<Clock>,
+        store: Arc<GnapStore>,
     ) -> Self {
-        Self::enrolled_at(cohort, fixture, clock, &[0]).await
+        let base = StoreClock::now(clock.as_ref()).unwrap();
+        let operation = operation(Direction::Apply)
+            .with_participants(cohort)
+            .unwrap();
+        Self::configured_with_fixture(
+            Vec::new(),
+            clock,
+            fixture,
+            vec![operation],
+            base,
+            Some(store),
+        )
+        .await
     }
     pub async fn enrolled_at(
         cohort: Arc<control::participants::Cohort>,
@@ -108,7 +112,6 @@ impl Lab {
         Self::configured_with_fixture(
             Vec::new(),
             clock,
-            Arc::new(Aes256Gcm::new([17; 32]).unwrap()),
             fixture,
             revisions
                 .iter()
@@ -119,18 +122,18 @@ impl Lab {
                 })
                 .collect(),
             base,
+            None,
         )
         .await
     }
     async fn configured_with_fixture(
         management: Vec<control::ManagementApproval>,
         clock: Arc<Clock>,
-        protector: Arc<dyn SecretProtector>,
         fixture: Arc<support::Fixture>,
         operations: Vec<Operation>,
         base: u64,
+        shared_store: Option<Arc<GnapStore>>,
     ) -> Self {
-        let admission = Admission::default();
         let (store, jwt_seed) = if let Some(path) = std::env::var_os("LOOKOUT_DEMO_ADOPTION_STORE")
         {
             use std::io::Write;
@@ -166,7 +169,7 @@ impl Lab {
                 Arc::new(Aes256Gcm::new(key).unwrap()),
                 clock.clone(),
                 StoreOptions::default(),
-                admission.clone(),
+                Admission::default(),
                 identity,
             )
             .await
@@ -181,25 +184,28 @@ impl Lab {
                 "identity":identity,"protection_key":key,"issuer_seed":jwt_seed,"binding":fixture.binding.encode(),"keyset":fixture.set.encode(),
                 "events":fixture.kel,"observed_at":fixture.checkpoint.observed_at,"valid_until":fixture.checkpoint.valid_until})).unwrap()).unwrap();
             custody.sync_all().unwrap();
-            (store, jwt_seed)
+            (Arc::new(store), jwt_seed)
+        } else if let Some(store) = shared_store {
+            (store, [44; 32])
         } else {
             (
-                lo_gnap_db::LedgerFixture::start("control-test")
-                    .await
-                    .unwrap()
-                    .into_store(
-                        protector,
-                        clock.clone(),
-                        StoreOptions::default(),
-                        admission.clone(),
-                        [11; 32],
-                    )
-                    .await
-                    .unwrap(),
+                Arc::new(
+                    lo_gnap_db::LedgerFixture::start("control-test")
+                        .await
+                        .unwrap()
+                        .into_store(
+                            Arc::new(Aes256Gcm::new([17; 32]).unwrap()),
+                            clock.clone(),
+                            StoreOptions::default(),
+                            Admission::default(),
+                            [11; 32],
+                        )
+                        .await
+                        .unwrap(),
+                ),
                 [44; 32],
             )
         };
-        let store = Arc::new(store);
         let policy = SharedPolicy::new(
             snapshot_at(1, "permit(principal, action, resource);", &operations, base),
             base,
@@ -272,7 +278,6 @@ impl Lab {
         Self {
             server: Arc::new(server),
             store,
-            admission,
             clock,
             fixture,
             nonce: AtomicU64::new(0),

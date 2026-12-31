@@ -103,7 +103,7 @@ async fn serve(config: Config) -> Result<()> {
     )?;
     let replay = Arc::new(material.store(&config.state, false).await?);
     let result: Result<()> = async {
-        let server = Arc::new(lo_gnap_as::Server::new(
+        let server = lo_gnap_as::Server::new(
             lo_gnap_as::ServerConfig {
                 origin: config.origin.clone(),
                 grant_lifetime: 120,
@@ -114,7 +114,7 @@ async fn serve(config: Config) -> Result<()> {
             policy.clone(),
             material.issuer(&config.origin)?,
             Arc::new(lo_gnap_db::SystemClock),
-        )?);
+        )?;
         let host = material.host(&config, server, auth.clone(), policy, replay.clone())?;
         let mut service = lookout_api::Service::new(auth, host, database).with_site(site);
         if config.site_alerts_staging_file.is_some() {

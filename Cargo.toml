@@ -43,6 +43,16 @@ lo-sig = { version = "=0.1.1", registry = "gitea" }
 url = "=2.5.9"
 rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 
+# The registry's 0.1.3 build predates OutputFence::reauthorize. Keep its
+# four local GNAP dependencies on the same source so all callers agree on
+# the identities of shared types. The native host stays on its registry pin.
+[patch.gitea]
+lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
+lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
+lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
+lo-gnap-supervisor = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
+lo-gnap-validation = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
+
 # Match the pinned GNAP host's reviewed dependency graph.
 [patch.crates-io]
 object_store = { version = "=0.14.3", registry = "gitea" }

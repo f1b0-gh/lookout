@@ -265,6 +265,26 @@ async fn second_analyst_receives_the_saved_evidence_and_note() {
     ));
     let inbox = store.alerts(alice).await.unwrap();
     assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(
+        store
+            .alerts_for_identity("https://id.example", "alice")
+            .await
+            .unwrap(),
+        inbox
+    );
+    assert_eq!(
+        store
+            .alerts_for_identity("https://id.example", "eve")
+            .await
+            .unwrap(),
+        json!([])
+    );
+    assert!(matches!(
+        store
+            .alerts_for_identity("https://other.example", "alice")
+            .await,
+        Err(Error::Denied)
+    ));
     assert_eq!(inbox[0]["id"], alert);
     assert_eq!(store.alerts(eve).await.unwrap(), json!([]));
     let case = store
@@ -634,6 +654,49 @@ async fn team_fixture() -> Client {
       INSERT INTO lookout.membership SELECT '00000000-0000-0000-0000-000000000020',id,true FROM lookout.actor WHERE subject <> 'outsider';
       INSERT INTO lookout.alert_reference(id,team_id,source,external_id,revision,title) VALUES('00000000-0000-0000-0000-000000000010','00000000-0000-0000-0000-000000000020','test','alert','1','Alert');").await.unwrap();
     c
+}
+
+#[tokio::test]
+async fn overview_bounds_each_section_and_keeps_attempts_private() {
+    let c = team_fixture().await;
+    let alice = "00000000-0000-0000-0000-000000000001";
+    let bob = "00000000-0000-0000-0000-000000000002";
+    let case = "00000000-0000-0000-0000-000000000031";
+    c.batch_execute(
+        "INSERT INTO lookout.investigation(id,team_id,alert_id,title,created_by)
+         SELECT '00000000-0000-0000-0000-000000000031',team_id,id,'Test',
+                '00000000-0000-0000-0000-000000000001' FROM lookout.alert_reference;
+         WITH extra AS (
+             INSERT INTO lookout.actor(issuer,subject,display_name)
+             SELECT 'issuer','extra-'||n,'Member '||n FROM generate_series(1,199) n
+             RETURNING id
+         )
+         INSERT INTO lookout.membership(team_id,actor_id)
+         SELECT '00000000-0000-0000-0000-000000000020',id FROM extra;
+         INSERT INTO lookout.query_attempt(id,investigation_id,actor_id,request_digest)
+         SELECT gen_random_uuid(),id,created_by,'digest' FROM lookout.investigation
+         CROSS JOIN generate_series(1,21);
+         INSERT INTO lookout.activity(investigation_id,actor_id,kind,detail)
+         SELECT id,created_by,'test','{}' FROM lookout.investigation
+         CROSS JOIN generate_series(1,21)",
+    )
+    .await
+    .unwrap();
+    let mut store = Store::new(c);
+    let view = store.case_overview(alice, case).await.unwrap();
+    assert_eq!(view["members"].as_array().unwrap().len(), 200);
+    assert_eq!(view["members_has_more"], true);
+    assert_eq!(view["recent_queries"].as_array().unwrap().len(), 20);
+    assert_eq!(view["queries_has_more"], true);
+    assert_eq!(view["recent_activity"].as_array().unwrap().len(), 20);
+    assert_eq!(view["activity_has_more"], true);
+    assert_eq!(view["recent_evidence"], json!([]));
+    assert_eq!(view["evidence_has_more"], false);
+    assert_eq!(view["questions"], json!([]));
+    let other = store.case_overview(bob, case).await.unwrap();
+    assert_eq!(other["recent_queries"], json!([]));
+    assert_eq!(other["queries_has_more"], false);
+    assert_eq!(other["recent_activity"], view["recent_activity"]);
 }
 
 #[tokio::test]

@@ -31,6 +31,19 @@ failed validation prevents the protected output from being released.
 Authorization evidence records what the host checked. It does not attest
 to the durability of an external result sink.
 
+For a protected write, the lease takes the business data fence first.
+`OutputFence::reauthorize` then refreshes the original GNAP resource
+and confirms its revision under the GNAP output guard. A warm, complete
+single-store page needs one ordered ledger exchange for this step.
+A changed or unknown revision blocks the write. The lease checks the
+original session, deadline, site authority, data policy and withdrawal
+before one synchronous poll. Pending drops both guards. A new poll
+requires fresh authorization. The lease retains the confirmed observation
+as evidence, for negative checks and as input to the next refresh.
+The original deadline remains fixed and no admission is retained.
+Opening a grant, admitting the request
+and publishing later writes each have their own storage operations.
+
 The [restart fixture](tests/support/restart.rs) keeps the application
 and policy groups alive across independent opens. Set `LO_LEDGER_NODE`
 to the matching QUIC broker and voter executable. Keep the same identity,
