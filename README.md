@@ -2,6 +2,8 @@
 
 Lookout lets analysts open an alert, investigate it and hand the case to a teammate. In the local demo, Alice and Bob can sign in with separate Keycloak accounts and share an investigation stored in PostgreSQL 19. An unassigned account demonstrates access refusal. The seeded alerts are synthetic.
 
+[Architecture](ARCHITECTURE.md)
+
 The Linux demo runs on loopback. Build it from the reviewed main revision. [lookout source, `7056c2de`](https://github.com/f1b0-gh/lookout/tree/7056c2de858e8305531f7e36fe0abe44a65da55d)
 
 ## Start the demo
