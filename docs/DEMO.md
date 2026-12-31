@@ -20,7 +20,7 @@ stop or delete voter disks. Use a fresh stream for each new run.
   [Cargo source replacement](https://doc.rust-lang.org/cargo/reference/source-replacement.html).
 - Docker available to the operator, Python 3.11+, OpenSSL 3 CLI, Nickel 1.18+,
   Node 24/npm, Rustup, and Nix with `nix-prefetch-url`.
-- Rust 1.99.1 is selected by `rust-toolchain.toml`. The native wrapper uses the
+- Rust 1.101.0 is selected by `rust-toolchain.toml`. The native wrapper uses the
   pinned GNAP dependency's OpenSSL 4.1 environment; the system OpenSSL 3 executable
   used for CA provisioning is a separate tool.
 - For headless browser qualification: Playwright Firefox and NSS `certutil`
