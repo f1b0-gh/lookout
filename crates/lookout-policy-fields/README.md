@@ -124,3 +124,5 @@ Changed source meaning, narrower rights, unavailable coverage or withdrawal of
 the new selection refuses the read. The cross-deployment integration regression
 uses two independent in-memory stores; it proves this application comparison
 behavior, not deployed storage continuity.
+
+[Architecture](ARCHITECTURE.md)

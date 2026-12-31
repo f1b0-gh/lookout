@@ -9,39 +9,39 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-lo-control = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b" }
-lo-pdp = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a", features = ["compiler"] }
-lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b", features = ["compiler"] }
-lo-policy-journal = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-storage-host = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a", default-features = false, features = ["policy"] }
+lo-control = { git = "https://github.com/f1b0-gh/gnap.git", rev = "489d833929d34a024e3d3f7735c2d46f828eb1eb" }
+lo-pdp = { features = ["compiler"], version = "=0.1.1", registry = "gitea" }
+lo-pdp-sdk = { features = ["compiler"], version = "=0.1.0", registry = "gitea" }
+lo-policy-journal = { version = "=0.1.2", registry = "gitea" }
+lo-storage-host = { default-features = false, features = ["policy"], version = "=0.1.3", registry = "gitea" }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread"] }
 tokio-postgres = { version = "=0.7.18", features = ["with-serde_json-1"] }
 serde = { version = ">=1.0.230, <=1.0.230", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
-lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b" }
-lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b" }
-lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b" }
-lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b" }
-lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b", default-features = false, features = ["lo-identity"] }
-lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b", default-features = false, features = ["multisite"] }
-lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b", default-features = false, features = ["lo-identity"] }
-lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b" }
-lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "cca08595e3b7fa5e2ace037ecdbf65f70f01992b", default-features = false }
-lo-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-kernel = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-did = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-sig-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-sig = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
+lo-gnap-core = { version = "=0.1.2", registry = "gitea" }
+lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "489d833929d34a024e3d3f7735c2d46f828eb1eb" }
+lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "489d833929d34a024e3d3f7735c2d46f828eb1eb" }
+lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "489d833929d34a024e3d3f7735c2d46f828eb1eb" }
+lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "489d833929d34a024e3d3f7735c2d46f828eb1eb", default-features = false, features = ["lo-identity"] }
+lo-gnap-db = { default-features = false, features = ["multisite"], version = "=0.1.3", registry = "gitea" }
+lo-gnap-http = { default-features = false, features = ["lo-identity"], version = "=0.1.0", registry = "gitea" }
+lo-gnap-policy = { version = "=0.1.2", registry = "gitea" }
+lo-gnap-jwt = { default-features = false, version = "=0.1.2", registry = "gitea" }
+lo-appkey = { version = "=0.1.3", registry = "gitea" }
+lo-kernel = { version = "=0.1.3", registry = "gitea" }
+lo-did = { version = "=0.1.2", registry = "gitea" }
+lo-sig-appkey = { version = "=0.1.2", registry = "gitea" }
+lo-sig = { version = "=0.1.1", registry = "gitea" }
 url = "=2.5.9"
 rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 
 # Match the pinned GNAP host's reviewed dependency graph.
 [patch.crates-io]
-object_store = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-rustls = { registry = "kellnr", version = "=0.23.49" }
-pingora-proxy = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-slh-dsa = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
+object_store = { version = "=0.14.3", registry = "gitea" }
+rustls = { registry = "gitea", version = "=0.23.50" }
+pingora-proxy = { version = "=0.9.2", registry = "gitea" }
+slh-dsa = { version = "=0.1.1", registry = "gitea" }
 
 # Exact pinned sources plus the bounded worker inspection timeout extension.
 # See vendor/lo-executor/LOOKOUT.md for provenance and removal criteria.
@@ -60,27 +60,31 @@ opt-level = 3
 [profile.dev.package.lo-kernel]
 opt-level = 3
 
-[patch.kellnr]
-lo-crypto-profiles = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-did = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-kernel = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-mtc = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-parser = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-pdp = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-policy-journal = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-service-syntax = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-sharedlog = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-sig = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-sig-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-storage-core = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-wimse-identifier = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-x509 = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-appkey = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-hop = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-https = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-proxy = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-proxy-pkix = { git = "https://github.com/f1b0-gh/lo.git", rev = "2f3dc640f8ae725a17ecb4f79aafc22b01ddb474" }
-lo-routing = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-storage-ha = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-storage-host = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
-lo-storage-policy = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "7011ca1a11613942e287d9fadefa45287b2e116a" }
+[patch."https://github.com/f1b0-gh/gnap.git"]
+lo-gnap-binding = { version = "=0.1.2", registry = "gitea" }
+lo-gnap-core = { version = "=0.1.2", registry = "gitea" }
+lo-gnap-db = { version = "=0.1.3", registry = "gitea" }
+lo-gnap-http = { version = "=0.1.0", registry = "gitea" }
+lo-gnap-jwt = { version = "=0.1.2", registry = "gitea" }
+lo-gnap-policy = { version = "=0.1.2", registry = "gitea" }
+lo-gnap-supervisor = { version = "=0.1.0", registry = "gitea" }
+lo-gnap-validation = { version = "=0.1.2", registry = "gitea" }
+lo-pdp-sdk = { version = "=0.1.0", registry = "gitea" }
+
+[patch."https://github.com/f1b0-gh/lo.git"]
+lo-did = { version = "=0.1.2", registry = "gitea" }
+lo-events = { version = "=0.1.2", registry = "gitea" }
+lo-hop = { version = "=0.1.1", registry = "gitea" }
+lo-hsm = { version = "=0.1.3", registry = "gitea" }
+lo-kernel = { version = "=0.1.3", registry = "gitea" }
+lo-keyset = { version = "=0.1.2", registry = "gitea" }
+lo-mtc = { version = "=0.1.2", registry = "gitea" }
+lo-proxy = { version = "=0.1.1", registry = "gitea" }
+lo-proxy-pkix = { version = "=0.1.0", registry = "gitea" }
+lo-service-syntax = { version = "=0.1.0", registry = "gitea" }
+lo-storage = { version = "=0.1.2", registry = "gitea" }
+lo-storage-fs = { version = "=0.1.2", registry = "gitea" }
+lo-wimse-identifier = { version = "=0.1.0", registry = "gitea" }
+lo-x509 = { version = "=0.1.2", registry = "gitea" }
+lo-x509-lifecycle = { version = "=0.1.2", registry = "gitea" }
+slh-dsa = { version = "=0.1.1", registry = "gitea" }

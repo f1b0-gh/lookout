@@ -193,3 +193,5 @@ An older worker refuses the new field rather than silently ignoring it.
 The real-worker tests accept `LOOKOUT_GENERATION_TEST_ADMISSION_TIMEOUT_MS`
 with the same bounds. Omitting it exercises the four-second default. This test
 setting does not configure a deployed server.
+
+[Architecture](ARCHITECTURE.md)
