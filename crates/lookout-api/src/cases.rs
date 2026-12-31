@@ -103,6 +103,9 @@ fn public_evidence(record: &Value, show_window: bool) -> Result<Value, Reply> {
         })
         .collect::<Vec<_>>();
     let mut query = json!({"id":record["query_id"], "sql":record["sql"]});
+    if let Some(truncated) = record["source"]["truncated"].as_bool() {
+        query["truncated"] = truncated.into();
+    }
     if show_window {
         for key in ["from", "to"] {
             query[key] = record["scope"][key]
@@ -132,11 +135,12 @@ mod tests {
             "actor_id":"author", "actor_name":"Alice", "recorded_at":"recorded",
             "query_id":"query", "sql":"SELECT owner FROM logs", "notes_has_more":false,
             "scope":{"from":"start", "to":"end", "scopes":["private-native-scope"]},
-            "source":{"secret":"protected-source"}, "policy":{"secret":"protected-policy"},
+            "source":{"secret":"protected-source","truncated":true}, "policy":{"secret":"protected-policy"},
             "future_private_field":"must-not-copy",
             "notes":[{"id":"note", "body":"Investigate origin", "actor_id":"author", "actor_name":"Alice", "recorded_at":"recorded", "private":"must-not-copy"}]
         });
         let allowed = public_evidence(&record, true).ok().unwrap();
+        assert_eq!(allowed["query"]["truncated"], true);
         assert_eq!(allowed.as_object().unwrap().len(), 9);
         assert_eq!(allowed["query"]["from"], "start");
         assert_eq!(allowed["notes"][0]["actor"], allowed["actor"]);

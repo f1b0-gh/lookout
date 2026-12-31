@@ -2,14 +2,18 @@
 
 Lookout lets analysts open an alert, investigate it and hand the case to a teammate. In the local demo, Alice and Bob can sign in with separate Keycloak accounts and share an investigation stored in PostgreSQL 19. An unassigned account demonstrates access refusal. The seeded alerts are synthetic.
 
-[Architecture](ARCHITECTURE.md)
+The Linux demo runs on loopback with two browser profiles. To share case links
+across machines, use the [private-network deployment](docs/PRIVATE-NETWORK.md).
+See [how Lookout checks a handoff](ARCHITECTURE.md#follow-a-handoff).
 
-The Linux demo runs on loopback. Build it from the reviewed main revision. [lookout source, `7056c2de`](https://github.com/f1b0-gh/lookout/tree/7056c2de858e8305531f7e36fe0abe44a65da55d)
+Build from [the current main branch](https://github.com/f1b0-gh/lookout/tree/main).
+Record the checkout with `git rev-parse HEAD` before building. The server requires
+[GitHub and Gitea access](#development-and-access) and a configured ledger.
 
 ## Start the demo
 
 Follow **[the demo guide](docs/DEMO.md)** to build, configure and launch it.
-The main operator commands are:
+Once initialized, run the server in the foreground. Use a second terminal for status and shutdown.
 
 ```sh
 python3 scripts/demo.py init --help
@@ -34,11 +38,28 @@ For a headless MSSP demonstration, follow a 15-minute alert count from two custo
 databases into the triage queue, then trace a signed IP search through the
 rendezvous relay. [Run and present the MSSP federation demo](demo/mssp-federation/README.md)
 
-## Try a handoff
+## Hand an investigation to Bob
 
-1. Sign in as Alice and open an alert. Check its source and event time. Save an investigation, add a question or note, and copy the case link.
-2. Open the link in Bob's own signed-in session. His contribution is recorded under his identity. An account outside the team cannot read the case.
-3. For an investigation that needs SQL, configure an approved source first. A saved search restores its query and time window. Select **Run** to request a new result. [Workspace guide](web/README.md) · [Native source setup](crates/lookout-server/SOURCES.md)
+Use the default accounts in separate browser profiles. Use synthetic data
+because team members can read the entire saved SQL, including literals.
+
+1. Sign in as Alice and open an alert. Enter `SELECT id FROM logs LIMIT 5`
+   and choose **Save investigation**. Copy the **Share investigation** link.
+2. Open **Saved searches**, name the search `Review alert`, select **This team**
+   and choose **Save current SQL**. In the **Investigation notebook**, add
+   a question for Bob and save it.
+3. Open the link as Bob. Load **Review alert** under **Saved searches**.
+   Loading a search preserves Bob’s UTC window and sends no event query.
+   **Run query** requests a new result under Bob’s permissions. The default
+   demo reports that no source is available. The case stays open.
+4. Choose **Mark waiting** to record that more information is needed.
+   **Close case** and **Reopen case** also update the activity history.
+   For an older demo, [upgrade its policy](docs/DEMO.md#enable-case-status-changes-in-an-older-demo).
+
+With an [approved source](crates/lookout-server/SOURCES.md), Lookout retains
+the result in the case. It returns up to 200 rows and warns if more matched.
+Choose rows and **Save evidence and note** to share an observation.
+See the [workspace guide](web/README.md) for recovery and access checks.
 
 ## Configuration tools
 
@@ -65,11 +86,20 @@ retained authority journals.
 Use Jujutsu (`jj`) for repository history and publication, with its Git backend
 for GitHub. An existing Git checkout can be adopted with `jj git init --colocate`.
 
-Linux, Docker, Python, Node 24, Nickel and the pinned Rust/native cryptography
-build environment are required. Cargo dependencies include private `f1b0-gh/gnap`,
-`lo`, `lo-commons` and `promise` repositories: cloning Lookout alone does not grant
-access to those dependencies. The locked host transport also reads the LO Rustls
-0.23.49 provider from Gitea. See [prerequisites and validation](docs/DEMO.md).
+The [build prerequisites](docs/DEMO.md#prerequisites) include Linux x86-64,
+Docker, Python 3.11+, Node 24, Nickel, Nix and the pinned Rust environment.
+[Cargo.lock](Cargo.lock) selects packages from the private Gitea `ops` registry.
+The [native launcher](scripts/native.py) also needs GitHub read access to
+`f1b0-gh/gnap` for the build scripts and `f1b0-gh/lo-commons` for ledger tests.
+The [web build](web/README.md) uses published npm packages independently.
+
+The [CI workflow](.github/workflows/checks.yml) runs web checks on pushes and
+pull requests. For native checks, configure `LOOKOUT_DEPENDENCIES_READ` with
+read-only access to the two GitHub repositories and `CARGO_REGISTRIES_GITEA_TOKEN`
+with the registry's read-only Bearer credential as Actions secrets. Run the
+workflow manually on the default branch. Set the repository variable
+`LOOKOUT_NATIVE_CI=true` to run native checks on every push to that branch.
+Only the dependency fetch step receives the credentials.
 
 [Implementation notes](docs/IMPLEMENTATION.md) describe investigation objects,
 query enforcement and earlier qualification campaigns. [AGENTS.md](AGENTS.md)
@@ -77,6 +107,10 @@ contains contributor constraints. The [initial Antislop review](docs/ANTISLOP.md
 records contextual scanner findings. Experiments belong in separate repositories
 under ignored `local/` and are not required to build the maintained application.
 
+## License
+
+Lookout-owned code is licensed under [Apache-2.0](LICENSE).
+Third-party code and fixtures retain their own licenses and notices.
 Vendored executor sources include their upstream licenses, revision, hashes and
 recorded patch in [vendor/lo-executor/LOOKOUT.md](vendor/lo-executor/LOOKOUT.md).
 Its checked-in WASM files are upstream test fixtures, not generated demo artifacts.

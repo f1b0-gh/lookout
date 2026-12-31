@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import tempfile
 import shutil
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -101,10 +102,11 @@ class DemoTests(unittest.TestCase):
         policy = self.demo.resource_policy('http://localhost:1/realms/lookout', users, 100)
         self.assertIn('alice-id', policy['source'])
         self.assertNotIn('outsider-id', policy['source'])
-        self.assertEqual(13, len(policy['actions']))
+        self.assertIn('case.status', policy['actions'])
+        self.assertEqual(14, len(policy['actions']))
         self.assertIn('query.read', policy['actions'])
         self.assertIn('hunt.release', policy['actions'])
-        self.assertEqual(13, len(policy['catalogue']))
+        self.assertEqual(14, len(policy['catalogue']))
 
     def test_imported_identity_mismatch_refuses_membership_seed(self):
         expected = {'name': 'alice', 'id': 'original-id'}
@@ -113,6 +115,41 @@ class DemoTests(unittest.TestCase):
                                              'enabled': True}])
         self.demo.verify_user(expected, [{'username': 'alice', 'id': 'original-id',
                                          'enabled': True}])
+
+    def test_status_upgrade_honors_existing_approvals_and_server_ownership(self):
+        run = self.path
+        server = run / 'lookout-server'
+        server.write_bytes(b'local test binary identity')
+        server.chmod(0o700)
+        settings = demo_settings()
+        accounts = [dict(user, id=user['name'] + '-id') for user in settings['accounts']]
+        issuer = 'http://localhost:4450/realms/lookout'
+        origin = 'https://localhost:4449'
+        policy = run / 'policy.json'
+        self.demo.write_new(run / 'operator.lock', b'')
+        self.demo.write_new(run / 'demo.json', dict(
+            version=1, run=str(run), state='ready', issuer=issuer, origin=origin, token='a' * 32,
+            containers={'database': {}, 'identity': {}}, settings=settings))
+        self.demo.write_new(run / 'config.json', dict(
+            policy=str(policy), issuer=issuer, origin=origin, resource='lookout:demo'))
+        self.demo.write_new(run / 'credentials.json', accounts)
+        actions = [a for a in self.demo.ACTIONS if a != 'case.status']
+        original = self.demo.resource_policy(issuer, accounts, int(time.time()), actions)
+        self.demo.write_new(policy, original)
+        for change in ({'source': 'forbid(principal, action, resource);'}, {'expires_at': 1}):
+            self.demo.save(policy, original | change)
+            with self.assertRaises(self.demo.Refused):
+                self.demo.upgrade_status(run, server)
+            self.assertEqual(self.demo.read(policy), original | change)
+        self.demo.save(policy, original)
+        self.demo.upgrade_status(run, server)
+        self.demo.upgrade_status(run, server)
+        updated = self.demo.read(policy)
+        self.assertEqual(updated['generation'], 2)
+        self.assertEqual(updated['expires_at'], original['expires_at'])
+        self.assertEqual(updated['source'], original['source'])
+        self.assertIn('case.status', updated['actions'])
+        self.assertEqual(self.demo.manifest_at(run)['server_sha256'], self.demo.pin_file(server))
 
     def test_actual_nickel_contract_rejects_unknown_and_noninteger_ports(self):
         nickel = os.environ.get('NICKEL', shutil.which('nickel'))

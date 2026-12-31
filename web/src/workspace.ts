@@ -30,9 +30,9 @@ export type Attempt = { id:string; started_at:string|null; work:'started'|'compl
 export type Query = { sql: string; from: string; to: string; search_id?:string; search_revision?:number; proposal_id?:string };
 export type Row = Record<string, unknown>;
 export type GuardSummary = {version:1;policy_language:'cedar';row_policy_layers:number;field_policy_language?:'cedar'|'dogwood';field_restrictions:'checked';read_only:true;diagnostics:'protected'};
-export type Execution = { id: string; rows: Row[]; query: {sql:string} & ({from:string;to:string}|{window_availability:'restricted'}); completion: 'complete'; guard?:GuardSummary; origin?:{kind:'manual'|'saved_search'|'generation'|'unrecorded';edited?:boolean;reference_unavailable?:boolean} };
+export type Execution = { id: string; rows: Row[]; query: {sql:string} & ({from:string;to:string}|{window_availability:'restricted'}); completion: 'complete'; truncated?:boolean; guard?:GuardSummary; origin?:{kind:'manual'|'saved_search'|'generation'|'unrecorded';edited?:boolean;reference_unavailable?:boolean} };
 export type Evidence = { id: string; label: string; rows: Row[]; actor: { id: string; name: string }; recorded_at: string;
-  query: { id: string; sql: string } & ({ from: string; to: string } | { window_availability: 'restricted' });
+  query: { id: string; sql: string; truncated?: boolean } & ({ from: string; to: string } | { window_availability: 'restricted' });
   notes: { id: string; body: string; recorded_at: string; actor: { id: string; name: string } }[];
   notes_has_more: boolean; availability: 'available' };
 export type Saved = { evidence_id: string; note_id: string; revision: number };
@@ -42,7 +42,7 @@ export type SqlProposal = {id:string|null;proposal:{kind:'candidate';sql:string;
 export type Catalogue = {relation:string;columns:{name:string;data_type:string}[];digest:string;generation:{available:boolean;provider:string|null}};
 export type AppliedProposal = {id:string;from:string;to:string;sql:string;expiresAt:number};
 export type SearchReceipt = {id:string;revision:number;request_key:string;deleted:boolean};
-type Mutation = { kind: 'case' | 'evidence' | 'question' | 'search' | 'search-delete'; path: string; body: string; team?:string };
+type Mutation = { kind: 'case' | 'status' | 'evidence' | 'question' | 'search' | 'search-delete'; path: string; body: string; team?:string };
 type SiteGrant = {state:'required'|'checking'|'pending'|'ready'} | {state:'interaction';redirect:string;returns_to_app?:boolean};
 type GrantView = SiteGrant | {state:'rate_limited'; retryAt:number};
 
@@ -265,6 +265,8 @@ export class Workspace {
         }
         throw new Failure('denied', 'Access refused under your current permissions.');
       }
+      if (response.status === 409 && path.endsWith('/status'))
+        throw new Failure('invalid', 'The case has changed. Refresh it before changing its status.');
       if (response.status === 400 || response.status === 409 || response.status === 422)
         throw new Failure('invalid', 'The request was refused. Check its values or resolve the original operation.');
       throw new Failure('unavailable', 'This information is unavailable. Try reading it again later.');
@@ -512,7 +514,7 @@ export class Workspace {
       this.#update({ pendingQueryId:operation_id, recoveredAttempt:null });
       try {
         const execution = await this.#request<Execution>(`/api/cases/${current.id}/queries`, generation, JSON.stringify({...this.#querySubmission(query),operation_id}));
-        if (execution.completion !== 'complete') throw new Failure('unknown', 'The query did not return a confirmed complete result.');
+        if (execution.completion !== 'complete' || !Array.isArray(execution.rows)) throw new Failure('unknown', 'The query did not return a confirmed result.');
         this.#update({ execution, pendingQueryId:null, case:{...current,recent_queries:[{id:operation_id,started_at:null,work:'completed' as const,result:'available' as const,delivery:'unknown' as const},...(current.recent_queries ?? [])].slice(0,20)} });
       } catch (error) {
         if (error instanceof Failure && error.notice.kind === 'unknown')
@@ -541,6 +543,14 @@ export class Workspace {
       this.#update({notice:{kind:'invalid',message:'Enter a question, an active team assignee and up to 20 evidence references.'}}); return;
     }
     await this.#mutate({kind:'question',path:`/api/cases/${current.id}/questions`,body:JSON.stringify({...input,id:input.id ?? crypto.randomUUID(),expected_revision:input.expected_revision ?? 0,request_key:crypto.randomUUID()})});
+  }
+  async changeStatus(status: 'open' | 'waiting' | 'closed') {
+    const current = this.state.case;
+    if (!current || this.state.pending || this.state.busy || status === current.status) return;
+    await this.#mutate({
+      kind: 'status', path: `/api/cases/${current.id}/status`,
+      body: JSON.stringify({status, expected_revision:current.revision, request_key:crypto.randomUUID()}),
+    });
   }
   async createCase(alertId: string, title: string) {
     if (!this.state.session || this.state.pending || this.state.busy) return;
@@ -695,8 +705,10 @@ export class Workspace {
         else if(command.kind==='case') this.#update({ case: null, execution: null, evidence: null, saved: null, pendingQueryId:null, recoveredAttempt:null, questionSaved:null, createdCaseId: result.id });
         const id = command.kind === 'case' ? result.id : this.state.case!.id;
         this.#update({ case: await this.#request<Case>(`/api/cases/${id}`, generation) });
-        if (command.kind === 'case') this.#update({ alerts: await this.#request<Alert[]>('/api/alerts', generation), siteGrant:null });
+        if (command.kind === 'case' || command.kind === 'status') this.#update({ alerts: await this.#request<Alert[]>('/api/alerts', generation), siteGrant:null });
       } catch (error) {
+        if (confirmed && command.kind === 'status' && error instanceof Failure && error.notice.kind !== 'session')
+          throw new Failure(error.notice.kind === 'denied' ? 'denied' : 'unavailable','Status saved. Refresh the investigation to see the latest details.', error.notice.authorityChanged);
         if((command.kind==='search' || command.kind==='search-delete') && error instanceof Failure && error.notice.kind==='invalid')
           throw new Failure('invalid',confirmed ? 'The save was confirmed, but the search changed again. Reload it before editing further.' : 'The search changed or the request was refused. Reload its current revision before saving your edits.');
         if(confirmed && command.kind==='question' && error instanceof Failure && error.notice.kind!=='session') throw new Failure(error.notice.kind==='denied' ? 'denied' : 'unavailable','Question saved. The case could not be refreshed; reopen it before editing further.',error.notice.authorityChanged);

@@ -85,6 +85,37 @@ async function prepared(handler: typeof fetch) {
   return app;
 }
 
+test('a status retry keeps the original revision, status and request key', async () => {
+  const bodies:string[] = [];
+  const app = new Workspace(async (path, init) => {
+    if (path === '/auth/session') return Response.json(session);
+    if (path === '/api/alerts') return Response.json([]);
+    if (path === `/api/cases/${caseId}`) {
+      return Response.json(bodies.length ? {...overview,status:'closed',revision:2} : overview);
+    }
+    assert.equal(path, `/api/cases/${caseId}/status`);
+    bodies.push(String(init?.body));
+    if (bodies.length === 1) return Response.json({error:'outcome_unknown'}, {status:503});
+    return Response.json({id:caseId,status:'closed',revision:2});
+  });
+  await app.connect();
+  await app.openCase(caseId);
+  await app.changeStatus('closed');
+  assert.equal(app.state.pending?.kind,'status');
+  const command = JSON.parse(bodies[0]!);
+  assert.equal(command.expected_revision,1);
+  assert.equal(command.status,'closed');
+  assert.ok(command.request_key);
+  await app.changeStatus('waiting');
+  assert.equal(bodies.length,1);
+  await app.retry();
+  assert.equal(bodies.length,2);
+  assert.equal(bodies[1],bodies[0]);
+  assert.equal(app.state.case?.status,'closed');
+  assert.equal(app.state.case?.revision,2);
+  assert.equal(app.state.pending,null);
+});
+
 test('a lost evidence acknowledgement retries exactly the frozen command, never the query', async () => {
   const calls: { path: string; body: any; csrf: string | null }[] = [];
   const app = await prepared(async (path, init) => {

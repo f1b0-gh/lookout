@@ -40,6 +40,24 @@ use tokio_postgres::{
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 pub type Result<T> = std::result::Result<T, Error>;
 
+// The SQL compiler admits at most 201 rows. Reserve the last slot as lookahead,
+// so an exact 200-row answer can be distinguished from a partial result.
+const RESULT_ROWS: usize = 200;
+fn limit_result<T>(
+    records: &[T],
+    decode: impl Fn(&T) -> Result<Value>,
+) -> Result<(Vec<Value>, bool)> {
+    if records.len() > RESULT_ROWS + 1 {
+        return Err("Query exceeded its admitted result limit".into());
+    }
+    let mut rows = records.iter().map(decode).collect::<Result<Vec<_>>>()?;
+    if serde_json::to_vec(&rows)?.len() > 2 * 1024 * 1024 {
+        return Err("Query result exceeds retention budget".into());
+    }
+    rows.truncate(RESULT_ROWS);
+    Ok((rows, records.len() > RESULT_ROWS))
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct HuntProjection<'a> {
     pub fields: &'a [String],
@@ -406,7 +424,7 @@ impl Executor {
                 let _ = connection.await;
             })),
         };
-        let (rows, statement, native_target, postgres, schema, scopes, plan, remote) = {
+        let (rows, truncated, statement, native_target, postgres, schema, scopes, plan, remote) = {
             trace.phase("prepare");
             let prepared = self
                 .prepare(
@@ -490,16 +508,7 @@ impl Executor {
                 .await
                 .map_err(|error| format!("Native query execution failed: {error}"))?;
             trace.phase("rows");
-            if records.len() > 201 {
-                return Err("Query exceeded its admitted result limit".into());
-            }
-            let rows = records
-                .iter()
-                .map(|row| row.try_get::<_, Value>(0))
-                .collect::<std::result::Result<Vec<_>, _>>()?;
-            if serde_json::to_vec(&rows)?.len() > 2 * 1024 * 1024 {
-                return Err("Query result exceeds retention budget".into());
-            }
+            let (rows, truncated) = limit_result(&records, |row| Ok(row.try_get(0)?))?;
             trace.phase("executed-authority");
             lease
                 .publish(|_| Ok(()))
@@ -544,6 +553,7 @@ impl Executor {
             drop((target, pg, columns, non_null));
             (
                 rows,
+                truncated,
                 statement,
                 native_target,
                 postgres,
@@ -563,14 +573,14 @@ impl Executor {
             .await
             .map_err(|error| format!("Native query closing authority: {error}"))?;
         trace.phase("receipt");
-        let mut receipt = json!({"version":1,"completion":"complete","request":lease.request_evidence(),"operation_id":input.operation_id,
+        let mut receipt = json!({"version":1,"completion":"complete","truncated":truncated,"request":lease.request_evidence(),"operation_id":input.operation_id,
             "sql":input.sql,"executed_sql":statement,"from":input.from,"to":input.to,
             "native_target":native_target,"postgres":postgres,"schema":schema,
             "scopes":scopes,"plan":plan,"remote_sql":remote,
             "policy":policy.explanation(),"policy_inputs":policy.retained_inputs(),
             "authority":serde_json::to_value(authority)?,"authority_phase":"before_query",
             "completion_checks":{"native_target":"verified","original_authority":"checked"},"rows":rows.len(),
-            "limits":{"rows":201,"bytes":2*1024*1024}});
+            "limits":{"rows":RESULT_ROWS + 1,"returned_rows":RESULT_ROWS,"bytes":2*1024*1024}});
         if let Some(pin) = lease.snapshot_pin() {
             receipt["iceberg_snapshot"] = serde_json::to_value(pin)?;
         }
@@ -720,6 +730,18 @@ impl Executor {
 #[cfg(test)]
 mod recovery_input_tests {
     use super::*;
+    #[test]
+    fn only_a_real_extra_row_marks_the_result_truncated() {
+        for count in [0, 1, 199, 200, 201] {
+            let records: Vec<usize> = (0..count).collect();
+            let (rows, truncated) = limit_result(&records, |id| Ok(json!(id))).unwrap();
+            assert_eq!(truncated, count == 201);
+            assert_eq!(rows.len(), count.min(200));
+            assert!(rows.iter().enumerate().all(|(index, row)| *row == index));
+        }
+        assert!(limit_result(&[0; 202], |id| Ok(json!(id))).is_err());
+        assert!(limit_result(&[0], |_| Ok(json!("x".repeat(2 * 1024 * 1024)))).is_err());
+    }
     #[test]
     fn operation_id_is_canonical_and_cannot_supply_results() {
         let mut body = json!({"sql":"SELECT id FROM logs","from":"2026-11-01T00:00:00Z","to":"2026-11-02T00:00:00Z","operation_id":"00000000-0000-4000-8000-000000000001"});

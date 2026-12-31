@@ -281,10 +281,11 @@ asset and 16 MiB of total payload. Requests use an immutable asset map, check th
 configured Host and never resolve client paths on disk. The deployment owner must
 keep the build directory unchanged while it is loaded. Authentication and API
 responses retain their existing authorization and publication paths.
-The [local application host](../crates/lookout-server/README.md) now supplies an
-explicit initializer, migration command, retained GNAP authority and bounded
-loopback HTTPS front. Native query enrollment and remote deployment packaging
-remain outstanding for that launcher.
+The [application host](../crates/lookout-server/README.md) supplies an explicit
+initializer, migration command, retained GNAP authority and bounded HTTPS front.
+Its default listener is local. The [private-network profile](PRIVATE-NETWORK.md)
+serves remote browsers. Native query service requires [separate operator
+approvals](../crates/lookout-server/SOURCES.md).
 
 Backend tests cover PostgreSQL handoff, signed OIDC/HTTP sessions and native GNAP
 with separate analyst permissions, wrong-session rejection, logout, policy

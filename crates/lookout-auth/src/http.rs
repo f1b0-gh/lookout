@@ -37,6 +37,7 @@ pub fn authenticate_request(
 /// The transport must bound headers/body before allocation. This handler accepts
 /// origin-form targets on the configured host; it does not trust forwarding headers.
 pub async fn handle(auth: &BrowserAuth, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let login = matches!(request.uri().path(), "/auth/login" | "/auth/callback");
     match route(auth, request).await {
         Ok(reply) => reply,
         Err(error) => {
@@ -50,6 +51,19 @@ pub async fn handle(auth: &BrowserAuth, request: Request<Vec<u8>>) -> Response<V
                     (StatusCode::SERVICE_UNAVAILABLE, "unavailable")
                 }
             };
+            if login {
+                // Bound log traffic under repeated failures. Only local error
+                // categories are safe here, never a request URI or credential.
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static REFUSALS: AtomicU64 = AtomicU64::new(0);
+                let count = REFUSALS.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                if count <= 10 || count.is_multiple_of(100) {
+                    eprintln!(
+                        "Lookout sign-in refused status={} reason={code} total={count}",
+                        status.as_u16()
+                    );
+                }
+            }
             reply(status, json!({"error":code}).to_string().into_bytes())
         }
     }
@@ -85,7 +99,21 @@ async fn route(auth: &BrowserAuth, request: Request<Vec<u8>>) -> Result<Response
     }
     match (request.method(), path) {
         (&Method::GET, "/auth/login") => {
-            let start = auth.begin()?;
+            // Same-site is insufficient: another localhost port is a
+            // different origin. Check before allocating any login state.
+            let headers = request.headers();
+            if (headers.contains_key("sec-fetch-site")
+                && !matches!(
+                    single(headers, "sec-fetch-site"),
+                    Ok("same-origin" | "none")
+                ))
+                || (headers.contains_key("origin")
+                    && single(headers, "origin") != Ok(auth.origin()))
+            {
+                return Err(Error::Csrf);
+            }
+            let previous = cookie(headers, cookie_name(auth, true)).ok();
+            let start = auth.begin_replacing(previous)?;
             let mut response = reply(StatusCode::FOUND, Vec::new());
             response.headers_mut().insert(
                 header::LOCATION,
@@ -93,7 +121,7 @@ async fn route(auth: &BrowserAuth, request: Request<Vec<u8>>) -> Result<Response
             );
             response.headers_mut().append(
                 header::SET_COOKIE,
-                set_cookie(auth, true, start.browser.expose(), 300)?,
+                set_cookie(auth, true, start.browser.expose(), crate::login::LIFETIME)?,
             );
             Ok(response)
         }
@@ -206,7 +234,9 @@ fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, Error> {
         for piece in value.split(';').map(str::trim).filter(|p| !p.is_empty()) {
             let (key, value) = piece.split_once('=').ok_or(Error::Session)?;
             if key == name {
-                if found.is_some() || !crate::token_shape(value) {
+                // authenticate() checks session token shape. Login cookies
+                // are independently decoded and authenticated by finish().
+                if found.is_some() || value.is_empty() {
                     return Err(Error::Session);
                 }
                 found = Some(value);

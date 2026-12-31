@@ -55,6 +55,18 @@ class ConfigExport(unittest.TestCase):
         self.assertEqual(json.loads(self.output.read_text())['source_file'], str(self.run / 'source.json'))
         self.assertEqual(json.loads(self.output.read_text())['security_events_file'], str(self.run / 'events.json'))
 
+    def test_network_access_is_explicit_and_issuer_ca_stays_a_reference(self):
+        private = self.values | dict(access='private_network', origin='https://lookout.team.example:4349',
+                                     listen='10.40.1.5:4349', issuer='https://identity.team.example/realm',
+                                     issuer_ca_file=str(self.run / 'issuer.pem'))
+        self.write_source(private | {'access': 'public'})
+        self.assertNotEqual(self.export().returncode, 0)
+        self.assertFalse(self.output.exists())
+        self.write_source(private)
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.output.read_text()), private)
+
     def test_existing_material_and_source_are_never_overwritten(self):
         self.write_source()
         original = self.source.read_bytes()
@@ -88,6 +100,7 @@ class ConfigExport(unittest.TestCase):
         self.assertFalse(self.output.exists())
         public = self.run / 'public'
         public.mkdir(mode=0o755)
+        public.chmod(0o755)  # Keep the fixture public under a private operator umask.
         self.output = public / 'deployment.json'
         self.assertNotEqual(self.export().returncode, 0)
         self.assertFalse(self.output.exists())

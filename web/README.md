@@ -1,7 +1,11 @@
 # Investigation workspace
 
-This is the maintained Astrok/SolidJS 2 UI for the first investigation workflow.
-It consumes the Rust service's existing `/auth/*` and `/api/*` routes. No sample
+An analyst who opens a teammate's case needs to know which rows were saved and
+which came from a new search. The workspace shows the original author's
+observations separately from the reader's live results. See the
+[investigation handoff](../ARCHITECTURE.md#follow-a-handoff).
+
+The Astrok/SolidJS 2 UI uses the Rust service's `/auth/*` and `/api/*` routes. No sample
 records, alternate authentication, credentials or business policy live in the
 application bundle. The package lock resolves published packages independently of
 the sibling Astrok checkout and ignored experiments.
@@ -50,7 +54,7 @@ expiry, a changed session and HTTP 401 erase protected client state; late replie
 cannot restore it. A session check requested during another operation is coalesced
 and run after that operation settles.
 
-Creating a case and saving evidence use frozen commands with stable request keys.
+Creating a case, changing its status and saving evidence use frozen commands with stable request keys.
 An uncertain acknowledgement offers an explicit retry of that exact command;
 the form is locked while confirmation is pending. No automatic retries occur.
 Pending commands and drafts are intentionally not persisted: keep the tab open
@@ -197,6 +201,10 @@ Returned events have inline details and bounded UTF-8 byte previews. Click a
 column heading to sort the returned rows before paging in groups of 25. Open
 Table columns to hide fields or pin one field while scrolling horizontally.
 Saving evidence uses each selected row’s original position in the query result.
+If the server sees a 201st row, it returns the first 200 and flags the result
+as truncated. The warning follows the result through recovery and appears
+when another analyst opens evidence from it. Older results that contain 201
+rows have no lookahead flag and may have more matches.
 The optional time distribution describes only the returned rows, never a total
 over the source. Selecting a bin prepares a new interval without execution.
 Provider credentials and source/operator configuration are absent from the UI.

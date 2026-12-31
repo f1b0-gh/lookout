@@ -2,6 +2,8 @@
 #![recursion_limit = "256"]
 
 mod cases;
+mod connections;
+pub use connections::next_connection;
 mod data_policy;
 #[cfg(test)]
 mod delivery_tests;
@@ -414,9 +416,9 @@ impl Service {
             return self.case_read(&session, &request, target).await;
         }
         if request.method() == Method::POST
-            && let Some(case) = investigation::question_case(request.uri().path())
+            && let Some(case) = investigation::edit_case(request.uri().path())
         {
-            return self.put_question(&session, &request, case).await;
+            return self.edit_case(&session, &request, case).await;
         }
         if request.method() == Method::GET
             && let Some((case, id)) = investigation::recovery(request.uri().path())

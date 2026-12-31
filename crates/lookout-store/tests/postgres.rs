@@ -624,8 +624,7 @@ async fn investigation_loop_schema_is_present_and_replay_is_unique() {
     );
 }
 
-#[tokio::test]
-async fn questions_and_attempts_preserve_attribution_conflicts_and_unknown_outcomes() {
+async fn team_fixture() -> Client {
     let c = fixture().await;
     c.batch_execute("INSERT INTO lookout.team(id,name) VALUES('00000000-0000-0000-0000-000000000020','Team');
       INSERT INTO lookout.actor(id,issuer,subject,display_name) VALUES
@@ -634,6 +633,85 @@ async fn questions_and_attempts_preserve_attribution_conflicts_and_unknown_outco
       ('00000000-0000-0000-0000-000000000003','issuer','outsider','Outsider');
       INSERT INTO lookout.membership SELECT '00000000-0000-0000-0000-000000000020',id,true FROM lookout.actor WHERE subject <> 'outsider';
       INSERT INTO lookout.alert_reference(id,team_id,source,external_id,revision,title) VALUES('00000000-0000-0000-0000-000000000010','00000000-0000-0000-0000-000000000020','test','alert','1','Alert');").await.unwrap();
+    c
+}
+
+#[tokio::test]
+async fn status_changes_are_versioned_attributed_and_replay_safe() {
+    let mut store = Store::new(team_fixture().await);
+    let alice = "00000000-0000-0000-0000-000000000001";
+    let bob = "00000000-0000-0000-0000-000000000002";
+    let outsider = "00000000-0000-0000-0000-000000000003";
+    let case = store
+        .create_case(alice, "00000000-0000-0000-0000-000000000010", "Case")
+        .await
+        .unwrap();
+    let change = |status: &str, expected_revision, key: &str| lookout_store::StatusCommand {
+        status: status.into(),
+        expected_revision,
+        request_key: key.into(),
+    };
+    let close = change("closed", 1, "close");
+    assert!(matches!(
+        store.change_status(outsider, &case, &close).await,
+        Err(Error::Denied)
+    ));
+    assert!(matches!(
+        store
+            .change_status(alice, &case, &change("resolved", 1, "bad"))
+            .await,
+        Err(Error::Invalid)
+    ));
+    let receipt = store.change_status(alice, &case, &close).await.unwrap();
+    assert_eq!(receipt, json!({"id":case,"revision":2,"status":"closed"}));
+    assert!(matches!(
+        store
+            .change_status(bob, &case, &change("waiting", 1, "stale"))
+            .await,
+        Err(Error::Conflict)
+    ));
+    assert!(matches!(
+        store
+            .change_status(alice, &case, &change("open", 2, "close"))
+            .await,
+        Err(Error::Conflict)
+    ));
+    store
+        .change_status(bob, &case, &change("open", 2, "reopen"))
+        .await
+        .unwrap();
+    store
+        .change_status(bob, &case, &change("waiting", 3, "ask"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.change_status(alice, &case, &close).await.unwrap(),
+        receipt
+    );
+    let view = store.case_overview(alice, &case).await.unwrap();
+    assert_eq!(view["status"], "waiting");
+    assert_eq!(view["revision"], 4);
+    assert_eq!(view["conclusion"], "unassessed");
+    assert_eq!(view["recent_activity"][0]["actor_id"], bob);
+    assert_eq!(view["recent_activity"][0]["kind"], "case_waiting");
+    assert_eq!(view["recent_activity"][2]["kind"], "case_closed");
+    let admin = connection().await;
+    admin
+        .execute(
+            "UPDATE lookout.membership SET active=false WHERE actor_id=$1::text::uuid",
+            &[&alice],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.change_status(alice, &case, &close).await,
+        Err(Error::Denied)
+    ));
+}
+
+#[tokio::test]
+async fn questions_and_attempts_preserve_attribution_conflicts_and_unknown_outcomes() {
+    let c = team_fixture().await;
     let alice = "00000000-0000-0000-0000-000000000001";
     let bob = "00000000-0000-0000-0000-000000000002";
     let outsider = "00000000-0000-0000-0000-000000000003";

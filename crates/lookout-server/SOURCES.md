@@ -212,7 +212,9 @@ drift even after preflight. Native scan limits must refuse overflow, allow at
 most 10,000 rows / 4 MiB read, 64 MiB memory, five seconds and two concurrent
 queries. The published FDW sets 1,000,000 result rows / 64 MiB; those transport
 settings need exact readonly exceptions, while independent scan limits and the
-application's 201 rows / 2 MiB output limit remain in force.
+application's 201-row and 2 MiB execution bounds remain in force. Lookout
+uses row 201 to detect truncation. It returns and retains at most 200 rows
+with a `truncated` flag. These result bounds do not limit the remote scan.
 
 The wildcard foreign server requires exactly `batch_bytes='65536'`,
 `database='logs'`, `settings='max_threads=1,max_execution_time=5'`,

@@ -1,6 +1,7 @@
 //! Lookout browser identity adapter over the maintained GNAP OIDC verifier.
 //! Identity establishes who signed in; resource authorization is separate.
 pub mod http;
+mod login;
 use lo_gnap_binding_host::oauth_client::{AuthorizationResponse, random_secret};
 use lo_gnap_core::BrowserSessionId;
 use lo_gnap_core::Secret;
@@ -56,15 +57,9 @@ impl Session {
         self.expires_at
     }
 }
-struct Pending {
-    browser: Secret,
-    nonce: Secret,
-    verifier: Secret,
-    expires_at: u64,
-}
 #[derive(Default)]
 struct State {
-    pending: HashMap<String, Pending>,
+    logins: login::Replay,
     sessions: HashMap<String, Session>,
     last_now: u64,
 }
@@ -76,6 +71,7 @@ pub struct BrowserAuth {
     clock: Clock,
     limit: usize,
     state: Mutex<State>,
+    cookies: login::Cookies,
     exchanges: Arc<tokio::sync::Semaphore>,
     origin: String,
 }
@@ -91,6 +87,7 @@ impl BrowserAuth {
             limit,
             origin,
             state: Mutex::new(State::default()),
+            cookies: login::Cookies::new()?,
             exchanges: Arc::new(tokio::sync::Semaphore::new(limit.min(16))),
         })
     }
@@ -107,33 +104,34 @@ impl BrowserAuth {
             return Err(Error::Clock);
         }
         state.last_now = now;
-        state.pending.retain(|_, v| now < v.expires_at);
         state.sessions.retain(|_, v| now < v.expires_at);
         Ok((state, now))
     }
     pub fn begin(&self) -> Result<LoginStart, Error> {
-        let (mut state, now) = self.current()?;
-        if state.pending.len() >= self.limit {
-            return Err(Error::Capacity);
-        }
-        let key = random()?;
-        let browser = random()?;
-        let nonce = random()?;
-        let verifier = random()?;
-        let expires_at = now.checked_add(300).ok_or(Error::Clock)?;
-        let authorization_url = self.provider.authorization_url(&key, &nonce, &verifier);
-        state.pending.insert(
-            key.expose().into(),
-            Pending {
-                browser: browser.clone(),
-                nonce,
-                verifier,
-                expires_at,
-            },
-        );
+        self.begin_replacing(None)
+    }
+    fn begin_replacing(&self, previous: Option<&str>) -> Result<LoginStart, Error> {
+        let replaced = previous.and_then(|cookie| self.cookies.open(cookie).ok());
+        let expires_at = {
+            let (mut state, now) = self.current()?;
+            if let Some(old) = replaced {
+                state.logins.retire(&old, now, false)?;
+            }
+            now.checked_add(login::LIFETIME).ok_or(Error::Clock)?
+        };
+        let pending = login::Pending {
+            state: random()?,
+            nonce: random()?,
+            verifier: random()?,
+            expires_at,
+        };
         Ok(LoginStart {
-            authorization_url,
-            browser,
+            authorization_url: self.provider.authorization_url(
+                &pending.state,
+                &pending.nonce,
+                &pending.verifier,
+            ),
+            browser: self.cookies.seal(&pending)?,
             expires_at,
         })
     }
@@ -141,11 +139,9 @@ impl BrowserAuth {
     /// Failed or uncertain exchanges are not replayed. Tokens remain in GNAP's
     /// verifier; Lookout receives only the verified identity.
     pub async fn finish(&self, browser: &str, query: &str) -> Result<Session, Error> {
-        if !token_shape(browser) {
-            return Err(Error::Callback);
-        }
+        let pending = self.cookies.open(browser)?;
         let callback = AuthorizationResponse::parse(query).map_err(|_| Error::Callback)?;
-        if !token_shape(callback.state.expose()) {
+        if !same(callback.state.expose(), pending.state.expose()) {
             return Err(Error::Callback);
         }
         let _permit = self
@@ -153,20 +149,10 @@ impl BrowserAuth {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Capacity)?;
-        let pending = {
-            let (mut state, _) = self.current()?;
-            let pending = state
-                .pending
-                .get(callback.state.expose())
-                .ok_or(Error::Callback)?;
-            if !same(pending.browser.expose(), browser) {
-                return Err(Error::Callback);
-            }
-            state
-                .pending
-                .remove(callback.state.expose())
-                .ok_or(Error::Callback)?
-        };
+        {
+            let (mut state, now) = self.current()?;
+            state.logins.retire(&pending, now, true)?;
+        }
         if callback.denied
             || callback
                 .issuer
@@ -197,7 +183,17 @@ impl BrowserAuth {
         {
             return Err(Error::Session);
         }
-        if state.sessions.len() >= self.limit {
+        // A single verified principal may use several profiles, but cannot
+        // fill a multi-user host. Never evict another analyst's live session.
+        let per_principal = self.limit.div_ceil(2).min(8);
+        if state.sessions.len() >= self.limit
+            || state
+                .sessions
+                .values()
+                .filter(|s| s.identity.principal() == identity.principal())
+                .count()
+                >= per_principal
+        {
             return Err(Error::Capacity);
         }
         let expires_at = identity
