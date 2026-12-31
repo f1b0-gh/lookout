@@ -258,3 +258,5 @@ Send this JSON on standard input, with `scope` set to `alerts` or `source`.
 An `issued` response contains `grant_ref`, the SHA-256 of the authority's grant ID, and an `expires_at` Unix timestamp when known. After the operator authorizes withdrawal of this token, send the same selectors with `method` set to `revoke` and `expected_grant_ref` set to the returned digest. The holder signs the DELETE for token zero and records `revoked` after the authority returns 204. If the reply is lost, retry the same selectors and expected reference while the checkpoint is live. An unresolved revocation suspends reads for this grant.
 
 Repeat the original read in the same authenticated browser before expiry and record its status. Check that the other scope can still be read with its own grant. A separate session and grant are used for the second withdrawal.
+
+[Architecture](ARCHITECTURE.md)
