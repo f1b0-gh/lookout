@@ -1,6 +1,6 @@
 //! The trusted executor binds one operation to one TCP connection. Reads remain
 //! private to that executor; its public reply needs its own guarded socket.
-//! Every actual write/flush poll refreshes the original authority. A Pending I/O
+//! Every actual TCP write poll refreshes the original authority. A Pending I/O
 //! poll drops its fences before waiting. This does not roll back bytes already
 //! accepted by the peer, or make remote commit acknowledgements infallible.
 pub use crate::enrolled_io::EnrolledSocket;
@@ -75,6 +75,11 @@ impl AsyncWrite for AuthorizedSocket {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
+        // Wait for space before opening the original stores. Readiness is a
+        // hint only. The actual poll below still requires fresh publication.
+        if !self.failed && self.preparing.is_none() {
+            std::task::ready!(self.inner.poll_write_ready(cx))?;
+        }
         let publication = match self.admission(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
@@ -88,19 +93,15 @@ impl AsyncWrite for AuthorizedSocket {
             }
         }
     }
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let publication = match self.admission(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-            Poll::Ready(Ok(p)) => p,
-        };
-        match publication.publish(|| Pin::new(&mut self.inner).poll_flush(cx)) {
-            Ok(result) => result,
-            Err(_) => {
-                self.failed = true;
-                Poll::Ready(Err(denied()))
-            }
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        // Only the concrete, unbuffered TcpStream is wrapped here. Flush
+        // publishes no bytes and conveys no authority. As in EnrolledSocket,
+        // discard an abandoned admission and keep that socket failed closed.
+        if self.preparing.take().is_some() || self.failed {
+            self.failed = true;
+            return Poll::Ready(Err(denied()));
         }
+        Poll::Ready(Ok(()))
     }
     // TcpStream shutdown does not flush a user-space buffer or publish more data.
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

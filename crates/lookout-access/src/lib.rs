@@ -2,6 +2,7 @@
 mod data_policy;
 mod enrolled;
 mod enrolled_io;
+mod grant_spacing;
 pub mod security_events;
 pub use enrolled::{EnrolledGuard, EnrolledLease};
 pub mod io;
@@ -36,6 +37,7 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 pub enum Error {
     Denied,
     StalePolicy,
+    GrantInProgress,
     Invalid,
     Unavailable,
     Protocol(&'static str),
@@ -116,6 +118,19 @@ pub struct Config {
     pub resource_origin: String,
     pub resource: String,
 }
+
+/// Configure the dedicated in-process browser AS before sharing it. Only the
+/// provisioned signer can finish a redirect immediately after consent. GNAP
+/// still verifies the proof, interaction reference and single-use continuation.
+pub fn browser_server(
+    server: lo_gnap_as::Server,
+    signer: &lo_gnap_client::SoftwareSigner,
+) -> std::result::Result<Arc<lo_gnap_as::Server>, lo_gnap_as::ServerError> {
+    server
+        .with_immediate_redirect_client_keys(vec![signer.key_id()])
+        .map(Arc::new)
+}
+
 pub struct Owners {
     pub server: Arc<lo_gnap_as::Server>,
     pub auth: Arc<lookout_auth::BrowserAuth>,
@@ -132,6 +147,7 @@ pub struct Host {
     owners: Owners,
     identity: Arc<()>,
     openings: tokio::sync::Semaphore,
+    spacing: grant_spacing::GrantSpacing,
     hunt_proof_seconds: std::sync::atomic::AtomicU64,
 }
 /// Server-side only. Neither browser JSON nor historical evidence can create a grant.
@@ -218,6 +234,7 @@ impl Host {
             owners,
             identity: Arc::new(()),
             openings: tokio::sync::Semaphore::new(16),
+            spacing: grant_spacing::GrantSpacing::default(),
             hunt_proof_seconds: std::sync::atomic::AtomicU64::new(0),
         }))
     }
@@ -284,10 +301,16 @@ impl Host {
     /// No response/remediation or third-party delegation is consented here.
     /// The canonical OIDC session is checked again after every protocol wait.
     pub async fn open(&self, session: &Session) -> Result<SessionGrant> {
+        let current = self.current_session(session)?;
+        let mut reservation = self.spacing.reserve(current.identity().principal())?;
+        // A cooldown must not tie up an authorization server permit. open_inner
+        // checks the original session and policy again after this wait.
+        reservation.wait().await;
         let _permit = self
             .openings
             .try_acquire()
             .map_err(|_| Error::Unavailable)?;
+        reservation.start();
         tokio::time::timeout(Duration::from_secs(30), boxed(|| self.open_inner(session)))
             .await
             .map_err(|_| Error::Unavailable)?

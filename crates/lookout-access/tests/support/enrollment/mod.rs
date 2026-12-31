@@ -153,6 +153,7 @@ async fn selected_lease(
 #[allow(clippy::too_many_arguments)]
 pub async fn check(
     host: &Arc<Host>,
+    grant_store: Arc<lo_gnap_db::GnapStore>,
     clock: &Arc<Clock>,
     alice: &Session,
     grant: &mut SessionGrant,
@@ -165,7 +166,10 @@ pub async fn check(
     let mut disposable_grant = host.open(&disposable).await?;
     let source = source();
     let cohort = fixture_cohort(&source)?;
-    let lab = lab::Lab::enrolled(cohort, material, clock.clone()).await;
+    // Publication captures the controller and resource authorizations together.
+    // Both must observe the exact same open GNAP database. The business policy
+    // keeps its own independent store and fence.
+    let lab = lab::Lab::enrolled(cohort, material, clock.clone(), grant_store).await;
     let manager = lab::manager(&lab).await;
     let revision = lab::publish(&lab, &manager, 0, "permit(principal, action, resource);").await;
     lab::select_at(&manager, 0, Some(&revision), lab.base).await;

@@ -182,11 +182,33 @@ issued, bound access token and successful resource-server authorization.
 `crates/lookout-access` binds native signed GNAP grants to the original OIDC
 browser session and current policy. It requests only permitted investigation
 rights, checks the incoming session owns the grant, and retains the exact request
-target and authorization metadata. Original authorization is refreshed before
-publication at each TCP write/flush poll; an expired proof or replaced policy
-cannot extend a lease. PostgreSQL traffic and protected HTTP responses use this
-boundary. `Lease::bind_data_policy` prepares a complete managed selection from
-that verified issuer/subject; lowering shares its immutable owner, and guarded
+target and authorization metadata. The embedded authorization server enables
+immediate redirect continuation only for Lookout's own signed client key.
+The host honors any returned wait. Within one host, new grants for the same
+issuer and subject wait five seconds after the previous attempt finishes, even
+on failure or cancellation. The first attempt and valid grant reuse incur no
+delay. Only one attempt may wait or run per principal across browser sessions.
+Restarting the process clears this limit along with browser sessions.
+
+Original authorization is refreshed before each actual TCP write poll. An
+expired proof or replaced policy cannot extend a lease. Flushing a raw TCP
+stream sends no bytes. An abandoned admission fails closed on flush.
+PostgreSQL traffic and protected HTTP responses use this boundary. Typed
+statements avoid a separate prepare round trip. The local inbox resolves
+the actor and current memberships in one statement, and a case overview
+reads its bounded sections from one snapshot under the existing locks.
+
+To time a signed inbox read, use the same disposable `lookout_slice_test`
+database, ledger executable and native environment as the workflow tests.
+The test resets the fixture schema. Run
+`python3 scripts/native.py cargo test --release --locked -p lookout-api --test workflow signed_inbox_latency -- --ignored --nocapture --test-threads=1`.
+Sample zero includes opening the grant. The next five requests use the same
+session. Each sample checks the HTTP status and alert content. Delivery includes
+the loopback socket and reading the complete response. These samples exclude
+test key provisioning, browser sign-in, service startup and external HTTPS.
+
+`Lease::bind_data_policy` prepares a complete managed selection from
+the verified issuer and subject. Lowering shares its immutable owner, and guarded
 writes additionally hold its current business-policy fence. Failed or cancelled
 preparation cannot fall back to an unbound request. This does not make a remote
 database commit atomic with authorization.

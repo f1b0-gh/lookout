@@ -219,11 +219,14 @@ impl Material {
     pub fn host(
         self,
         config: &Config,
-        server: Arc<lo_gnap_as::Server>,
+        server: lo_gnap_as::Server,
         auth: Arc<lookout_auth::BrowserAuth>,
         policy: lo_gnap_policy::SharedPolicy,
         replay: Arc<GnapStore>,
     ) -> Result<Arc<lookout_access::Host>> {
+        let signer =
+            lo_gnap_client::SoftwareSigner::from_seed(&self.application_seed, &self.binding)?;
+        let server = lookout_access::browser_server(server, &signer)?;
         Ok(lookout_access::Host::new(
             lookout_access::Config {
                 resource_origin: config.origin.clone(),
@@ -233,10 +236,7 @@ impl Material {
                 server,
                 auth,
                 policy,
-                signer: lo_gnap_client::SoftwareSigner::from_seed(
-                    &self.application_seed,
-                    &self.binding,
-                )?,
+                signer,
                 keyset: KeySet::decode(&self.keyset)?,
                 events: self.events,
                 checkpoint: lo_sig_appkey::TrustedCheckpoint {
