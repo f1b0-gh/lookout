@@ -6,6 +6,8 @@ records, alternate authentication, credentials or business policy live in the
 application bundle. The package lock resolves published packages independently of
 the sibling Astrok checkout and ignored experiments.
 
+[Architecture](ARCHITECTURE.md)
+
 Use Node 24. Run from the repository root, with `LOOKOUT_RUN` set to an existing,
 owned, non-symlink `/tmp/lookout/<run>` directory:
 

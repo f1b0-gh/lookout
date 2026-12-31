@@ -2526,8 +2526,9 @@ dependencies = [
 
 [[package]]
 name = "lo-control"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=489d833929d34a024e3d3f7735c2d46f828eb1eb#489d833929d34a024e3d3f7735c2d46f828eb1eb"
+version = "0.1.0+lo.g1f4c488d5b2b"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "82eae42391f34fe5653ce5fc93410f1230dc8a3d4fe7ee44b845083c0a1c6d25"
 dependencies = [
  "lo-gnap-as",
  "lo-gnap-core",
@@ -2595,8 +2596,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-as"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=489d833929d34a024e3d3f7735c2d46f828eb1eb#489d833929d34a024e3d3f7735c2d46f828eb1eb"
+version = "0.1.0+lo.g1f4c488d5b2b"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "020e81125a3d7b3a99fd26535fad926b24038adc2a7c36475e97a1fa8d5f920a"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2627,8 +2629,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-authority"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=489d833929d34a024e3d3f7735c2d46f828eb1eb#489d833929d34a024e3d3f7735c2d46f828eb1eb"
+version = "0.1.0+lo.g1f4c488d5b2b"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "3a3f5954b66bdf34a67f4a94be20f2c85e3d4a169945b9a535415c9da15d618d"
 dependencies = [
  "bytes",
  "cedar-policy",
@@ -2667,8 +2670,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-binding-host"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=489d833929d34a024e3d3f7735c2d46f828eb1eb#489d833929d34a024e3d3f7735c2d46f828eb1eb"
+version = "0.1.0+lo.g1f4c488d5b2b"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "74aa440686bcbfd77f083718b726542b37f0f7d24bfdfc2c5e9bc185b9e88afe"
 dependencies = [
  "base64 0.22.1",
  "http-body-util",
@@ -2697,8 +2701,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-client"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=489d833929d34a024e3d3f7735c2d46f828eb1eb#489d833929d34a024e3d3f7735c2d46f828eb1eb"
+version = "0.1.0+lo.g1f4c488d5b2b"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "28e61799ef0135b07f45d4fda28658d44cf16e6374da83af3698e6f97eca90d7"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2780,8 +2785,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-host"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=489d833929d34a024e3d3f7735c2d46f828eb1eb#489d833929d34a024e3d3f7735c2d46f828eb1eb"
+version = "0.1.0+lo.g1f4c488d5b2b"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "f245f885d54614ed9faaaa500b63ab066de10dbe55df3f317a62a21dfba498a2"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2822,7 +2828,6 @@ dependencies = [
  "pingora-proxy",
  "reqwest",
  "ring",
- "rustix",
  "rustls",
  "serde",
  "serde_json",

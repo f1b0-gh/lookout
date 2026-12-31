@@ -13,10 +13,9 @@ Use the expanded absolute path of `$LOOKOUT_RUN/state/gnap` for the
 application root. The demo inherits this setting. It does not create,
 stop or delete voter disks. Use a fresh stream for each new run.
 
-- Authorized Git access to this repository and its private pinned dependencies:
-  `f1b0-gh/gnap`, `f1b0-gh/lo`, `f1b0-gh/lo-commons`, and `f1b0-gh/promise`.
-- Access to the private Cargo registry for the `lo-sim` test dependency. The checkout
-  includes the index. Supply `Bearer <read-token>` through
+- A checkout of Lookout and read access to the private Gitea `ops` Cargo
+  registry for the packages in [Cargo.lock](../Cargo.lock). The checkout
+  [configures the index](../.cargo/config.toml). Supply `Bearer <read-token>` through
   `CARGO_REGISTRIES_GITEA_TOKEN` or `cargo login --registry gitea`. To use a replica of the locked source, configure
   [Cargo source replacement](https://doc.rust-lang.org/cargo/reference/source-replacement.html).
 - Docker available to the operator, Python 3.11+, OpenSSL 3 CLI, Nickel 1.18+,

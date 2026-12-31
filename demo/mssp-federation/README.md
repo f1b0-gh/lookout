@@ -2,6 +2,8 @@
 
 “Both customers reported two alerts. Did either see this IP, and can I still ask after one customer withdraws access?” Start with that question. Y is the managed security service provider (MSSP). X1 and X2 are customers with their own case, authority, PostgreSQL and Antalya. This headless Lookout experiment uses synthetic data. The 4 December 2026 run with the Rust HTTP receiver reproduced the original campaign’s counts, live search, outage and withdrawal outcomes.
 
+[Architecture](ARCHITECTURE.md)
+
 Run commands from `demo/mssp-federation/` in Lookout or from the unpacked source kit. [Build and run the live campaign](FEDERATION.md#reproduce) · [Package it for an offline presentation](PACKAGING.md)
 
 ![Y reaches X1 and X2 through one rendezvous relay. Inside X2, the WIC bridge forwards HTTP over api.sock to the Rust receiver. It evaluates X2’s authority and asks the private database fixture to read Antalya through PostgreSQL.](architecture.png)

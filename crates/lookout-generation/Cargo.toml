@@ -7,7 +7,8 @@ license = "Apache-2.0"
 
 [dependencies]
 lookout-generation-component = { path = "../lookout-generation-component" }
-lo-executor = { git = "https://github.com/f1b0-gh/promise.git", rev = "74a649c75d71fff6836ef4993454f439994f5147" }
+# The local executor adds a bounded inspection timeout. See vendor/lo-executor/LOOKOUT.md.
+lo-executor = { path = "../../vendor/lo-executor" }
 lo-mcp-wit = { features = ["runtime"], version = "=0.1.1", registry = "gitea" }
 serde.workspace = true
 serde_json.workspace = true
