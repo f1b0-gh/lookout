@@ -519,8 +519,10 @@ not proof of OIDC sign-in or live extension query enforcement.
 
 For grant and policy tests, [build the matching ledger node](../crates/lookout-server/README.md#deployment-verification)
 and export `LO_LEDGER_NODE`. The authentication crate uses GNAP's native cryptography toolchain. With its
-reviewed native packages installed, the wrapper finds the pinned dependency's
-toolchain script through Cargo metadata (no sibling checkout required):
+reviewed native packages installed, the wrapper verifies the host checkout
+from `scripts/native.py fetch-tests` against the locked host package. Cargo
+fetches the database and its shared types separately at the guarded output
+revision pinned in the [workspace](../Cargo.toml).
 
 ```sh
 python3 scripts/native.py cargo test --release --locked --workspace --all-features --no-fail-fast

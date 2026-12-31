@@ -13,9 +13,11 @@ Use the expanded absolute path of `$LOOKOUT_RUN/state/gnap` for the
 application root. The demo inherits this setting. It does not create,
 stop or delete voter disks. Use a fresh stream for each new run.
 
-- GitHub read access to `f1b0-gh/gnap` for the native build scripts and
-  `f1b0-gh/lo-commons` for the ledger test executable. The [workspace](../Cargo.toml)
-  pins both revisions to match [Cargo.lock](../Cargo.lock).
+- GitHub read access to `f1b0-gh/gnap` for the guarded database and native
+  build scripts and to `f1b0-gh/lo-commons` for the ledger test executable.
+  The [workspace](../Cargo.toml) pins the database and its four shared
+  libraries together. The build scripts follow the host package revision
+  recorded in [Cargo.lock](../Cargo.lock).
 - A checkout of Lookout and read access to the private Gitea `ops` Cargo
   registry for the packages in [Cargo.lock](../Cargo.lock). The checkout
   [configures the index](../.cargo/config.toml). Supply `Bearer <read-token>` through

@@ -1,3 +1,7 @@
+[net]
+# Use the same GitHub credential helper as scripts/native.py.
+git-fetch-with-cli = true
+
 [registry]
 default = "gitea"
 
