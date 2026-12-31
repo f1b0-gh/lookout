@@ -80,6 +80,16 @@ jobs:
           cargo build --release --locked -p lo-ledger-vsr --no-default-features --features quic --bin lo-ledger-node
           echo "LO_LEDGER_NODE=$CARGO_TARGET_DIR/release/lo-ledger-node" >> "$GITHUB_ENV"
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Provision generation test artifacts
+        env:
+          CARGO_NET_OFFLINE: "true"
+        run: |
+          rustup toolchain install nightly-2026-10-29 --profile minimal --target wasm32-wasip3
+          python3 crates/lookout-generation-component/build.py "$LOOKOUT_RUN/generation" --native-target "$CARGO_TARGET_DIR"
+          {
+            echo "LOOKOUT_GENERATION_TEST_WORKER=$CARGO_TARGET_DIR/release/lookout-generation-worker"
+            echo "LOOKOUT_GENERATION_TEST_ARTIFACT_DIRECTORY=$LOOKOUT_RUN/generation/generation-artifacts"
+          } >> "$GITHUB_ENV"
       - name: Check operator contracts and Rust workflows
         env:
           CARGO_NET_OFFLINE: "true"

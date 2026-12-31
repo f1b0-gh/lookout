@@ -358,8 +358,18 @@ async fn exercise() -> Result<()> {
         .batch_execute("DROP SCHEMA IF EXISTS lookout CASCADE")
         .await?;
     lookout_store::migrate(&mut admin).await?;
-    admin.batch_execute("CREATE ROLE lookout_review_fixture LOGIN NOINHERIT;
-        GRANT USAGE ON SCHEMA lookout TO lookout_review_fixture;
+    // Give the limited reader its own disposable credential. A password-only
+    // test cluster cannot sign in this role with the administrator's password.
+    let login = admin
+        .query_one(
+            "SELECT secret, format('CREATE ROLE lookout_review_fixture LOGIN NOINHERIT PASSWORD %L', secret)
+             FROM (SELECT gen_random_uuid()::text AS secret) AS generated",
+            &[],
+        )
+        .await?;
+    admin.batch_execute(login.get(1)).await?;
+    config.password(login.get::<_, &str>(0));
+    admin.batch_execute("GRANT USAGE ON SCHEMA lookout TO lookout_review_fixture;
         GRANT SELECT ON lookout.registry_tenant,lookout.detectr_alert_overview TO lookout_review_fixture").await?;
     let initial=admin.query_one("SELECT has_function_privilege('lookout_review_fixture','lookout.retain_active_site_route(text)','EXECUTE'),has_any_column_privilege('lookout_review_fixture','lookout.registry_tenant','UPDATE')",&[]).await?;
     assert!(!initial.get::<_, bool>(0) && !initial.get::<_, bool>(1));
