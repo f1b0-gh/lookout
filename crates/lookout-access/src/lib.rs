@@ -1,4 +1,5 @@
 //! Session-bound GNAP rights for Lookout's trusted application router.
+mod batch;
 mod browser_hosts;
 pub use browser_hosts::BrowserHosts;
 mod data_policy;
@@ -29,8 +30,14 @@ const REQUEST_PROOF_SECONDS: u64 = 30;
 /// work such as resolver calls; request concurrency has separate limits.
 /// `Runtime::block_on` runs on the caller's stack: spawn request tasks instead.
 pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    runtime_with_workers(2)
+}
+pub fn runtime_with_workers(workers: usize) -> std::io::Result<tokio::runtime::Runtime> {
+    if !(1..=64).contains(&workers) {
+        return Err(std::io::Error::other("invalid authority worker count"));
+    }
     tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
+        .worker_threads(workers)
         .max_blocking_threads(4)
         .thread_name("lookout-authority")
         .thread_stack_size(16 * 1024 * 1024)
@@ -42,6 +49,8 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 pub enum Error {
     Denied,
     StalePolicy,
+    OpeningCapacity,
+    OpeningTimeout,
     GrantInProgress { retry_after: Duration },
     Invalid,
     Unavailable,
@@ -142,13 +151,23 @@ pub struct Owners {
     pub auth: Arc<lookout_auth::BrowserAuth>,
     pub policy: lo_gnap_policy::SharedPolicy,
     pub signer: lo_gnap_client::SoftwareSigner,
-    pub keyset: lo_appkey::KeySet,
-    pub events: Vec<Vec<u8>>,
-    pub checkpoint: lo_sig_appkey::TrustedCheckpoint,
+    pub keyset: Arc<lo_appkey::KeySet>,
+    pub events: Arc<Vec<Vec<u8>>>,
+    pub checkpoint: Arc<lo_sig_appkey::TrustedCheckpoint>,
     pub replay: Arc<lo_gnap_db::GnapStore>,
     pub clock: Arc<dyn lo_gnap_db::StoreClock>,
 }
+struct Draft {
+    session: Session,
+    snapshot: PolicySnapshot,
+    actions: Vec<Action>,
+    rights: Vec<Access>,
+    finish: String,
+    flow: ClientFlow,
+}
 pub struct Host {
+    active: std::sync::RwLock<bool>,
+    gate: Arc<batch::Gate>,
     config: Config,
     owners: Owners,
     identity: Arc<()>,
@@ -214,6 +233,7 @@ impl Host {
             owners,
             None,
             Arc::new(tokio::sync::Semaphore::new(MAX_OPENINGS)),
+            Arc::new(batch::Gate::new(1)),
         )
     }
     fn build(
@@ -221,6 +241,7 @@ impl Host {
         owners: Owners,
         principal: Option<lo_gnap_core::Principal>,
         openings: Arc<tokio::sync::Semaphore>,
+        gate: Arc<batch::Gate>,
     ) -> Result<Arc<Self>> {
         let origin = url::Url::parse(&config.resource_origin).map_err(|_| Error::Invalid)?;
         let binding = owners.signer.binding();
@@ -246,6 +267,8 @@ impl Host {
             identity: Arc::new(()),
             principal,
             openings,
+            gate,
+            active: std::sync::RwLock::new(true),
             hunt_proof_seconds: std::sync::atomic::AtomicU64::new(0),
         }))
     }
@@ -271,7 +294,35 @@ impl Host {
     fn now(&self) -> Result<u64> {
         self.owners.clock.now().map_err(|_| Error::Unavailable)
     }
+    fn live(&self) -> Result<std::sync::RwLockReadGuard<'_, bool>> {
+        let guard = self.active.read().map_err(|_| Error::Unavailable)?;
+        if !*guard {
+            return Err(Error::Denied);
+        }
+        Ok(guard)
+    }
+    /// Keep a retired host from replacing a new signer's cached grant. The
+    /// callback must only touch the local cache and cannot reenter the host.
+    pub fn with_grant_slot<T>(
+        &self,
+        session: &Session,
+        lookup: impl FnOnce(u64) -> T,
+    ) -> Result<T> {
+        let _active = self.live()?;
+        if self
+            .principal
+            .as_ref()
+            .is_some_and(|p| p != session.identity().principal())
+        {
+            return Err(Error::Denied);
+        }
+        self.owners
+            .auth
+            .with_session_at(session, lookup)
+            .map_err(|_| Error::Denied)
+    }
     fn current_session(&self, original: &Session) -> Result<Session> {
+        let _active = self.live()?;
         let current = self
             .owners
             .auth
@@ -315,22 +366,17 @@ impl Host {
     /// Obtain only the application's currently permitted investigation rights.
     /// No response/remediation or third-party delegation is consented here.
     /// The canonical OIDC session is checked again after every protocol wait.
-    pub async fn open(&self, session: &Session) -> Result<SessionGrant> {
-        let _permit = self
-            .openings
-            .try_acquire()
-            .map_err(|_| Error::Unavailable)?;
-        // This is one private, sequential exchange with the in-process AS.
-        // No intermediate reply leaves this future. Resource admission and
-        // every protected write run outside the grant preparation scope.
-        let work = self
-            .owners
-            .replay
-            .prepare_grant(boxed(|| self.open_inner(session)));
+    pub async fn open(self: &Arc<Self>, session: &Session) -> Result<SessionGrant> {
+        let permit = Arc::new(
+            self.openings
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| Error::OpeningCapacity)?,
+        );
+        let work = boxed(|| self.open_inner(session, permit));
         let grant = tokio::time::timeout(Duration::from_secs(30), work)
             .await
-            .map_err(|_| Error::Unavailable)?
-            .map_err(|_| Error::Unavailable)??;
+            .map_err(|_| Error::OpeningTimeout)??;
         // A final confirmation can outlive the session or the policy used
         // to issue the token. Check both again before returning the flow.
         self.current_session(&grant.session)?;
@@ -341,7 +387,11 @@ impl Host {
         }
         Ok(grant)
     }
-    async fn open_inner(&self, session: &Session) -> Result<SessionGrant> {
+    async fn open_inner(
+        self: &Arc<Self>,
+        session: &Session,
+        _permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<SessionGrant> {
         let session = self.current_session(session)?;
         let snapshot = self.snapshot(None)?;
         let mut actions = Vec::new();
@@ -369,7 +419,32 @@ impl Host {
         }
         // Refused local policy checks never initiate a grant. Reserve before
         // constructing or signing the initial request, outside all ledger I/O.
-        let _reservation = grant_spacing::start(&self.owners.signer)?;
+        let _reservation = Arc::new(grant_spacing::start(&self.owners.signer)?);
+        // A second transaction at the same indexed parent can invalidate
+        // the first even with batching off. Hold the store through the
+        // private exchange, never through resource response publication.
+        let _single = if self.gate.width == 1 {
+            let turn = self.gate.turn.lock().await;
+            self.current_session(&session)?;
+            self.snapshot(Some(snapshot.version()))?;
+            Some(turn)
+        } else {
+            None
+        };
+        #[cfg(feature = "grant-index")]
+        let _preparing = if self.gate.width > 1 {
+            let permit = self
+                .gate
+                .preparing
+                .acquire()
+                .await
+                .map_err(|_| Error::Unavailable)?;
+            self.current_session(&session)?;
+            self.snapshot(Some(snapshot.version()))?;
+            Some(permit)
+        } else {
+            None
+        };
         let rights: Vec<_> = actions
             .iter()
             .map(|a| Access::Reference(a.name().into()))
@@ -380,7 +455,7 @@ impl Host {
             "access_token":{"access":rights},
             "interact":{"start":["redirect"],"finish":{"method":"redirect","uri":finish,"nonce":random()?.expose()}}
         });
-        let mut flow = ClientFlow::new(
+        let flow = ClientFlow::new(
             lo_gnap_client::Config {
                 grant_uri: format!("{}/gnap/grant", self.owners.server.origin()),
                 resource_origins: vec![self.config.resource_origin.clone()],
@@ -392,12 +467,57 @@ impl Host {
             session.expires_at(),
         )
         .map_err(|_| Error::Protocol("create flow"))?;
-        let reply = self
-            .dispatch(
-                flow.initial()
-                    .map_err(|_| Error::Protocol("initial request"))?,
-            )
-            .await?;
+        let initial = flow
+            .initial()
+            .map_err(|_| Error::Protocol("initial request"))?;
+        let draft = Draft {
+            session,
+            snapshot,
+            actions,
+            rights,
+            finish,
+            flow,
+        };
+        #[cfg(feature = "grant-index")]
+        if self.gate.width > 1 {
+            let command = batch::Command::new(
+                self.clone(),
+                &draft,
+                initial,
+                _reservation.clone(),
+                _permit.clone(),
+            )?;
+            let reply = self.gate.submit(command).await?;
+            // A prior creation may already have advanced this home. Claim
+            // against its latest indexed parent, then check every mutation.
+            let _turn = self.gate.turn.lock().await;
+            return self
+                .owners
+                .replay
+                .prepare_indexed_claim(boxed(|| self.complete(draft, reply)))
+                .await
+                .map_err(|_| Error::Unavailable)?;
+        }
+        // The unbatched path can carry its acknowledged parent through all
+        // four steps. No provisional response leaves the private exchange.
+        self.owners
+            .replay
+            .prepare_grant(boxed(|| async {
+                let reply = self.dispatch(initial).await?;
+                self.complete(draft, reply).await
+            }))
+            .await
+            .map_err(|_| Error::Unavailable)?
+    }
+    async fn complete(&self, draft: Draft, reply: lo_gnap_as::HttpReply) -> Result<SessionGrant> {
+        let Draft {
+            session,
+            snapshot,
+            actions,
+            rights,
+            finish,
+            mut flow,
+        } = draft;
         self.current_session(&session)?;
         self.snapshot(Some(snapshot.version()))?;
         // Measure the full advertised interval from receipt, even when
@@ -654,6 +774,7 @@ impl Host {
         if !Arc::ptr_eq(&self.identity, &grant.host) {
             return Err(Error::Denied);
         }
+        let _turn = self.gate.turn.lock().await;
         let caller = self.current_session(caller)?;
         if caller.identity().session() != grant.session.identity().session() {
             return Err(Error::Denied);
@@ -764,6 +885,7 @@ impl Lease {
         data_fence: Option<&lo_pdp_sdk::ActivePolicyFence>,
         publish: impl FnOnce() -> T,
     ) -> Result<T> {
+        let _active = self.host.live()?;
         self.host
             .owners
             .auth

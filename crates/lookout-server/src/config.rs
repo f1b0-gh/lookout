@@ -1,4 +1,6 @@
+mod capacity;
 use crate::Result;
+pub use capacity::Capacity;
 use serde::{Deserialize, Serialize};
 use std::{
     io::{Read, Write},
@@ -18,6 +20,10 @@ pub enum Access {
 #[derive(Deserialize, Serialize)]
 #[serde(try_from = "RawConfig")]
 pub struct Config {
+    #[serde(skip)]
+    pub capacity: Capacity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity_file: Option<PathBuf>,
     pub access: Access,
     pub origin: String,
     pub listen: SocketAddr,
@@ -50,6 +56,8 @@ pub struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    #[serde(default, deserialize_with = "present")]
+    capacity_file: Option<PathBuf>,
     #[serde(default)]
     access: Access,
     origin: String,
@@ -108,6 +116,8 @@ impl TryFrom<RawConfig> for Config {
         }
         Ok(Self {
             access: raw.access,
+            capacity: Capacity::load(raw.capacity_file.as_deref())?,
+            capacity_file: raw.capacity_file,
             origin: raw.origin,
             listen: raw.listen,
             issuer: raw.issuer,
@@ -137,6 +147,7 @@ fn invalid() -> std::io::Error {
 }
 impl Config {
     pub fn validate(&self) -> Result<()> {
+        self.capacity.validate()?;
         let origin = url::Url::parse(&self.origin)?;
         let endpoint = match self.access {
             Access::Loopback => {

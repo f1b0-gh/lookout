@@ -25,7 +25,7 @@ pub(crate) async fn serve(
             biased;
             _ = &mut shutdown => break,
             _ = maintenance.tick() => service.expire_proposals(),
-            (stream, peer) = crate::next_connection(&mut requests, 64, "HTTP", || listener.accept()) => {
+            (stream, peer) = crate::next_connection(&mut requests, service.connections, "HTTP", || listener.accept()) => {
                 let service = service.clone();
                 requests.spawn(async move {
                     let started = std::time::Instant::now();

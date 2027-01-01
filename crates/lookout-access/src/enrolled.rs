@@ -267,6 +267,7 @@ impl EnrolledLease {
                         },
                         |native| {
                             self.with_event_guard(|| {
+                                let _active = self.host.live()?;
                                 self.host
                                     .owners
                                     .auth

@@ -44,10 +44,11 @@ fn main() -> Result<()> {
     }
     let config: Config = serde_json::from_slice(&private_read(&path)?)?;
     config.validate()?;
-    let runtime = lookout_access::runtime()?;
+    let runtime = lookout_access::runtime_with_workers(config.capacity.workers)?;
     runtime.block_on(runtime.spawn(async move {
         match command.to_str() {
             Some("init") => state::init(&config).await,
+            Some("browser-users") => state::users::command(&config).await,
             Some("provision-users") => state::users::provision(&config).await,
             Some("migrate") => migrate(&config).await,
             Some("serve") => serve(config).await,
@@ -58,7 +59,7 @@ fn main() -> Result<()> {
 fn usage() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
-        "usage: lookout-server <init|migrate|provision-users|serve|probe-native|demo-release|holder-key|holder-enroll|holder-renew|holder-agent|holder-query> /absolute/private/config.json",
+        "usage: lookout-server <init|migrate|provision-users|browser-users|serve|probe-native|demo-release|holder-key|holder-enroll|holder-renew|holder-agent|holder-query> /absolute/private/config.json",
     )
 }
 async fn migrate(config: &Config) -> Result<()> {
@@ -86,7 +87,8 @@ fn lock_state(config: &Config) -> Result<std::fs::File> {
 }
 async fn serve(config: Config) -> Result<()> {
     let lock = lock_state(&config)?;
-    let material = state::Material::load(&config)?;
+    let config = Arc::new(config);
+    let material = Arc::new(state::Material::load(&config)?);
     let policy = lo_gnap_policy::SharedPolicy::new(
         lo_gnap_policy::PolicySnapshot::from_document(&private_read(&config.policy)?)?,
         lo_gnap_db::SystemClock.now()?,
@@ -99,7 +101,7 @@ async fn serve(config: Config) -> Result<()> {
                 .now()
                 .map_err(|_| lookout_auth::Error::Clock)
         }),
-        128,
+        config.capacity.sessions,
     )?);
     let tls = tls::acceptor(&config)?;
     let site = lookout_api::StaticSite::load(&config.site)?;
@@ -108,10 +110,21 @@ async fn serve(config: Config) -> Result<()> {
         lookout_executor::CaseDatabase::loopback(pg.clone())?.address(),
         pg,
     )?;
-    let replay = Arc::new(material.store(&config.state, false).await?);
+    let replay = Arc::new(material.configured_store(&config, false).await?);
+    let mut stores = state::users::Stores::new(replay.clone(), &config);
     let result: Result<()> = async {
-        let host = state::users::hosts(&config, &material, auth.clone(), policy, replay.clone())?;
-        let mut service = lookout_api::Service::new(auth, host, database).with_site(site);
+        let mut admin = state::users::Admin::open(
+            config.clone(),
+            material.clone(),
+            auth.clone(),
+            policy,
+            &mut stores,
+        )
+        .await?;
+        let host = admin.hosts.clone();
+        let mut service = lookout_api::Service::new(auth, host, database)
+            .with_capacity(config.capacity.requests, config.capacity.http_connections)?
+            .with_site(site);
         if config.site_alerts_staging_file.is_some() {
             service = service.with_staged_site_alerts();
         }
@@ -159,8 +172,14 @@ async fn serve(config: Config) -> Result<()> {
         let mut http_task = tokio::spawn(service.serve(http, async {
             let _ = http_stopped.await;
         }));
-        let mut tls_task =
-            tokio::spawn(tls::serve(https, upstream, tls, http_timeout, tls_stopped));
+        let mut tls_task = tokio::spawn(tls::serve(
+            https,
+            upstream,
+            tls,
+            http_timeout,
+            config.capacity.https_connections,
+            tls_stopped,
+        ));
         eprintln!(
             "Lookout ready at {} (native query source: {})",
             config.origin,
@@ -170,11 +189,25 @@ async fn serve(config: Config) -> Result<()> {
                 "not configured"
             }
         );
-        let outcome: Result<()> = tokio::select! {
-            result=tokio::signal::ctrl_c()=>result.map_err(Into::into),
-            _=term.recv()=>Ok(()),
-            result=&mut http_task=>match result{Ok(r)=>r.map_err(Into::into),Err(e)=>Err(e.into())},
-            result=&mut tls_task=>match result{Ok(r)=>r.map_err(Into::into),Err(e)=>Err(e.into())},
+        let outcome: Result<()> = loop {
+            tokio::select! {
+                socket = admin.accept() => match socket {
+                    Ok(stream) => if let Err(error) = admin.exchange(stream, &mut stores).await {
+                        break Err(error);
+                    },
+                    Err(error) => break Err(error.into()),
+                },
+                result = tokio::signal::ctrl_c() => break result.map_err(Into::into),
+                _ = term.recv() => break Ok(()),
+                result = &mut http_task => break match result {
+                    Ok(r) => r.map_err(Into::into),
+                    Err(e) => Err(e.into()),
+                },
+                result = &mut tls_task => break match result {
+                    Ok(r) => r.map_err(Into::into),
+                    Err(e) => Err(e.into()),
+                },
+            }
         };
         let _ = stop_tls.send(());
         let _ = stop_http.send(());
@@ -203,7 +236,7 @@ async fn serve(config: Config) -> Result<()> {
         Ok(())
     }
     .await;
-    let replay_close = replay.close().await;
+    let replay_close = stores.close().await;
     drop(lock);
     result?;
     replay_close?;

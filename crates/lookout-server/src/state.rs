@@ -96,7 +96,7 @@ pub async fn init(config: &Config) -> Result<()> {
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(config.state.join("gnap"))?;
-    let store = material.store(&config.state, true).await?;
+    let store = material.configured_store(config, true).await?;
     store.close().await?;
     write_new(
         &config.state.join("authority.json"),
@@ -205,13 +205,35 @@ impl Material {
         }
         Ok(value)
     }
+    pub async fn configured_store(&self, config: &Config, provision: bool) -> Result<GnapStore> {
+        let opts = lo_gnap_db::StoreOptions {
+            max_records: config.capacity.records,
+        };
+        let store = self
+            .store_with_options(&config.state, provision, opts)
+            .await?;
+        #[cfg(feature = "grant-index")]
+        if !provision && config.capacity.homes.is_none() {
+            return Ok(users::ready(store, config.capacity.ready_batch));
+        }
+        Ok(store)
+    }
     pub async fn store(&self, path: &Path, provision: bool) -> Result<GnapStore> {
+        self.store_with_options(path, provision, lo_gnap_db::StoreOptions::default())
+            .await
+    }
+    async fn store_with_options(
+        &self,
+        path: &Path,
+        provision: bool,
+        opts: lo_gnap_db::StoreOptions,
+    ) -> Result<GnapStore> {
         let root = path.join("gnap");
         crate::config::private_directory(&root)?;
         let endpoint = crate::placement::endpoint(&root)?;
         let protector = Arc::new(lo_gnap_db::Aes256Gcm::new(self.protection)?);
         let clock = Arc::new(lo_gnap_db::SystemClock);
-        let opts = lo_gnap_db::StoreOptions::default();
+
         let admission = lo_gnap_db::Admission::default();
         let store = if provision {
             GnapStore::provision_ledger(

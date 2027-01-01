@@ -87,8 +87,9 @@ the change. The query's UTC window describes when events occurred.
   holds the five-minute transaction. New starts cannot displace other logins.
   The server records used and superseded states separately to prevent replay.
   It rejects exchanges at capacity and logs sampled failure categories.
-  A restart invalidates cookies and sessions. The host allows 128 active
-  sessions and at most eight per principal.
+  A restart invalidates cookies and sessions. The [default capacity](docs/GNAP-HOST.md#set-admission-limits)
+  is 128 active sessions and at most eight per principal. Sessions and
+  cached grants use direct lookup and ordered expiry indexes.
 - [Grant pacing](crates/lookout-access/src/grant_spacing.rs) allows one new
   grant start per signing key every five seconds in this process. A busy key
   returns HTTP 429 with `Retry-After`. The [signer directory](crates/lookout-access/src/browser_hosts.rs)
@@ -96,6 +97,10 @@ the change. The query's UTC window describes when events occurred.
   sessions for that identity share its limit. Other analysts can start
   independently. An existing grant still requires a fresh proof and
   current authorization for each request.
+- [Browser key management](docs/GNAP-HOST.md) uses the local owner socket.
+  Key retirement fences publication through old hosts. Operators can opt
+  into dedicated signer stores and combine compatible creations at one
+  indexed parent. A request never selects its store or crosses stores.
 - [Connection handling](crates/lookout-api/src/connections.rs) bounds concurrent
   tasks, reports failed tasks and backs off after accept errors. Startup
   failures such as an invalid certificate or an occupied port still stop startup.

@@ -18,13 +18,20 @@ custody. The replicated database lives on separate voters.
 [Browser enrollment](src/state/users.rs) reads the active PostgreSQL
 actor roster for the configured issuer at provisioning time. It assigns
 each subject an independent ML-DSA-44 application key and anchors up to
-16 bindings per LO controller. Each keyset has its own private redirect
-allowlist. The groups share the original GNAP store, token issuer,
-policy and request limits. The private roster pins each group file by
-digest and binds the deployment authority and issuer.
+16 bindings per LO controller. A group shares its immutable keyset,
+event history and checkpoint across signers. Each group and destination
+has its own private redirect allowlist. The [roster](src/state/users/roster.rs)
+pins the authority, issuer, layout and immutable files by digest.
+The [operator](src/state/users/admin.rs) serializes live changes and
+retires the affected host before acknowledging replacement or revocation.
+
+The default layout shares one GNAP store. With [signer homes](../../docs/GNAP-HOST.md#place-signers-on-dedicated-ledgers),
+each signed key selects a dedicated indexed store. The control ledger
+remains separate. The original authority, policy and process-wide
+admission limits apply across homes.
 
 Serving takes the local owner lock and checks retained trust and deadlines.
-The GNAP client reopens only the pinned namespace. A lost quorum or
+Each GNAP client reopens only its pinned namespace. A lost quorum or
 failed identity check stops the affected operation. Preserve partial
 initializations for reconciliation. Never retry by changing streams.
 PostgreSQL owns investigation records and has its own migration command.

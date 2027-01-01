@@ -2,60 +2,64 @@
 //! are enforced independently by the client and authorization server.
 use crate::{Error, Result};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
 const GAP: Duration = Duration::from_secs(5);
-pub const MAX_BROWSER_SIGNERS: usize = 4096;
+pub const MAX_BROWSER_SIGNERS: usize = 65536;
 static STARTS: LazyLock<GrantSpacing> = LazyLock::new(GrantSpacing::default);
 
 struct Slot {
     next: Instant,
-    active: bool,
 }
 
 #[derive(Default)]
 struct GrantSpacing {
-    slots: Mutex<HashMap<Vec<u8>, Slot>>,
+    state: Mutex<State>,
+}
+#[derive(Default)]
+struct State {
+    slots: HashMap<[u8; 32], Slot>,
+    deadlines: BTreeSet<(Instant, [u8; 32])>,
 }
 
 pub(super) struct Reservation<'a> {
     spacing: &'a GrantSpacing,
-    key: &'a [u8],
+    key: [u8; 32],
 }
 
-pub(super) fn start(signer: &lo_gnap_client::SoftwareSigner) -> Result<Reservation<'_>> {
+pub(super) fn start(signer: &lo_gnap_client::SoftwareSigner) -> Result<Reservation<'static>> {
     // Use provisioned public material so aliases for one key share a slot.
     STARTS.reserve(signer.binding().public_key(), Instant::now)
 }
 
 impl GrantSpacing {
-    fn reserve<'a>(
-        &'a self,
-        key: &'a [u8],
-        now: impl FnOnce() -> Instant,
-    ) -> Result<Reservation<'a>> {
-        let mut slots = self.slots.lock().map_err(|_| Error::Unavailable)?;
+    fn reserve<'a>(&'a self, key: &[u8], now: impl FnOnce() -> Instant) -> Result<Reservation<'a>> {
+        use sha2::{Digest, Sha256};
+        let key: [u8; 32] = Sha256::digest(key).into();
+        let mut state = self.state.lock().map_err(|_| Error::Unavailable)?;
         let now = now();
-        slots.retain(|_, slot| slot.active || slot.next > now);
-        if let Some(slot) = slots.get(key) {
+        while let Some((_, key)) = state
+            .deadlines
+            .first()
+            .copied()
+            .filter(|(until, _)| *until <= now)
+        {
+            state.deadlines.pop_first();
+            state.slots.remove(&key);
+        }
+        if let Some(slot) = state.slots.get(&key) {
             let remaining = slot.next.saturating_duration_since(now);
             return Err(Error::GrantInProgress {
                 retry_after: remaining.max(Duration::from_secs(1)),
             });
         }
-        if slots.len() >= MAX_BROWSER_SIGNERS {
+        if state.slots.len() >= MAX_BROWSER_SIGNERS {
             return Err(Error::Unavailable);
         }
-        slots.insert(
-            key.to_vec(),
-            Slot {
-                next: now + GAP,
-                active: true,
-            },
-        );
+        state.slots.insert(key, Slot { next: now + GAP });
         Ok(Reservation { spacing: self, key })
     }
 }
@@ -63,10 +67,11 @@ impl GrantSpacing {
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         // Failure and cancellation release exclusivity without moving the deadline.
-        if let Ok(mut slots) = self.spacing.slots.lock()
-            && let Some(slot) = slots.get_mut(self.key)
+        if let Ok(mut state) = self.spacing.state.lock()
+            && let Some(slot) = state.slots.get(&self.key)
         {
-            slot.active = false;
+            let next = slot.next;
+            state.deadlines.insert((next, self.key));
         }
     }
 }

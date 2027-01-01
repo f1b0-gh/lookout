@@ -8,7 +8,7 @@ use lo_gnap_core::Secret;
 pub use lo_gnap_core::VerifiedIdentity;
 pub use lo_gnap_host::{OidcConfig, OidcProvider, Transport};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -38,12 +38,19 @@ pub struct LoginStart {
 }
 #[derive(Clone)]
 pub struct Session {
+    slot: usize,
     identity: VerifiedIdentity,
     token: Secret,
     csrf: Secret,
     expires_at: u64,
 }
 impl Session {
+    /// Bounded position for derived per-session caches. A position may be
+    /// reused after logout/expiry. Always compare the exact session as well.
+    pub fn cache_slot(&self) -> usize {
+        self.slot
+    }
+
     pub fn identity(&self) -> &VerifiedIdentity {
         &self.identity
     }
@@ -61,7 +68,39 @@ impl Session {
 struct State {
     logins: login::Replay,
     sessions: HashMap<String, Session>,
+    deadlines: BTreeSet<(u64, String)>,
+    counts: HashMap<(String, String), usize>,
+    free: Vec<usize>,
     last_now: u64,
+}
+impl State {
+    fn remove(&mut self, token: &str) -> Result<(), Error> {
+        let Some(session) = self.sessions.remove(token) else {
+            return Ok(());
+        };
+        self.free.push(session.slot);
+        self.deadlines
+            .remove(&(session.expires_at, token.to_owned()));
+        let owner = session.identity.principal();
+        let key = (owner.issuer.clone(), owner.subject.clone());
+        let count = self.counts.get_mut(&key).ok_or(Error::Unavailable)?;
+        *count = count.checked_sub(1).ok_or(Error::Unavailable)?;
+        if *count == 0 {
+            self.counts.remove(&key);
+        }
+        Ok(())
+    }
+
+    fn expire(&mut self, now: u64) -> Result<(), Error> {
+        while let Some((_, token)) = self.deadlines.first().filter(|(until, _)| *until <= now) {
+            let token = token.clone();
+            if !self.sessions.contains_key(&token) {
+                return Err(Error::Unavailable);
+            }
+            self.remove(&token)?;
+        }
+        Ok(())
+    }
 }
 /// Process-local, bounded browser sessions. Restarting requires sign-in again.
 /// This adapter establishes identity only: every domain operation still needs
@@ -104,7 +143,7 @@ impl BrowserAuth {
             return Err(Error::Clock);
         }
         state.last_now = now;
-        state.sessions.retain(|_, v| now < v.expires_at);
+        state.expire(now)?;
         Ok((state, now))
     }
     pub fn begin(&self) -> Result<LoginStart, Error> {
@@ -186,25 +225,32 @@ impl BrowserAuth {
         // A single verified principal may use several profiles, but cannot
         // fill a multi-user host. Never evict another analyst's live session.
         let per_principal = self.limit.div_ceil(2).min(8);
+        let owner = identity.principal();
+        let key = (owner.issuer.clone(), owner.subject.clone());
         if state.sessions.len() >= self.limit
-            || state
-                .sessions
-                .values()
-                .filter(|s| s.identity.principal() == identity.principal())
-                .count()
-                >= per_principal
+            || state.counts.get(&key).copied().unwrap_or(0) >= per_principal
         {
             return Err(Error::Capacity);
+        }
+        if state.sessions.contains_key(token.expose()) {
+            return Err(Error::Session);
         }
         let expires_at = identity
             .expires_at()
             .min(now.checked_add(3600).ok_or(Error::Clock)?);
+        let csrf = random()?;
+        let slot = state.free.pop().unwrap_or_else(|| state.sessions.len());
         let session = Session {
+            slot,
             identity,
             token,
-            csrf: random()?,
+            csrf,
             expires_at,
         };
+        state
+            .deadlines
+            .insert((expires_at, session.token.expose().to_owned()));
+        *state.counts.entry(key).or_default() += 1;
         state
             .sessions
             .insert(session.token.expose().into(), session.clone());
@@ -241,26 +287,35 @@ impl BrowserAuth {
         original: &Session,
         publish: impl FnOnce() -> T,
     ) -> Result<T, Error> {
+        self.with_session_at(original, |_| publish())
+    }
+    /// Run one local cache lookup with a verified session and the same clock
+    /// reading used to evict expired entries. Do not reenter this registry.
+    pub fn with_session_at<T>(
+        &self,
+        original: &Session,
+        publish: impl FnOnce(u64) -> T,
+    ) -> Result<T, Error> {
         let (state, now) = self.current()?;
         let current = state
             .sessions
             .get(original.token.expose())
             .ok_or(Error::Session)?;
-        if now < current.identity.authenticated_at()
+        if current.slot != original.slot
+            || now < current.identity.authenticated_at()
             || current.identity.principal() != original.identity.principal()
             || current.identity.session() != original.identity.session()
             || current.expires_at != original.expires_at
         {
             return Err(Error::Session);
         }
-        Ok(publish())
+        Ok(publish(now))
     }
     /// Local Lookout logout. Does not claim to terminate the provider's session.
     pub fn logout(&self, token: &str, origin: &str, csrf: &str) -> Result<(), Error> {
         self.authenticate(token, Some((origin, csrf)))?;
         let (mut state, _) = self.current()?;
-        state.sessions.remove(token);
-        Ok(())
+        state.remove(token)
     }
 }
 fn random() -> Result<Secret, Error> {

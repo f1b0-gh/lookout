@@ -1,74 +1,244 @@
-//! A host belongs to a verified OIDC principal for its entire lifetime.
-//! Selection never takes a key identifier or account name from the request.
+//! The global map is only used to select a host. Existing leases hold their
+//! own retirement fence. Key turnover must acquire it before acknowledging.
 use super::{Config, Error, Host, Owners, Result};
 use lo_gnap_core::Principal;
 use lookout_auth::Session;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, RwLock},
 };
 use tokio::sync::Semaphore;
 
-pub struct BrowserHosts(Directory);
-
+#[derive(Clone)]
+pub struct BrowserHosts(Arc<Directory>);
 enum Directory {
     Single(Arc<Host>),
     Assigned {
+        config: Config,
         issuer: String,
-        hosts: BTreeMap<String, Arc<Host>>,
+        openings: Arc<Semaphore>,
+        width: usize,
+        state: RwLock<State>,
     },
 }
-
+#[derive(Default)]
+struct State {
+    hosts: BTreeMap<String, Arc<Host>>,
+    proof_seconds: Option<u64>,
+    keys: BTreeSet<[u8; 32]>,
+    gates: BTreeMap<usize, Arc<super::batch::Gate>>,
+}
 impl From<Arc<Host>> for BrowserHosts {
     fn from(host: Arc<Host>) -> Self {
-        Self(Directory::Single(host))
+        Self(Arc::new(Directory::Single(host)))
     }
 }
 
 impl BrowserHosts {
-    /// All signers use the same host-wide bound on grant preparation.
     pub fn assigned(
         config: Config,
         issuer: String,
         users: BTreeMap<String, Owners>,
     ) -> Result<Self> {
-        if issuer.is_empty() || users.len() > super::MAX_BROWSER_SIGNERS {
+        let registry = Self::empty(config, issuer, super::MAX_OPENINGS, 1)?;
+        registry.update(users, None)?;
+        Ok(registry)
+    }
+    pub async fn configured(
+        config: Config,
+        issuer: String,
+        users: BTreeMap<String, Owners>,
+        openings: usize,
+        width: usize,
+    ) -> Result<Self> {
+        let registry = Self::empty(config, issuer, openings, width)?;
+        registry.prepare_stores(&users).await?;
+        registry.update(users, None)?;
+        Ok(registry)
+    }
+    fn empty(config: Config, issuer: String, openings: usize, width: usize) -> Result<Self> {
+        if issuer.is_empty()
+            || !(1..=4096).contains(&openings)
+            || !(1..=4).contains(&width)
+            || width > openings
+            || (width > 1 && !cfg!(feature = "grant-index"))
+        {
             return Err(Error::Invalid);
         }
-        let openings = Arc::new(Semaphore::new(super::MAX_OPENINGS));
-        let mut keys = BTreeSet::new();
-        let mut hosts = BTreeMap::new();
+        let registry = Self(Arc::new(Directory::Assigned {
+            config,
+            issuer,
+            openings: Arc::new(Semaphore::new(openings)),
+            width,
+            state: RwLock::new(State::default()),
+        }));
+        Ok(registry)
+    }
+
+    /// Called once per newly opened store before exposing its first hosts.
+    /// Missing preparation only disables grouping. No queue-size hint grants
+    /// authority or replaces the actual parent comparison.
+    pub async fn prepare_stores(&self, users: &BTreeMap<String, Owners>) -> Result<()> {
+        #[cfg(not(feature = "grant-index"))]
+        let _ = users;
+        #[cfg(feature = "grant-index")]
+        if let Directory::Assigned { width, state, .. } = self.0.as_ref()
+            && *width > 1
+        {
+            let mut seen = BTreeSet::new();
+            for owners in users.values() {
+                let id = Arc::as_ptr(&owners.replay).addr();
+                if !seen.insert(id)
+                    || state
+                        .read()
+                        .map_err(|_| Error::Unavailable)?
+                        .gates
+                        .contains_key(&id)
+                {
+                    continue;
+                }
+                // Mirror the pinned authorization server's origin-scoped
+                // name. Read once before service, never in the grant path.
+                let origin = owners.server.origin();
+                let checkpoint = format!("clients-{:x}", Sha256::digest(origin.as_bytes()));
+                let size = owners
+                    .replay
+                    .load_checkpoint(&checkpoint)
+                    .await
+                    .map_err(|_| Error::Unavailable)?
+                    .map_or(0, |(_, bytes)| bytes.len());
+                let gate = super::batch::Gate::sized(*width, size);
+                state
+                    .write()
+                    .map_err(|_| Error::Unavailable)?
+                    .gates
+                    .entry(id)
+                    .or_insert_with(|| Arc::new(gate));
+            }
+        }
+        Ok(())
+    }
+
+    /// Only the sole operator may supply new or rotated keys. Reuse unchanged hosts
+    /// so adding one analyst does not invalidate another analyst's grant.
+    pub fn update(&self, users: BTreeMap<String, Owners>, retire: Option<&str>) -> Result<()> {
+        let Directory::Assigned {
+            config,
+            issuer,
+            openings,
+            width,
+            state,
+        } = self.0.as_ref()
+        else {
+            return Err(Error::Invalid);
+        };
+        if users.len() > super::MAX_BROWSER_SIGNERS {
+            return Err(Error::Invalid);
+        }
+        // Operator updates are serialized with each other. Read-side selection
+        // does no crypto and never visits the other assignments.
+        let mut state = state.write().map_err(|_| Error::Unavailable)?;
+        if let Some(subject) = retire
+            && (users.contains_key(subject) || !state.hosts.contains_key(subject))
+        {
+            return Err(Error::Invalid);
+        }
+        let additions = users
+            .keys()
+            .filter(|name| !state.hosts.contains_key(*name))
+            .count();
+        if state.hosts.len() + additions
+            > super::MAX_BROWSER_SIGNERS + usize::from(retire.is_some())
+        {
+            return Err(Error::Invalid);
+        }
+        let mut changed = BTreeMap::new();
+        let mut keys = BTreeSet::<[u8; 32]>::new();
+        let mut gates = BTreeMap::new();
         for (subject, owners) in users {
-            if subject.is_empty() || !keys.insert(owners.signer.binding().public_key().to_vec()) {
+            let key = Sha256::digest(owners.signer.binding().public_key()).into();
+            if subject.is_empty() || !keys.insert(key) {
+                return Err(Error::Invalid);
+            }
+            if let Some(old) = state.hosts.get(&subject)
+                && old.owners.signer.key_id() == owners.signer.key_id()
+                && Arc::ptr_eq(&owners.replay, &old.owners.replay)
+            {
+                continue;
+            }
+            if state.keys.contains(&key) {
                 return Err(Error::Invalid);
             }
             let principal = Principal {
                 issuer: issuer.clone(),
                 subject: subject.clone(),
             };
-            let host = Host::build(config.clone(), owners, Some(principal), openings.clone())?;
-            hosts.insert(subject, host);
+            let id = Arc::as_ptr(&owners.replay).addr();
+            let gate = gates
+                .entry(id)
+                .or_insert_with(|| {
+                    state
+                        .gates
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::new(super::batch::Gate::new(*width)))
+                })
+                .clone();
+            let host = Host::build(
+                config.clone(),
+                owners,
+                Some(principal),
+                openings.clone(),
+                gate,
+            )?;
+            if let Some(seconds) = state.proof_seconds {
+                host.enable_hunts(seconds)?;
+            }
+            changed.insert(subject, host);
         }
-        Ok(Self(Directory::Assigned { issuer, hosts }))
+        for name in changed.keys().map(String::as_str).chain(retire) {
+            if let Some(old) = state.hosts.remove(name) {
+                *old.active.write().map_err(|_| Error::Unavailable)? = false;
+                let key: [u8; 32] = Sha256::digest(old.owners.signer.binding().public_key()).into();
+                state.keys.remove(&key);
+            }
+        }
+        state.hosts.extend(changed);
+        state.keys.extend(keys);
+        state.gates.extend(gates);
+        Ok(())
     }
 
-    pub fn for_session(&self, session: &Session) -> Result<&Arc<Host>> {
+    pub fn for_session(&self, session: &Session) -> Result<Arc<Host>> {
         let principal = session.identity().principal();
-        match &self.0 {
-            Directory::Single(host) => Ok(host),
-            Directory::Assigned { issuer, hosts } if *issuer == principal.issuer => {
-                hosts.get(&principal.subject).ok_or(Error::Denied)
-            }
+        match self.0.as_ref() {
+            Directory::Single(host) => Ok(host.clone()),
+            Directory::Assigned { issuer, state, .. } if *issuer == principal.issuer => state
+                .read()
+                .map_err(|_| Error::Unavailable)?
+                .hosts
+                .get(&principal.subject)
+                .cloned()
+                .ok_or(Error::Denied),
             Directory::Assigned { .. } => Err(Error::Denied),
         }
     }
 
-    pub fn enable_hunts(&self, proof_seconds: u64) -> Result<()> {
-        match &self.0 {
-            Directory::Single(host) => host.enable_hunts(proof_seconds),
-            Directory::Assigned { hosts, .. } => hosts
-                .values()
-                .try_for_each(|h| h.enable_hunts(proof_seconds)),
+    pub fn enable_hunts(&self, seconds: u64) -> Result<()> {
+        if !(1..=120).contains(&seconds) {
+            return Err(Error::Invalid);
+        }
+        match self.0.as_ref() {
+            Directory::Single(host) => host.enable_hunts(seconds),
+            Directory::Assigned { state, .. } => {
+                let mut current = state.write().map_err(|_| Error::Unavailable)?;
+                for host in current.hosts.values() {
+                    host.enable_hunts(seconds)?;
+                }
+                current.proof_seconds = Some(seconds);
+                Ok(())
+            }
         }
     }
 }

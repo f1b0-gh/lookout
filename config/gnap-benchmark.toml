@@ -1,0 +1,59 @@
+[profile.release]
+opt-level = 1
+codegen-units = 128
+lto = false
+debug = false
+[profile.release.package."lo-kernel"]
+opt-level = 3
+[profile.release.package."slh-dsa"]
+opt-level = 3
+[profile.release.package."shake"]
+opt-level = 3
+[profile.release.package."keccak@0.2.2"]
+opt-level = 3
+[profile.release.package."lo-appkey"]
+opt-level = 3
+[profile.release.package."lo-appkey-crypto"]
+opt-level = 3
+[profile.release.package."lo-gnap-as"]
+opt-level = 3
+[profile.release.package."lo-gnap-db"]
+opt-level = 3
+[profile.release.package."lo-gnap-jwt"]
+opt-level = 3
+[profile.release.package."lo-gnap-client"]
+opt-level = 3
+[profile.release.package."lo-gnap-http"]
+opt-level = 3
+[profile.release.package."lo-gnap-policy"]
+opt-level = 3
+[profile.release.package."lo-gnap-core"]
+opt-level = 3
+[profile.release.package."ml-dsa"]
+opt-level = 3
+[profile.release.package."sha3@0.12.0"]
+opt-level = 3
+[profile.release.package."lo-ledger-engine"]
+opt-level = 3
+[profile.release.package."lo-ledger-vsr"]
+opt-level = 3
+[profile.release.package."lo-ledger-index"]
+opt-level = 3
+[profile.release.package."lookout-access"]
+opt-level = 3
+[profile.release.package."lookout-api"]
+opt-level = 3
+[profile.release.package."lookout-auth"]
+opt-level = 3
+[profile.release.package."wasmtime"]
+opt-level = 0
+[profile.release.package."wasmtime-internal-cranelift"]
+opt-level = 0
+[profile.release.package."cranelift-codegen"]
+opt-level = 0
+[profile.release.package."cranelift-frontend"]
+opt-level = 0
+[profile.release.package."wast"]
+opt-level = 0
+[profile.release.package."sqlparser"]
+opt-level = 0

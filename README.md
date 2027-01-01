@@ -87,12 +87,18 @@ In the [three-zone Azure test](docs/GNAP-CAPACITY.md#how-long-did-a-signed-grant
 a signed grant through first authorization took **69.74 ms at the median**
 and **91.56 ms at p95** across 32 runs with 50 million pending grants.
 Each flow used five ledger calls. Timings exclude browser transport,
-human interaction, startup and key generation.
+human interaction, startup and key generation. A [separate signed
+burst test](docs/GNAP-CAPACITY.md#how-long-does-a-burst-of-signed-grants-take)
+on a busy local host completed 16 of 16 simultaneous grants but only
+54 of 128. Use the measured failure counts when setting admission limits.
 
 The host [provisions a separate LO application key](crates/lookout-server/README.md#browser-signing-keys)
 for each analyst. Alice and Bob can start grants independently. All of
 Alice’s sessions share her [five-second limit](docs/GNAP-CAPACITY.md#how-often-can-a-browser-start-a-grant).
-Reusing an existing grant consumes no slot. See [storage and recovery limits](docs/GNAP-CAPACITY.md#what-limits-capacity)
+Reusing a grant consumes no start slot. Operators can
+[enroll, rotate or revoke one analyst’s key](docs/GNAP-HOST.md#manage-users-without-stopping-the-host)
+while Lookout serves other users. Review [admission limits](docs/GNAP-HOST.md#set-admission-limits)
+and [storage and recovery limits](docs/GNAP-CAPACITY.md#what-limits-capacity)
 before sizing a deployment.
 
 ## Development and access
