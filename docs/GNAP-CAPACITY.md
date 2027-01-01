@@ -55,12 +55,18 @@ while the first grant is in progress receives
 [HTTP 429](../crates/lookout-api/src/lib.rs#L655-L669) with `grant_rate_limited`
 and `Retry-After`. Refusals do not restart the clock.
 
-The [embedded host](../crates/lookout-server/src/state.rs#L225-L245) uses one
-signing key across browser sessions. Those sessions share a ceiling of
-**12 new starts per minute** in steady use, even for different users.
-Independent signing keys have separate timers. Reusing a valid grant
-consumes no slot. Continuing an existing grant follows the authorization
-server's [separate wait interval](IMPLEMENTATION.md#current-implementation).
+The [embedded host](../crates/lookout-server/README.md#browser-signing-keys)
+assigns a distinct LO application key to each verified issuer and subject.
+All sessions for the same identity share **12 new starts per minute** in
+steady use. Other users have independent timers. For example, Alice can
+start at second zero and Bob at second one. A new session for Alice must
+still wait until second five and until her previous start has finished.
+
+The host permits up to 16 concurrent grant openings across all users.
+Reusing a valid grant consumes no start slot. A continuation follows the
+authorization server's [separate wait interval](IMPLEMENTATION.md#current-implementation).
+The Azure timings above predate per-user provisioning and do not measure
+concurrent issuance.
 
 ## How the population was built and verified
 
@@ -100,7 +106,7 @@ The audit established that this deployment could recover 50 million
 pending grants. It did not establish the maximum number of issued grants,
 concurrent users or signed grants per second.
 
-* **Records per store.** The [embedded store](../crates/lookout-server/src/state.rs#L179-L195)
+* **Records per store.** The [embedded store](../crates/lookout-server/src/state.rs)
   uses the [GNAP default](https://github.com/f1b0-gh/gnap/blob/7a87326dd683ed4d8b3e3b587e141ab70404af1b/crates/lo-gnap/db/src/store.rs#L109-L119)
   of 100,000 records. The Azure driver set a budget of 160,000 records
   per store across 8,192 streams. One grant can occupy several records,

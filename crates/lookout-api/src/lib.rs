@@ -26,7 +26,7 @@ mod transport;
 pub use data_policy::DataPolicy;
 use http::{Method, Request, StatusCode};
 use lookout_access::{
-    EnrolledLease, Host, SessionGrant, SharedLease,
+    BrowserHosts, EnrolledLease, SessionGrant, SharedLease,
     io::{AuthorizedSocket, EnrolledSocket},
 };
 use lookout_auth::{BrowserAuth, Session};
@@ -136,7 +136,7 @@ struct CachedGrant {
 }
 pub struct Service {
     auth: Arc<BrowserAuth>,
-    host: Arc<Host>,
+    host: BrowserHosts,
     database: Database,
     grants: Mutex<HashMap<[u8; 32], CachedGrant>>,
     requests: Semaphore,
@@ -167,10 +167,10 @@ impl Service {
             transport::serve(self, listener, shutdown).await
         }
     }
-    pub fn new(auth: Arc<BrowserAuth>, host: Arc<Host>, database: Database) -> Self {
+    pub fn new(auth: Arc<BrowserAuth>, host: impl Into<BrowserHosts>, database: Database) -> Self {
         Self {
             auth,
-            host,
+            host: host.into(),
             database,
             grants: Mutex::new(HashMap::new()),
             requests: Semaphore::new(16),
@@ -344,19 +344,19 @@ impl Service {
         session: &Session,
         request: &Request<Vec<u8>>,
     ) -> Result<SharedLease, Reply> {
+        let host = self.host.for_session(session).map_err(access_error)?;
         let slot = self.grant_slot(session)?;
         let mut grant = slot.lock().await;
-        self.host
-            .admit_cached(
-                session,
-                &mut grant,
-                request.method().as_str(),
-                request.uri().path(),
-                request.body().clone(),
-            )
-            .await
-            .map(|lease| Arc::new(AsyncMutex::new(lease)))
-            .map_err(access_error)
+        host.admit_cached(
+            session,
+            &mut grant,
+            request.method().as_str(),
+            request.uri().path(),
+            request.body().clone(),
+        )
+        .await
+        .map(|lease| Arc::new(AsyncMutex::new(lease)))
+        .map_err(access_error)
     }
     async fn route(&self, session: Session, mut request: Request<Vec<u8>>) -> Result<Reply, Reply> {
         if self.site_alerts_staged {

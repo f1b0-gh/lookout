@@ -1,8 +1,11 @@
 //! Session-bound GNAP rights for Lookout's trusted application router.
+mod browser_hosts;
+pub use browser_hosts::BrowserHosts;
 mod data_policy;
 mod enrolled;
 mod enrolled_io;
 mod grant_spacing;
+pub use grant_spacing::MAX_BROWSER_SIGNERS;
 mod private_proof;
 pub mod security_events;
 pub use enrolled::{EnrolledGuard, EnrolledLease};
@@ -17,6 +20,7 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
 
+const MAX_OPENINGS: usize = 16;
 const REQUEST_PROOF_SECONDS: u64 = 30;
 
 /// Run request tasks on these workers (including in integration tests). The
@@ -115,6 +119,7 @@ pub fn catalogue(resource: &str) -> Vec<Right> {
         })
         .collect()
 }
+#[derive(Clone)]
 pub struct Config {
     pub resource_origin: String,
     pub resource: String,
@@ -147,7 +152,8 @@ pub struct Host {
     config: Config,
     owners: Owners,
     identity: Arc<()>,
-    openings: tokio::sync::Semaphore,
+    principal: Option<lo_gnap_core::Principal>,
+    openings: Arc<tokio::sync::Semaphore>,
     hunt_proof_seconds: std::sync::atomic::AtomicU64,
 }
 /// Server-side only. Neither browser JSON nor historical evidence can create a grant.
@@ -203,6 +209,19 @@ impl Publication {
 impl Host {
     /// Trust material comes from host provisioning, never from an HTTP request.
     pub fn new(config: Config, owners: Owners) -> Result<Arc<Self>> {
+        Self::build(
+            config,
+            owners,
+            None,
+            Arc::new(tokio::sync::Semaphore::new(MAX_OPENINGS)),
+        )
+    }
+    fn build(
+        config: Config,
+        owners: Owners,
+        principal: Option<lo_gnap_core::Principal>,
+        openings: Arc<tokio::sync::Semaphore>,
+    ) -> Result<Arc<Self>> {
         let origin = url::Url::parse(&config.resource_origin).map_err(|_| Error::Invalid)?;
         let binding = owners.signer.binding();
         if origin.scheme() != "https"
@@ -225,7 +244,8 @@ impl Host {
             config,
             owners,
             identity: Arc::new(()),
-            openings: tokio::sync::Semaphore::new(16),
+            principal,
+            openings,
             hunt_proof_seconds: std::sync::atomic::AtomicU64::new(0),
         }))
     }
@@ -257,7 +277,11 @@ impl Host {
             .auth
             .authenticate(original.token().expose(), None)
             .map_err(|_| Error::Denied)?;
-        if current.identity().principal() != original.identity().principal()
+        if self
+            .principal
+            .as_ref()
+            .is_some_and(|p| p != current.identity().principal())
+            || current.identity().principal() != original.identity().principal()
             || current.identity().session() != original.identity().session()
             || current.expires_at() != original.expires_at()
         {

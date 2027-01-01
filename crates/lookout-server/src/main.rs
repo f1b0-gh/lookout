@@ -3,6 +3,8 @@
     not(test),
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
+#[cfg(test)]
+use state::users::tests::{fail, require};
 mod config;
 mod native;
 mod native_probe;
@@ -46,6 +48,7 @@ fn main() -> Result<()> {
     runtime.block_on(runtime.spawn(async move {
         match command.to_str() {
             Some("init") => state::init(&config).await,
+            Some("provision-users") => state::users::provision(&config).await,
             Some("migrate") => migrate(&config).await,
             Some("serve") => serve(config).await,
             _ => Err(usage().into()),
@@ -55,7 +58,7 @@ fn main() -> Result<()> {
 fn usage() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
-        "usage: lookout-server <init|migrate|serve|probe-native|demo-release|holder-key|holder-enroll|holder-renew|holder-agent|holder-query> /absolute/private/config.json",
+        "usage: lookout-server <init|migrate|provision-users|serve|probe-native|demo-release|holder-key|holder-enroll|holder-renew|holder-agent|holder-query> /absolute/private/config.json",
     )
 }
 async fn migrate(config: &Config) -> Result<()> {
@@ -69,7 +72,7 @@ async fn migrate(config: &Config) -> Result<()> {
     eprintln!("Investigation schema migrated");
     Ok(())
 }
-async fn serve(config: Config) -> Result<()> {
+fn lock_state(config: &Config) -> Result<std::fs::File> {
     config::private_directory(&config.state)?;
     config::private_directory(&config.state.join("gnap"))?;
     let lock_path = config.state.join("owner.lock");
@@ -79,6 +82,10 @@ async fn serve(config: Config) -> Result<()> {
         .write(true)
         .open(lock_path)?;
     lock.try_lock()?;
+    Ok(lock)
+}
+async fn serve(config: Config) -> Result<()> {
+    let lock = lock_state(&config)?;
     let material = state::Material::load(&config)?;
     let policy = lo_gnap_policy::SharedPolicy::new(
         lo_gnap_policy::PolicySnapshot::from_document(&private_read(&config.policy)?)?,
@@ -103,19 +110,7 @@ async fn serve(config: Config) -> Result<()> {
     )?;
     let replay = Arc::new(material.store(&config.state, false).await?);
     let result: Result<()> = async {
-        let server = lo_gnap_as::Server::new(
-            lo_gnap_as::ServerConfig {
-                origin: config.origin.clone(),
-                grant_lifetime: 120,
-                token_lifetime: 60,
-                management_lifetime: 120,
-            },
-            replay.clone(),
-            policy.clone(),
-            material.issuer(&config.origin)?,
-            Arc::new(lo_gnap_db::SystemClock),
-        )?;
-        let host = material.host(&config, server, auth.clone(), policy, replay.clone())?;
+        let host = state::users::hosts(&config, &material, auth.clone(), policy, replay.clone())?;
         let mut service = lookout_api::Service::new(auth, host, database).with_site(site);
         if config.site_alerts_staging_file.is_some() {
             service = service.with_staged_site_alerts();

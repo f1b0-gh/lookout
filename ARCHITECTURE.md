@@ -91,8 +91,10 @@ the change. The query's UTC window describes when events occurred.
   sessions and at most eight per principal.
 - [Grant pacing](crates/lookout-access/src/grant_spacing.rs) allows one new
   grant start per signing key every five seconds in this process. A busy key
-  returns HTTP 429 with `Retry-After`. The current host provisions one signer
-  shared by its analysts. An existing grant still requires a fresh proof and
+  returns HTTP 429 with `Retry-After`. The [signer directory](crates/lookout-access/src/browser_hosts.rs)
+  selects the analyst’s LO key by verified OIDC issuer and subject. All
+  sessions for that identity share its limit. Other analysts can start
+  independently. An existing grant still requires a fresh proof and
   current authorization for each request.
 - [Connection handling](crates/lookout-api/src/connections.rs) bounds concurrent
   tasks, reports failed tasks and backs off after accept errors. Startup

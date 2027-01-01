@@ -183,7 +183,7 @@ issued, bound access token and successful resource-server authorization.
 browser session and current policy. It requests only permitted investigation
 rights, checks the incoming session owns the grant, and retains the exact request
 target and authorization metadata. The embedded authorization server enables
-immediate redirect continuation only for Lookout's own signed client key.
+immediate redirect continuation only for the provisioned browser client keys.
 [RFC 9635 §§3.1 and 5](https://www.rfc-editor.org/rfc/rfc9635.html#section-3.1)
 apply the `wait` interval to continuing an existing grant. Omission means
 five seconds. The host measures the full advertised interval from receipt
@@ -204,11 +204,12 @@ first eligible request starts immediately. Concurrent starts and attempts
 within five seconds of the previous start receive HTTP 429 with
 `grant_rate_limited` and `Retry-After`. Failure and cancellation preserve
 the original deadline. Local policy refusal before signing and reuse of
-a current grant consume no slot. The key is the provisioned signer's public
-material. All sessions using that key share the limit, including different
-OIDC identities. The current server provisions one key per host. Independent
-keys have separate slots. This process-local limit resets on restart and
-cannot coordinate replicas sharing keys.
+a current grant consume no slot. Each provisioned issuer and subject has
+a separate LO application key. All sessions of that identity share the
+same limit, keyed by the signer's public material. This process-local limit
+resets on restart and cannot coordinate replicas sharing keys. See
+[browser signing keys](../crates/lookout-server/README.md#browser-signing-keys)
+for the operator procedure and retention rules.
 
 Original authorization is refreshed before each actual TCP write poll. An
 expired proof or replaced policy cannot extend a lease. Flushing a raw TCP

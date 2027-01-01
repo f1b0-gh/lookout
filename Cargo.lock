@@ -3699,8 +3699,13 @@ name = "lookout-server"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "bytes",
  "hex",
+ "http",
+ "http-body-util",
  "httpdate",
+ "hyper",
+ "hyper-util",
  "lo-appkey",
  "lo-control",
  "lo-crypto-profiles",
@@ -3733,6 +3738,8 @@ dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
  "rcgen",
+ "reqwest",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

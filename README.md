@@ -89,10 +89,10 @@ and **91.56 ms at p95** across 32 runs with 50 million pending grants.
 Each flow used five ledger calls. Timings exclude browser transport,
 human interaction, startup and key generation.
 
-The embedded host shares one signing key across browser sessions. Its
-[five-second spacing rule](docs/GNAP-CAPACITY.md#how-often-can-a-browser-start-a-grant)
-allows at most 12 new grant starts per minute in steady use. Reusing an
-existing grant consumes no slot. See [storage and recovery limits](docs/GNAP-CAPACITY.md#what-limits-capacity)
+The host [provisions a separate LO application key](crates/lookout-server/README.md#browser-signing-keys)
+for each analyst. Alice and Bob can start grants independently. All of
+Alice’s sessions share her [five-second limit](docs/GNAP-CAPACITY.md#how-often-can-a-browser-start-a-grant).
+Reusing an existing grant consumes no slot. See [storage and recovery limits](docs/GNAP-CAPACITY.md#what-limits-capacity)
 before sizing a deployment.
 
 ## Development and access

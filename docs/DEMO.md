@@ -103,6 +103,8 @@ Initialization creates:
   are verified before investigation actors and permissions are provisioned.
 - Separate migration and restricted application database credentials, migrated
   schema, explicit team membership and synthetic alert context.
+- A distinct server-held LO application key for each active investigation actor.
+  Alice and Bob can start grants independently. The unassigned account has no key.
 - A subject-scoped GNAP resource policy, encrypted application authority state,
   private Nickel/JSON runtime configuration, and `browser.json` for qualification.
 
@@ -145,6 +147,23 @@ broker is only needed when retaining the older numeric-loopback issuer. OATH cod
 are not part of the configured FIDO2 flow. Physical enrollment cannot be performed
 by the headless virtual-authenticator tests.
 
+## Upgrade a shared-key demo
+
+After building the current server, stop the demo and add the member keys
+before serving the existing run. Keep the original run and authority files.
+
+```sh
+python3 scripts/demo.py stop --run "$LOOKOUT_RUN"
+python3 scripts/demo.py provision-users --run "$LOOKOUT_RUN" \
+  --server "$CARGO_TARGET_DIR/release/lookout-server"
+python3 scripts/demo.py serve --run "$LOOKOUT_RUN"
+```
+
+The command temporarily starts the owned database if necessary, reads
+active actors and updates the recorded server digest after success.
+Existing assignments and trust deadlines stay fixed. Preserve the private
+[signer files](../crates/lookout-server/README.md#browser-signing-keys).
+
 ## Enable case status changes in an older demo
 
 Fresh demos already include `case.status`. For an existing run, stop the host
@@ -159,6 +178,8 @@ python3 scripts/native.py cargo build --locked --release -p lookout-server
 python3 scripts/web.py ci --ignore-scripts
 python3 scripts/web.py run build
 python3 scripts/demo.py upgrade-status --run "$LOOKOUT_RUN" \
+  --server "$CARGO_TARGET_DIR/release/lookout-server"
+python3 scripts/demo.py provision-users --run "$LOOKOUT_RUN" \
   --server "$CARGO_TARGET_DIR/release/lookout-server"
 python3 scripts/demo.py serve --run "$LOOKOUT_RUN"
 ```

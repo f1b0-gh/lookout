@@ -23,6 +23,13 @@ manage event delivery and recovery independently of browser sessions.
 
 ## Private grant and resource requests
 
+The [browser signer directory](src/browser_hosts.rs) looks up an exact
+issuer and subject from an authenticated session. The selected host
+checks that principal again when it revalidates the session. A second
+browser session for one principal uses the same signer and a separate
+session-bound grant. Another principal cannot use that signer or its
+cached grant. All assigned hosts share the 16 opening permits.
+
 Only requests signed and consumed inside this host use
 [transactional replay](src/private_proof.rs). Keep the proof inside
 the private dispatch until the nonce and grant mutation commit

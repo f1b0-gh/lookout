@@ -322,7 +322,8 @@ def native(run, manifest, operation):
 
 def native_once(run, manifest, operation):
     args, environment = native(run, manifest, operation)
-    log = run / (operation + '.log')
+    suffix = '-' + secrets.token_hex(6) if operation == 'provision-users' else ''
+    log = run / (operation + suffix + '.log')
     with os.fdopen(os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'wb') as output:
         process = subprocess.Popen(args, stdout=output, stderr=output, env=environment, start_new_session=True)
         try:
@@ -519,6 +520,43 @@ def upgrade_status(run, server):
     print(json.dumps({'generation': updated['generation'], 'expires_at': expiry, 'action': 'case.status'}))
 
 
+def provision_users(run, server):
+    """Add missing browser signers under the same exclusive operator lock as serve."""
+    with locked(run):
+        manifest = manifest_at(run)
+        if manifest['state'] != 'ready' or running_server(run, manifest):
+            raise Refused('Stop the initialized demo before provisioning users')
+        config = read(run / 'config.json')
+        if (config['state'] != str(run / 'state') or config['issuer'] != manifest['issuer']
+                or config['origin'] != manifest['origin'] or config['resource'] != 'lookout:demo'
+                or config['database_file'] != str(run / 'database.txt')):
+            raise Refused('Expected the original demo database and authority')
+        binary_pin = pin_file(server)
+        database = container(manifest, 'database')
+        if database is None or not manifest['containers']['database']['id']:
+            raise Refused('Original owned database is missing')
+        started = not database['State']['Running']
+        if started:
+            docker('start', database['Id'])
+        try:
+            deadline = time.monotonic() + 90
+            while True:
+                try:
+                    docker('exec', database['Id'], 'pg_isready', '-U', 'lookout_runtime',
+                           '-d', 'lookout_demo', timeout=8)
+                    break
+                except (Refused, subprocess.SubprocessError):
+                    if time.monotonic() >= deadline:
+                        raise Refused('Owned PostgreSQL readiness timed out')
+                    time.sleep(0.5)
+            manifest.update(server=str(server), server_sha256=binary_pin)
+            native_once(run, manifest, 'provision-users')
+            save(run / 'demo.json', manifest)
+        finally:
+            if started:
+                docker('stop', database['Id'])
+
+
 def serve(run):
     with locked(run):
         manifest = manifest_at(run)
@@ -617,6 +655,9 @@ def main():
     upgrade = commands.add_parser('upgrade-status', help='Authorize case status edits for existing demo members')
     upgrade.add_argument('--run', type=Path, required=True)
     upgrade.add_argument('--server', type=Path, required=True)
+    provision = commands.add_parser('provision-users', help='Provision individual LO application keys on a stopped demo')
+    provision.add_argument('--run', type=Path, required=True)
+    provision.add_argument('--server', type=Path, required=True)
     for name in ('serve', 'status', 'credentials', 'stop', 'destroy'):
         item = commands.add_parser(name)
         item.add_argument('--run', type=Path, required=True)
@@ -630,6 +671,8 @@ def main():
             run = run_path(args.run)
             if args.command == 'serve':
                 serve(run)
+            elif args.command == 'provision-users':
+                provision_users(run, args.server)
             elif args.command == 'upgrade-status':
                 upgrade_status(run, args.server)
             elif args.command == 'status':
