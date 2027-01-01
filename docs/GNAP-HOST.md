@@ -215,7 +215,7 @@ Changing the flag cannot migrate a customer.
    [server instructions](../crates/lookout-server/README.md).
    Run `init` and keep the service stopped.
 2. Run `printf '%s\n' '{"action":"plan"}' | browser_users`. The
-   [GNAP routing function](https://github.com/f1b0-gh/gnap/blob/d2a3ba196342208351acfccfc0d52d7820c45e44/crates/lo-gnap/db/src/store/home.rs)
+   [GNAP routing function](https://github.com/f1b0-gh/gnap/blob/714abfa00e573e139c19c4102d02fc7f1cb418fe/crates/lo-gnap/db/src/store/home.rs)
    maps each canonical signing key ID to one of 8,192 slots. Provision
    only the distinct slots returned. Preserve the integer stream numbers
    exactly with a 64-bit capable parser. Check `open_homes`, disk and

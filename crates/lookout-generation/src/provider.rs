@@ -74,6 +74,9 @@ impl Provider {
             return Err("generation_provider_configuration".into());
         }
         let client = bounded_client(timeout)
+            .tls_backend_preconfigured(
+                lo_https::public_roots(&[]).map_err(|_| "generation_provider_configuration")?,
+            )
             .build()
             .map_err(|_| "generation_provider_configuration")?;
         Ok(Self::OpenAi {

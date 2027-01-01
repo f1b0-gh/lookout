@@ -59,7 +59,7 @@ python3 scripts/web.py run build
 ```
 
 `native.py setup` fetches the pinned GNAP checkout into `$LOOKOUT_RUN/gnap`
-and runs its setup tool. Both the scripts and the host use the locked Git revision.
+and runs its setup tool. The source revision must match the pinned GNAP host release and archive digest.
 Subsequent commands check the Git revision and reject local modifications.
 The native guard requires the reviewed binary inputs. Build outputs stay
 in the selected run. A fresh build takes substantial time and disk space.

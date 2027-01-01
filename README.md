@@ -118,10 +118,13 @@ for GitHub. An existing Git checkout can be adopted with `jj git init --colocate
 The [build prerequisites](docs/DEMO.md#prerequisites) include Linux x86-64,
 Docker, Python 3.11+, Node 24, Nickel, Nix and the pinned Rust environment.
 [Cargo.lock](Cargo.lock) selects packages from the private Gitea `ops` registry
-and pins [the GNAP libraries](https://github.com/f1b0-gh/gnap/tree/d2a3ba196342208351acfccfc0d52d7820c45e44/crates/lo-gnap)
-for grant handling and guarded writes. Cargo and the [native launcher](scripts/native.py)
-need GitHub read access to `f1b0-gh/gnap` and `f1b0-gh/lo-commons`.
-The launcher verifies both source revisions against the lockfile.
+and pins [the GNAP libraries](https://github.com/f1b0-gh/gnap/tree/714abfa00e573e139c19c4102d02fc7f1cb418fe/crates/lo-gnap)
+for grant handling and guarded writes. The [native launcher](scripts/native.py)
+needs GitHub read access to `f1b0-gh/gnap` and `f1b0-gh/lo-commons`.
+It matches the registry URL, version and archive checksum to the approved
+[releases](Cargo.toml), then checks the exact clean source revisions before
+using the GNAP tools or building the ledger test node. Refresh these values
+together when updating the dependencies.
 The [web build](web/README.md) uses published npm packages independently.
 
 The [CI workflow](.github/workflows/checks.yml) runs web checks on pushes and

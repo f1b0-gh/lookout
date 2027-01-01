@@ -93,7 +93,7 @@ impl Credentials {
             .map_err(io::Error::other)?;
         let key =
             PrivateKeyDer::from_pem_file(&config.private_key_file).map_err(io::Error::other)?;
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(lo_tls_policy::crypto_provider());
         let client_verifier =
             WebPkiClientVerifier::builder_with_provider(roots.clone(), provider.clone())
                 .build()
@@ -102,7 +102,7 @@ impl Credentials {
             .build()
             .map_err(io::Error::other)?;
         let mut client = ClientConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(io::Error::other)?
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(ExactPeer {
@@ -113,7 +113,7 @@ impl Credentials {
             .map_err(io::Error::other)?;
         client.resumption = rustls::client::Resumption::disabled();
         let mut server = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(io::Error::other)?
             .with_client_cert_verifier(Arc::new(ExactPeer {
                 name: dns.clone(),

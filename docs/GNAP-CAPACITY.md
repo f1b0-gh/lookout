@@ -85,7 +85,7 @@ keys** in 257 groups on one store. Installation took 1,395.879 seconds
 while other jobs were running. One session used the last key and reached
 first authorization in **650.174 ms** with five ledger commands. No
 dynamic registry checkpoint existed after the run. Only one user started
-a grant in that probe. The [GNAP regression test](https://github.com/f1b0-gh/gnap/blob/d2a3ba196342208351acfccfc0d52d7820c45e44/crates/lo-gnap/as/tests/flow_cases/provisioned_appkeys.rs)
+a grant in that probe. The [GNAP regression test](https://github.com/f1b0-gh/gnap/blob/714abfa00e573e139c19c4102d02fc7f1cb418fe/crates/lo-gnap/as/tests/flow_cases/provisioned_appkeys.rs)
 separately checks a signed key alongside 4,096 synthetic descriptors,
 a reopen, a mismatched reference and removal of the key.
 
@@ -300,12 +300,12 @@ concurrent users or signed grants per second.
   Simultaneous sessions have a separate configurable ceiling of 4,096.
   The 50-million population used synthetic signer IDs.
 * **Records per store.** The [embedded store](../crates/lookout-server/src/state.rs)
-  uses the [GNAP default](https://github.com/f1b0-gh/gnap/blob/d2a3ba196342208351acfccfc0d52d7820c45e44/crates/lo-gnap/db/src/store.rs#L109-L119)
+  uses the [GNAP default](https://github.com/f1b0-gh/gnap/blob/714abfa00e573e139c19c4102d02fc7f1cb418fe/crates/lo-gnap/db/src/store.rs#L109-L119)
   of 100,000 records unless configured through the private capacity
   file. The Azure driver set a budget of 160,000 records
   per store across 8,192 streams. One grant can occupy several records,
   including events, tokens and replay receipts.
-* **Indexed stream size.** The [pinned ledger](https://github.com/f1b0-gh/lo-commons/blob/74590b667edb7595a4440b4b54a0e38cee815f52/crates/lo-ledger/engine/src/atomic/indexed.rs#L18-L19)
+* **Indexed stream size.** The [pinned ledger](https://github.com/f1b0-gh/lo-commons/blob/dba00f84fbb2483a3c35a2f65120f088eb703b5b/crates/lo-ledger/engine/src/atomic/indexed.rs#L18-L19)
   caps each stream at 262,144 records or 256 MiB of encoded data,
   whichever comes first. The largest stream in the restart audit held
   6,795 pending grants in 13,597 rows totaling 10.86 MiB.

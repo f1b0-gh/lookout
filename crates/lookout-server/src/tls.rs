@@ -29,8 +29,7 @@ fn build_acceptor(
     certs: Vec<rustls::pki_types::CertificateDer<'static>>,
     key: rustls::pki_types::PrivateKeyDer<'static>,
 ) -> Result<tokio_rustls::TlsAcceptor> {
-    let mut provider = rustls::crypto::ring::default_provider();
-    provider.kx_groups = vec![rustls::crypto::ring::kx_group::SECP384R1];
+    let provider = lo_tls_policy::crypto_provider();
     let certified = rustls::sign::CertifiedKey::from_der(certs, key, &provider)?;
     if certified
         .key
@@ -109,12 +108,11 @@ mod tests {
         )?;
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert.der().clone())?;
-        let client = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::ring::default_provider(),
-        ))
-        .with_protocol_versions(&[&rustls::version::TLS13])?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let client =
+            rustls::ClientConfig::builder_with_provider(Arc::new(lo_tls_policy::crypto_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         let tls = tokio_rustls::TlsConnector::from(Arc::new(client));
         // Keep both test sockets local, even on a host with a private interface.
         let front = TcpListener::bind("127.0.0.1:0").await?;
