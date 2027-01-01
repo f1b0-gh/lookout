@@ -13,6 +13,10 @@ synthetic signers and pending grants. The experiment did not issue
 
 ## How long did a signed grant take?
 
+At 50 million pending grants, the median time from starting a grant to
+authorizing the first resource request was **69.74 ms**. The p95 was
+**91.56 ms**. Creating the grant alone took **15.93 ms** at the median.
+
 The same registered signer ran 32 flows with the release build at each
 occupancy. The first sample ran during growth, before the selected stream
 grew. The second ran at 50 million pending grants across the deployment.
@@ -40,6 +44,23 @@ voters. Timings exclude key generation, service startup, human interaction
 and external browser transport. The fixture clock advanced between grants.
 These samples do not measure burst throttling or establish a browser
 latency objective.
+
+## How often can a browser start a grant?
+
+Lookout starts the first eligible grant immediately. The
+[process-local limit](../crates/lookout-access/src/grant_spacing.rs)
+requires five seconds between starts with the same signing key. It adds
+no sleep to an accepted grant. A second start during that interval or
+while the first grant is in progress receives
+[HTTP 429](../crates/lookout-api/src/lib.rs#L655-L669) with `grant_rate_limited`
+and `Retry-After`. Refusals do not restart the clock.
+
+The [embedded host](../crates/lookout-server/src/state.rs#L225-L245) uses one
+signing key across browser sessions. Those sessions share a ceiling of
+**12 new starts per minute** in steady use, even for different users.
+Independent signing keys have separate timers. Reusing a valid grant
+consumes no slot. Continuing an existing grant follows the authorization
+server's [separate wait interval](IMPLEMENTATION.md#current-implementation).
 
 ## How the population was built and verified
 
@@ -75,6 +96,19 @@ retained index took 165 ms.
 
 ## What limits capacity?
 
+The audit established that this deployment could recover 50 million
+pending grants. It did not establish the maximum number of issued grants,
+concurrent users or signed grants per second.
+
+* **Records per store.** The [embedded store](../crates/lookout-server/src/state.rs#L179-L195)
+  uses the [GNAP default](https://github.com/f1b0-gh/gnap/blob/7a87326dd683ed4d8b3e3b587e141ab70404af1b/crates/lo-gnap/db/src/store.rs#L109-L119)
+  of 100,000 records. The Azure driver set a budget of 160,000 records
+  per store across 8,192 streams. One grant can occupy several records,
+  including events, tokens and replay receipts.
+* **Indexed stream size.** The [pinned ledger](https://github.com/f1b0-gh/lo-commons/blob/74590b667edb7595a4440b4b54a0e38cee815f52/crates/lo-ledger/engine/src/atomic/indexed.rs#L18-L19)
+  caps each stream at 262,144 records or 256 MiB of encoded data,
+  whichever comes first. The largest stream in the restart audit held
+  6,795 pending grants in 13,597 rows totaling 10.86 MiB.
 * **Placement.** The local index can retrieve exact keys after eviction.
   Every independent decision still needs a fresh check or a conditional
   commit. Place the signer, grant, nonce, token and receipt under one
@@ -84,8 +118,9 @@ retained index took 165 ms.
   stream before growth. In a separate density trial of 11,235, 12,200,
   12,800 and 13,195 grants, all 49,430 records passed the audit.
   At each of the two largest sizes one voter grew to 2,084,855,808 bytes.
-  Checkpoint and log history differed across voters. Budget for
-  growth, rebuilds and recovery on every disk.
+  Checkpoint and log history differed across voters. At the measured
+  546.16 GiB allocation, each 640 GiB disk had room for at most 50 such
+  expansions before filesystem overhead and recovery space.
 * **Issued grants.** At an illustrative 9.8 kB of retained state per
   issued grant, 50 million would need about 456 GiB of logical storage
   per copy. Two full checkpoint banks alone would need about 913 GiB.

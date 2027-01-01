@@ -81,6 +81,20 @@ Restarting keeps investigations and authority state; it never renews expired tru
 or approvals. A disposable reset creates a new instance rather than rolling back
 retained authority journals.
 
+## GNAP latency and capacity
+
+In the [three-zone Azure test](docs/GNAP-CAPACITY.md#how-long-did-a-signed-grant-take),
+a signed grant through first authorization took **69.74 ms at the median**
+and **91.56 ms at p95** across 32 runs with 50 million pending grants.
+Each flow used five ledger calls. Timings exclude browser transport,
+human interaction, startup and key generation.
+
+The embedded host shares one signing key across browser sessions. Its
+[five-second spacing rule](docs/GNAP-CAPACITY.md#how-often-can-a-browser-start-a-grant)
+allows at most 12 new grant starts per minute in steady use. Reusing an
+existing grant consumes no slot. See [storage and recovery limits](docs/GNAP-CAPACITY.md#what-limits-capacity)
+before sizing a deployment.
+
 ## Development and access
 
 Use Jujutsu (`jj`) for repository history and publication, with its Git backend
@@ -94,8 +108,6 @@ for grant handling and guarded writes. Cargo and the [native launcher](scripts/n
 need GitHub read access to `f1b0-gh/gnap` and `f1b0-gh/lo-commons`.
 The launcher verifies both source revisions against the lockfile.
 The [web build](web/README.md) uses published npm packages independently.
-See the [GNAP capacity test](docs/GNAP-CAPACITY.md) for signed grant timings,
-restart failures and storage limits at 50 million pending grants.
 
 The [CI workflow](.github/workflows/checks.yml) runs web checks on pushes and
 pull requests. For native checks, configure `LOOKOUT_DEPENDENCIES_READ` with
