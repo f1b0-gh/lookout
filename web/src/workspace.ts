@@ -221,6 +221,11 @@ export class Workspace {
       if (generation !== this.#generation) throw new Stale();
       if (response.ok) return value as T;
       // Never display raw diagnostics or interpolate them into HTML.
+      if (response.status === 429 && value.error === 'grant_rate_limited') {
+        const header = response.headers.get('Retry-After');
+        const seconds = header !== null && /^[1-5]$/.test(header) ? Number(header) : 5;
+        throw new Failure('info', `Another access request just started. Try again in ${seconds} ${seconds === 1 ? 'second' : 'seconds'}.`);
+      }
       if (response.status === 409 && value.error === 'site_grant_conflict' && (grantCommand || sourceCommand)) {
         if (sourceCommand && source) this.#update({sourceGrant:{state:'checking',path:source}, sourceContent:null});
         else this.#update({siteGrant:{state:'checking'}});

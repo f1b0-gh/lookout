@@ -485,7 +485,10 @@ async fn api(scenario: Scenario) -> Result<()> {
         "actions":actions,"catalogue":rights
     }))?)?;
     policy.replace(legacy, clock.now()?)?;
+    // A separate browser on the same host still uses this fixture's one key.
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     http_workflow(service.clone(), &clock, &path).await?;
+    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     // A response prepared while authorized must still be checked at TCP publication.
     // Obtain this independent request before replacement; do not accidentally
     // test an already expired cached token from the earlier inbox scenario.
@@ -853,6 +856,25 @@ async fn invoke(
     service: &lookout_api::Service,
     request: http::Request<Vec<u8>>,
 ) -> Result<(u16, serde_json::Value)> {
+    let (result, bytes) = wire(service.handle(request.clone()).await).await?;
+    result?;
+    let reply = parse_reply(&bytes)?;
+    if reply != (429, json!({"error":"grant_rate_limited"})) {
+        return Ok(reply);
+    }
+    // Only this explicit refusal precedes grant submission and any effect.
+    // These browsers share one signer. Never retry an ambiguous response.
+    let seconds: u64 = std::str::from_utf8(&bytes)?
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))
+        .ok_or_else(|| fail("missing grant retry delay"))?
+        .1
+        .trim()
+        .parse()?;
+    assert!((1..=5).contains(&seconds));
+    tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
     let (result, bytes) = wire(service.handle(request).await).await?;
     result?;
     parse_reply(&bytes)

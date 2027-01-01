@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+grant-index = ["lo-gnap-db/ledger-index"]
 demo-ledger = ["lo-gnap-db/ledger-test-support", "dep:uuid"]
 
 [dependencies]

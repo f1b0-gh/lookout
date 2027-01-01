@@ -163,7 +163,7 @@ pub async fn check(
     auth: &lookout_auth::BrowserAuth,
 ) -> Result<EnrolledLease> {
     let disposable = crate::signin(auth, clock, "alice").await?;
-    let mut disposable_grant = host.open(&disposable).await?;
+    let mut disposable_grant = crate::next_grant(host, &disposable).await?;
     let source = source();
     let cohort = fixture_cohort(&source)?;
     // Publication captures the controller and resource authorizations together.

@@ -31,6 +31,20 @@ fn require(condition: bool, message: &str) -> Result<()> {
         Err(fail(message))
     }
 }
+// These test browsers intentionally share one client key. Only a
+// pre-submission refusal permits a new attempt after the indicated delay.
+async fn next_grant(
+    host: &Host,
+    session: &lookout_auth::Session,
+) -> Result<lookout_access::SessionGrant> {
+    match host.open(session).await {
+        Err(Error::GrantInProgress { retry_after }) => {
+            tokio::time::sleep(retry_after).await;
+            Ok(host.open(session).await?)
+        }
+        result => Ok(result?),
+    }
+}
 struct Clock {
     started: std::time::Instant,
     // Restart children share one epoch with the external test IdP. A rounded
@@ -263,7 +277,7 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
     )?;
     assert!(matches!(host.open(&eve).await, Err(Error::Denied)));
     let mut alice_grant = host.open(&alice).await?;
-    let mut bob_grant = host.open(&bob).await?;
+    let mut bob_grant = next_grant(&host, &bob).await?;
     assert!(
         matches!(
             host.admit(&bob, &mut alice_grant, "GET", "/api/alerts", vec![])
@@ -397,7 +411,7 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
             .await,
         Err(Error::StalePolicy)
     ));
-    let mut current = host.open(&bob).await?;
+    let mut current = next_grant(&host, &bob).await?;
     let mut expiring = host
         .admit(&bob, &mut current, "GET", "/api/alerts", vec![])
         .await?;

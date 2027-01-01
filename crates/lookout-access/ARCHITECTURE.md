@@ -21,6 +21,24 @@ deliveries and invalidates affected observations. A receiver failure
 cannot establish that a cached grant remains valid. The application must
 manage event delivery and recovery independently of browser sessions.
 
+## Private grant and resource requests
+
+Only requests signed and consumed inside this host use
+[transactional replay](src/private_proof.rs). Keep the proof inside
+the private dispatch until the nonce and grant mutation commit
+together. [Grant spacing](src/grant_spacing.rs) rejects a duplicate start
+within five seconds for the same signing key across sessions in this
+process. Each continuation follows its own advertised deadline.
+
+With a complete key directory, resident inputs and no contention, the
+[grant flow](src/lib.rs) targets four conditional submissions.
+The first registers the client if needed and creates the grant with
+its nonce. Claim and consent each commit separately. The continuation
+nonce commits with issuance. Independent resource admission uses a
+fifth submission to validate the exact parent and consume a fresh proof
+nonce. A replay, a competing update or a lost acknowledgement cannot
+release a tentative result. A larger namespace may require more reads.
+
 ## Work and publication
 
 An admitted lease tracks the original authority and checks it again

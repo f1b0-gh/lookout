@@ -92,6 +92,20 @@ the demo control bootstrap uses `<root>/gnap`. Initialization requires a
 fresh stream. A serving process never provisions a missing stream.
 The first accepted table is fixed until process exit.
 
+For a large local grant stream, build the server with
+`--features grant-index`. At serve time the local authority opens a
+private encrypted projection in `<state>/gnap/index`. Give the service
+exclusive access on trusted storage. Plan for a full read of the stream
+at first start or after a divergent head. A matching index reopens after
+a fresh header check. The projection supplies preparation reads only.
+Every commit and independent authorization still contacts the voters.
+An inaccessible or corrupt index fails startup. Stop the service and
+investigate before replacing a damaged projection. Never delete the
+authority material or the voter files as part of rebuilding an index.
+
+See [GNAP capacity measurements](../../docs/GNAP-CAPACITY.md) for the
+cost of reopening streams and the limits of the test.
+
 ## Configuration and lifecycle
 
 Use a canonical absolute configuration path, owned by the current Unix user with
