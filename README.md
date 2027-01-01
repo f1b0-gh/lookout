@@ -87,10 +87,19 @@ In the [three-zone Azure test](docs/GNAP-CAPACITY.md#how-long-did-a-signed-grant
 a signed grant through first authorization took **69.74 ms at the median**
 and **91.56 ms at p95** across 32 runs with 50 million pending grants.
 Each flow used five ledger calls. Timings exclude browser transport,
-human interaction, startup and key generation. A [separate signed
-burst test](docs/GNAP-CAPACITY.md#how-long-does-a-burst-of-signed-grants-take)
-on a busy local host completed 16 of 16 simultaneous grants but only
-54 of 128. Use the measured failure counts when setting admission limits.
+human interaction, startup and key generation.
+
+In [local signed burst tests](docs/GNAP-CAPACITY.md#how-many-simultaneous-requests-completed),
+all 128 users reached first authorization on a shared ledger. At 1,000
+simultaneous arrivals, 202 completed with immediate index saves and 336
+with grouped saves. The rest hit the opening deadline. Both runs missed
+the p95 targets. [Use admission limits](docs/GNAP-HOST.md#set-admission-limits)
+and measure on your own hardware before increasing concurrency.
+
+New [provisioned clients](docs/GNAP-HOST.md#provisioned-and-legacy-clients)
+consume no dynamic registry slots. A separate probe enrolled 4,097 real
+LO keys and used the last key for a five-call grant and first authorization.
+Existing groups keep their original keys and registry until rotation.
 
 The host [provisions a separate LO application key](crates/lookout-server/README.md#browser-signing-keys)
 for each analyst. Alice and Bob can start grants independently. All of
@@ -109,7 +118,7 @@ for GitHub. An existing Git checkout can be adopted with `jj git init --colocate
 The [build prerequisites](docs/DEMO.md#prerequisites) include Linux x86-64,
 Docker, Python 3.11+, Node 24, Nickel, Nix and the pinned Rust environment.
 [Cargo.lock](Cargo.lock) selects packages from the private Gitea `ops` registry
-and pins [the GNAP libraries](https://github.com/f1b0-gh/gnap/tree/7a87326dd683ed4d8b3e3b587e141ab70404af1b/crates/lo-gnap)
+and pins [the GNAP libraries](https://github.com/f1b0-gh/gnap/tree/d2a3ba196342208351acfccfc0d52d7820c45e44/crates/lo-gnap)
 for grant handling and guarded writes. Cargo and the [native launcher](scripts/native.py)
 need GitHub read access to `f1b0-gh/gnap` and `f1b0-gh/lo-commons`.
 The launcher verifies both source revisions against the lockfile.

@@ -194,10 +194,19 @@ async fn signed() -> Result<()> {
     drop(clients);
     store.close().await?;
     let path = directory.join(format!("{}.json", index.find("bob").unwrap().group));
-    let mut group: Group = serde_json::from_slice(&private_read(&path)?)?;
+    let original = Zeroizing::new(private_read(&path)?);
+    let read_group = || serde_json::from_slice::<Group>(&original);
+    let mut changed = read_group()?;
+    changed.references.as_mut().unwrap().swap(0, 1);
+    assert!(changed.load(&material, SystemClock.now()?).is_err());
+    let mut downgraded = read_group()?;
+    downgraded.references = None;
+    assert!(downgraded.load(&material, SystemClock.now()?).is_err());
+    let mut group = read_group()?;
     group.subjects.swap(0, 1);
     fs::write(&path, serde_json::to_vec(&group)?)?;
     assert!(read(&config, &material).is_err());
+    let mut group = read_group()?;
     group.events[1][10] ^= 1;
     assert!(group.load(&material, SystemClock.now()?).is_err());
     Ok(())

@@ -71,19 +71,130 @@ concurrent issuance.
 
 ## How long does a burst of signed grants take?
 
-The [local release fixture](GNAP-HOST.md#reproduce-the-local-concurrency-tests)
-released one waiting task per user against a fresh indexed six-process
-ledger. Each caller had a verified session and an individual LO signing
-key. The host could batch up to four creations. Opening capacity matched
-the wave size, with a minimum of four. The [default host limits](GNAP-HOST.md#set-admission-limits)
-would reject excess requests sooner.
+### What changed for a provisioned user?
 
-Times are milliseconds from the common start. Grant times end after
-issuance. First authorization includes grant creation and the first
-resource proof. Neither includes key provisioning, OIDC sign-in, a
-database query or browser delivery. Percentiles use only successes in
-that stage. Counts include every caller. The [aggregate measurements](GNAP-CONCURRENCY.csv)
-include the maximum and p99 in microseconds plus setup in milliseconds.
+The [host](GNAP-HOST.md#provisioned-and-legacy-clients) now verifies a
+signed LO manifest when loading a group. It resolves a private client
+reference without reading or rewriting the dynamic registry. Each
+application signature and current authority still undergo verification.
+The signing key, nonce, session and authorization remain specific to each
+request.
+
+In a separate capacity probe the host installed **4,097 real LO application
+keys** in 257 groups on one store. Installation took 1,395.879 seconds
+while other jobs were running. One session used the last key and reached
+first authorization in **650.174 ms** with five ledger commands. No
+dynamic registry checkpoint existed after the run. Only one user started
+a grant in that probe. The [GNAP regression test](https://github.com/f1b0-gh/gnap/blob/d2a3ba196342208351acfccfc0d52d7820c45e44/crates/lo-gnap/as/tests/flow_cases/provisioned_appkeys.rs)
+separately checks a signed key alongside 4,096 synthetic descriptors,
+a reopen, a mismatched reference and removal of the key.
+
+### How many simultaneous requests completed?
+
+The [local release fixture](GNAP-HOST.md#reproduce-the-local-concurrency-tests)
+used a fresh indexed, six-process ledger per wave, four runtime workers,
+a creation batch width of four and at least one opening per user.
+Each caller already had a signed OIDC session and a distinct LO key.
+The common timer covers grant opening and authorization of the first
+resource request. It excludes enrollment, OIDC, ledger startup, browser
+transport and SQL. The host retained its 30-second opening deadline.
+No request was retried. The default service admits fewer simultaneous
+openings than these overload runs.
+
+All times below are milliseconds. First authorization percentiles include
+only successful callers. All-outcome p95 includes failures. The 1,000-user
+failures were opening timeouts. A timeout can follow a committed operation.
+
+| Local index saves | Users | Authorized | Under 1 s | Commands | First auth p50 / p95 | All outcomes p95 | Target p95 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Immediate | 1 | 1 | 1 | 5 | 294.7 / 294.7 | 294.7 | 100 |
+| Immediate | 16 | 16 | 0 | 69 | 1,332.8 / 2,161.8 | 2,161.8 | 250 |
+| Immediate | 128 | 128 | 7 | 545 | 6,561.9 / 12,452.6 | 12,452.6 | 500 |
+| Immediate | 1,000 | 202 | 0 | 867 | 16,665.4 / 28,988.9 | 31,176.8 | 1,000 |
+| Grouped | 1 | 1 | 1 | 5 | 430.2 / 430.2 | 430.2 | 100 |
+| Grouped | 16 | 16 | 0 | 69 | 1,750.3 / 3,164.7 | 3,164.7 | 250 |
+| Grouped | 128 | 128 | 0 | 545 | 9,226.5 / 17,127.3 | 17,127.3 | 500 |
+| Grouped | 1,000 | 336 | 0 | 1,429 | 15,211.0 / 29,106.2 | 30,917.5 | 1,000 |
+
+**Both sweeps missed all four latency targets.** Grouped saves remain
+opt-in. There was one wave per cell, with immediate saves first. The
+shared Ryzen 5 PRO 4650U host reported 12 logical CPUs. Its one-minute
+load readings ranged from 14.79 to 22.46 across the two sweeps.
+Treat the differences between modes as observations under varying load.
+
+### Why does one ledger limit the burst?
+
+The [scheduler](../crates/lookout-access/src/batch.rs) can combine four
+creations. Each successful flow still needs its own claim, consent,
+continuation and first authorization. The store serializes these operations
+to preserve the checked parent. In the 128-user runs it made 33 creation
+submissions and 512 further commands. The immediate run spent 12.59 seconds
+in total, about 23 ms of elapsed time per command including host work and
+queueing. This ratio does not measure network latency.
+
+Even perfect creation batches require at least 4,038 serialized commands
+to complete the first 950 of 1,000 fresh flows. The one-second p95 goal
+allows about 248 microseconds per command on a single store, including
+all other work on that path. The current [dedicated signer ledgers](GNAP-HOST.md#place-signers-on-dedicated-ledgers)
+can run independent owners concurrently. A larger opening queue alone
+cannot remove that serialization.
+
+### Did independent ledgers help?
+
+With 16 simultaneous signers, 12 runtime workers and grouped saves,
+the same binary ran three consecutive waves in this order.
+
+| Run | Signer ledgers | Authorized | Commands | First auth p95 | One-minute load before / after |
+|---|---:|---:|---:|---:|---:|
+| `shared-3` | 1 | 16 | 69 | 4,651.6 ms | 24.48 / 24.28 |
+| `parallel-3` | 16 | 16 | 80 | 1,289.8 ms | 27.60 / 30.52 |
+| `shared-4` | 1 | 16 | 69 | 2,819.1 ms | 27.41 / 27.41 |
+
+The 16-ledger layout had more commands and lower p95. Each independent
+store handled one signer and five calls. The control ledger received
+no grant traffic. Two earlier 16-ledger runs reached 833.9 and 988.4 ms
+at lighter load. All three missed the 250 ms target. The 16-store layout
+uses 16 separate three-voter and three-broker clusters plus a control
+cluster. The fixture starts them before releasing callers. These observations
+cannot establish a linear scaling factor or a production service level.
+
+### How do the controls compare?
+
+* The previous release on this machine completed 88 of 128 and 120 of
+  1,000 users. Its retained dynamic registry grew to 229,898 and 311,441
+  bytes respectively. In both new sweeps the checkpoint stayed absent.
+  The old binary did not record per-wave load. Its two 16-user p95 values
+  ranged from 2,484.8 to 7,516.3 ms.
+* With immediate saves and the new directory, the earlier compiler
+  settings yielded 3,245.9 and 4,464.2 ms at 16 users. With the adjusted
+  release settings the two readings were 2,161.8 and 1,746.3 ms. CPU
+  contention varied, so these runs cannot isolate the compiler effect.
+* With a client window of four, all 64 users completed in 288 commands
+  over 11.32 seconds. From entry into the window, 57 took under a second
+  and p95 was 1,129.5 ms. The timer for that control excludes time waiting
+  for a client slot.
+
+The [aggregate CSV](GNAP-PROVISIONED.csv) records workload settings,
+commands, completion counts, grant and authorization percentiles,
+preparation times and load where available. Rows `full-1` and `whole-1`
+are the two sweeps above. The release build uses Rust 1.101.0, the
+[benchmark settings](../config/gnap-benchmark.toml) and the same QUIC
+node in all runs. The node SHA-256 was
+`222edc8a924cbeffe2581d745495696901f19891a4aa9d2d555d913b4541806a`.
+The `baseline` binary came from [Lookout #56](https://github.com/f1b0-gh/lookout/commit/bcf17dad566fa28a2c3eed746d0e8a4ffad4095a).
+The `provisioned` binary includes the new directory with the earlier
+compiler settings. The `release` binary also compiles selected signing
+dependencies with one code generation unit. The population probe and
+four-user checks ran during other local verification work. The timed
+sweeps ran after our builds finished. The `strict-1` control rejected
+both measured sizes as expected. Blank load fields indicate missing
+observations. A blank registry size indicates an absent checkpoint.
+
+### Earlier dynamic registration measurements
+
+The following [original measurements](GNAP-CONCURRENCY.csv) used the
+prior dynamic registry and different host load. Times are milliseconds
+from simultaneous release. Percentiles use successes in each named stage.
 
 | Users | Grants | Authorized | Under 1 s | Calls | Grant p50 / p95 | First auth p50 / p95 | All outcomes p95 |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -182,13 +293,14 @@ The audit established that this deployment could recover 50 million
 pending grants. It did not establish the maximum number of issued grants,
 concurrent users or signed grants per second.
 
-* **Clients per registry.** The [host roster and GNAP registry](GNAP-HOST.md#manage-users-without-stopping-the-host)
-  have different limits. Lookout can index 65,536 assignments including
-  revocations. Each GNAP registry accepts at most 4,096 clients. The
-  50-million population used synthetic signer IDs, so it does not
-  demonstrate that many registered clients on any one ledger.
+* **Browser assignments.** The [private LO roster](GNAP-HOST.md#provisioned-and-legacy-clients)
+  holds 65,536 assignments including revocations. New groups use
+  pre-registered keys. Legacy groups still occupy a dynamic registry,
+  limited to 4,096 clients and 4,096 ML-DSA-44 identities per registry.
+  Simultaneous sessions have a separate configurable ceiling of 4,096.
+  The 50-million population used synthetic signer IDs.
 * **Records per store.** The [embedded store](../crates/lookout-server/src/state.rs)
-  uses the [GNAP default](https://github.com/f1b0-gh/gnap/blob/7a87326dd683ed4d8b3e3b587e141ab70404af1b/crates/lo-gnap/db/src/store.rs#L109-L119)
+  uses the [GNAP default](https://github.com/f1b0-gh/gnap/blob/d2a3ba196342208351acfccfc0d52d7820c45e44/crates/lo-gnap/db/src/store.rs#L109-L119)
   of 100,000 records unless configured through the private capacity
   file. The Azure driver set a budget of 160,000 records
   per store across 8,192 streams. One grant can occupy several records,

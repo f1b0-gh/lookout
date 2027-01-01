@@ -10,7 +10,7 @@ use lo_appkey::{KeySet, MAX_SLOTS};
 use lo_gnap_client::SoftwareSigner;
 use lo_gnap_db::{GnapStore, StoreClock};
 use lo_kernel::{Sn, event::decode_event};
-use lookout_access::{BrowserHosts, Owners};
+use lookout_access::{BrowserHosts, Owners, SigningEvidence};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -80,14 +80,46 @@ struct Group {
     issued: u64,
     subjects: Vec<String>,
     seeds: Vec<[u8; 32]>,
+    // Missing only in groups issued before operational registration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    references: Option<Vec<[u8; 32]>>,
     events: [Vec<u8>; 2],
 }
 
 struct Loaded {
     keyset: KeySet,
-    events: [Vec<u8>; 2],
+    events: SigningEvidence,
+    registrations: Option<BTreeMap<String, [u8; 32]>>,
     checkpoint: lo_sig_appkey::TrustedCheckpoint,
     signers: Vec<(String, SoftwareSigner)>,
+}
+
+pub(super) struct Registrations<'a> {
+    subjects: &'a [String],
+    references: &'a [[u8; 32]],
+}
+impl Registrations<'_> {
+    // Bind the mapping before publishing the root. The keyset sorts its
+    // slots, so include each ID explicitly in original assignment order.
+    pub(super) fn manifest(&self, keyset: &KeySet, ids: &[[u8; 32]]) -> Result<lo_did::Manifest> {
+        if self.subjects.len() != ids.len()
+            || self.references.len() != ids.len()
+            || self.references.contains(&[0; 32])
+            || self.references.iter().collect::<BTreeSet<_>>().len() != ids.len()
+        {
+            return Err("invalid browser client references".into());
+        }
+        let mut digest = Sha256::new();
+        digest.update(b"lookout/browser-registrations/v1");
+        for ((subject, key), reference) in self.subjects.iter().zip(ids).zip(self.references) {
+            digest.update(u64::try_from(subject.len())?.to_be_bytes());
+            digest.update(subject.as_bytes());
+            digest.update(key);
+            digest.update(reference);
+        }
+        let document = lo_did::Document::default().with_operational_keys(keyset.commitment())?;
+        Ok(lo_did::Manifest::new(document, digest.finalize().into()))
+    }
 }
 
 impl Group {
@@ -101,11 +133,25 @@ impl Group {
             .iter()
             .map(|_| seed())
             .collect::<Result<Vec<_>>>()?;
-        let (_, events) = anchored_keys(&material.origin, issued, material.expires, &seeds)?;
+        let references = subjects
+            .iter()
+            .map(|_| seed())
+            .collect::<Result<Vec<_>>>()?;
+        let (_, events) = anchored_keys(
+            &material.origin,
+            issued,
+            material.expires,
+            &seeds,
+            Some(Registrations {
+                subjects,
+                references: &references,
+            }),
+        )?;
         Ok(Self {
             issued,
             subjects: subjects.to_vec(),
             seeds,
+            references: Some(references),
             events,
         })
     }
@@ -125,31 +171,75 @@ impl Group {
         let mut keyset = KeySet::new(aid);
         let mut signers = Vec::new();
         let seeds = Zeroizing::new(self.seeds);
-        for (subject, seed) in self.subjects.into_iter().zip(seeds.iter()) {
+        let mut ids = Vec::with_capacity(seeds.len());
+        for (subject, seed) in self.subjects.iter().zip(seeds.iter()) {
             let binding =
                 application_binding(&material.origin, aid, self.issued, material.expires, seed)?;
             let signer = SoftwareSigner::from_seed(seed, &binding.encode())?;
+            ids.push(binding.id());
             keyset.grant(binding)?;
-            signers.push((subject, signer));
+            signers.push((subject.clone(), signer));
         }
-        // Check the whole retained set here. GNAP verifies the LO evidence
-        // and exact binding again on every signed request.
         let anchor = decode_event(&self.events[1]).map_err(NativeError::Decode)?;
-        let events = self.events.each_ref().map(Vec::as_slice);
-        if keyset.visit_bindings_lo_at(aid, &events, (Sn(1), anchor.said()), |_, _| {})
-            != lo_appkey::Decision::Accept
-        {
-            return Err("browser application key anchor mismatch".into());
-        }
+        let head = (Sn(1), anchor.said());
+        let (events, registrations) = match self.references {
+            None => {
+                let events = self.events.each_ref().map(Vec::as_slice);
+                if keyset.visit_bindings_lo_at(aid, &events, head, |_, _| {})
+                    != lo_appkey::Decision::Accept
+                {
+                    return Err("browser application key anchor mismatch".into());
+                }
+                (self.events.to_vec().into(), None)
+            }
+            Some(references) => {
+                let manifest = Registrations {
+                    subjects: &self.subjects,
+                    references: &references,
+                }
+                .manifest(&keyset, &ids)?
+                .encode();
+                let mut resolver = lo_did::Resolver::new(
+                    lo_did::Did::from_aid(aid),
+                    lo_did::Limits {
+                        max_events: 2,
+                        max_bytes: 262144,
+                    },
+                );
+                for (event, manifest) in [
+                    (&self.events[0], None),
+                    (&self.events[1], Some(manifest.as_slice())),
+                ] {
+                    if resolver.ingest(lo_did::Entry { event, manifest })?
+                        != lo_did::Update::Appended
+                    {
+                        return Err("incomplete browser application authority".into());
+                    }
+                }
+                if resolver.head()
+                    != Some(lo_did::Version {
+                        sn: head.0,
+                        said: head.1,
+                    })
+                {
+                    return Err("browser application authority head mismatch".into());
+                }
+                (
+                    SigningEvidence::Operational(Arc::new(resolver)),
+                    Some(self.subjects.into_iter().zip(references).collect()),
+                )
+            }
+        };
         let checkpoint = lo_sig_appkey::TrustedCheckpoint {
             aid,
-            head: (Sn(1), anchor.said()),
+            head,
             observed_at: self.issued,
             valid_until: material.expires,
         };
         Ok(Loaded {
             keyset,
-            events: self.events,
+            events,
+            registrations,
             checkpoint,
             signers,
         })
@@ -200,26 +290,40 @@ fn owners(
                 .push((subject, signer));
         }
         let keyset = Arc::new(group.keyset);
-        let events = Arc::new(group.events.to_vec());
+        let events = group.events;
         let checkpoint = Arc::new(group.checkpoint);
         for (slot, signers) in per_store {
             let replay = stores.get(slot)?;
             let keys = signers.iter().map(|(_, s)| s.key_id()).collect();
-            let server = Arc::new(
-                lo_gnap_as::Server::new(
-                    lo_gnap_as::ServerConfig {
-                        origin: config.origin.clone(),
-                        grant_lifetime: 120,
-                        token_lifetime: 60,
-                        management_lifetime: 120,
-                    },
-                    replay.clone(),
-                    policy.clone(),
-                    material.issuer(&config.origin)?,
-                    clock.clone(),
-                )?
-                .with_immediate_redirect_client_keys(keys)?,
-            );
+            let server = lo_gnap_as::Server::new(
+                lo_gnap_as::ServerConfig {
+                    origin: config.origin.clone(),
+                    grant_lifetime: 120,
+                    token_lifetime: 60,
+                    management_lifetime: 120,
+                },
+                replay.clone(),
+                policy.clone(),
+                material.issuer(&config.origin)?,
+                clock.clone(),
+            )?
+            .with_immediate_redirect_client_keys(keys)?;
+            let server = if let Some(registrations) = &group.registrations {
+                let clients = signers
+                    .iter()
+                    .map(|(subject, signer)| {
+                        let reference = registrations
+                            .get(subject)
+                            .ok_or("missing client registration")?;
+                        Ok((signer.binding(), *reference))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let domain = format!("hsig-lo-http-v1:{}", material.origin);
+                server.with_provisioned_appkeys(domain.as_bytes(), clients)?
+            } else {
+                server
+            };
+            let server = Arc::new(server);
             for (subject, signer) in signers {
                 users.insert(
                     subject,

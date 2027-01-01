@@ -120,6 +120,7 @@ impl Roster {
         let mut seen = BTreeSet::new();
         let mut keys = BTreeSet::new();
         let mut files = BTreeSet::new();
+        let mut instances = BTreeSet::new();
         let mut expected = 0;
         for assignment in self.entries.values().filter(|v| !v.revoked) {
             expected += 1;
@@ -128,6 +129,11 @@ impl Roster {
                 continue;
             }
             let mut group = load_group(&directory, file, material)?;
+            if let Some(references) = &group.registrations
+                && references.values().any(|id| !instances.insert(*id))
+            {
+                return Err("duplicate browser client reference".into());
+            }
             group.signers.retain(|(subject, signer)| {
                 self.find(subject)
                     .is_some_and(|a| !a.revoked && a.group == *file && a.key == signer.key_id())
@@ -286,4 +292,34 @@ fn prepare(config: &Config, material: &Material, subjects: &[String]) -> Result<
     let group = group.load(material, lo_gnap_db::SystemClock.now()?)?;
     let file = save(&config.state.join(DIRECTORY), &bytes)?;
     Ok((file, group))
+}
+
+#[cfg(all(test, feature = "grant-index"))]
+pub(super) fn legacy_fixture(
+    config: &Config,
+    material: &Material,
+    subjects: &[String],
+) -> Result<()> {
+    validate(subjects, MAX_SLOTS)?;
+    let issued = lo_gnap_db::SystemClock.now()?;
+    let seeds = subjects
+        .iter()
+        .map(|_| seed())
+        .collect::<Result<Vec<_>>>()?;
+    let (_, events) = anchored_keys(&material.origin, issued, material.expires, &seeds, None)?;
+    let group = Group {
+        issued,
+        seeds,
+        events,
+        references: None,
+        subjects: subjects.to_vec(),
+    };
+    let directory = config.state.join(DIRECTORY);
+    fs::DirBuilder::new().mode(0o700).create(&directory)?;
+    let bytes = Zeroizing::new(serde_json::to_vec(&group)?);
+    let loaded = group.load(material, lo_gnap_db::SystemClock.now()?)?;
+    let file = save(&directory, &bytes)?;
+    let mut roster = Roster::default();
+    roster.add(&file, &loaded, false)?;
+    roster.commit(config, material)
 }

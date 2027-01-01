@@ -14,6 +14,7 @@ pub struct Capacity {
     pub http_connections: usize,
     pub records: u64,
     pub ready_batch: usize,
+    pub buffered_index: bool,
     pub homes: Option<PathBuf>,
     pub open_homes: usize,
 }
@@ -28,6 +29,7 @@ impl Default for Capacity {
             http_connections: 64,
             records: 100_000,
             ready_batch: 1,
+            buffered_index: false,
             homes: None,
             open_homes: 32,
         }
@@ -43,7 +45,7 @@ impl Capacity {
         Ok(limits)
     }
 
-    pub(super) fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if !(1..=4096).contains(&self.sessions)
             || !(1..=4096).contains(&self.requests)
             || !(1..=self.requests).contains(&self.openings)
@@ -55,7 +57,8 @@ impl Capacity {
             || self.ready_batch > self.openings
             || !(1..=8192).contains(&self.open_homes)
             || self.homes.as_ref().is_some_and(|p| !p.is_absolute())
-            || (!cfg!(feature = "grant-index") && (self.homes.is_some() || self.ready_batch > 1))
+            || (!cfg!(feature = "grant-index")
+                && (self.homes.is_some() || self.ready_batch > 1 || self.buffered_index))
         {
             return Err("invalid capacity settings or grant-index support missing".into());
         }

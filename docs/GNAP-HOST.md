@@ -26,6 +26,7 @@ changing capacity. Omitted fields use these defaults.
   "http_connections": 64,
   "records": 100000,
   "ready_batch": 1,
+  "buffered_index": false,
   "open_homes": 32
 }
 ```
@@ -40,6 +41,7 @@ changing capacity. Omitted fields use these defaults.
 | `http_connections` | `https_connections`–8,192 | Internal HTTP connections. |
 | `records` | 1–262,144 | GNAP records per store. A grant needs several records. The ledger byte cap still applies. |
 | `ready_batch` | 1–4, up to `openings` | Compatible creations already waiting on one indexed store. |
+| `buffered_index` | Boolean | Group local index saves when using `grant-index` and an independently durable journal. |
 | `open_homes` | 1–8,192 | Signer stores held open together, excluding the control store. |
 
 These are [validation bounds](../crates/lookout-server/src/config/capacity.rs).
@@ -117,12 +119,31 @@ its files. The digest index limits page changes, while a sync still
 reads the actor list and compares the roster. Startup verifies all
 active groups.
 
-A single GNAP registry accepts at most [4,096 clients](https://github.com/f1b0-gh/gnap/blob/7a87326dd683ed4d8b3e3b587e141ab70404af1b/crates/lo-gnap/as/src/clients.rs#L249-L257)
-and [4,096 ML-DSA-44 identities](https://github.com/f1b0-gh/gnap/blob/7a87326dd683ed4d8b3e3b587e141ab70404af1b/crates/lo-gnap/as/src/clients/identity.rs#L6).
-Byte budgets can bind sooner. Local retirement does not free a GNAP
-registration. Budget for rotations and check actual occupancy per store
-before enrolling more users. Use [dedicated signer ledgers](#place-signers-on-dedicated-ledgers)
-on a new installation if a single registry cannot accommodate them.
+### Provisioned and legacy clients
+
+New [signing groups](../crates/lookout-server/src/state/users.rs) register
+their LO application keys with the private authorization server at load
+time. Each key gets a random 32-byte instance secret. An LO controller
+signs the operational keyset and a commitment to the ordered assignments
+of subject, key ID and secret. The host checks both events and reconstructs
+the commitment before it accepts the group. Each request still requires a
+fresh signature, the exact current authority, an active session, policy
+approval and replay protection. Keep the private references with the seeds.
+See [RFC 9635 §2.3](https://www.rfc-editor.org/rfc/rfc9635.html#section-2.3)
+and [§3.5](https://www.rfc-editor.org/rfc/rfc9635.html#section-3.5).
+
+These keys spend no dynamic registration slots. The 65,536-assignment
+limit includes revoked subjects. Limits on sessions, grants, records,
+bytes and open stores still apply independently.
+
+Earlier groups retain their signed history and use the dynamic registry,
+which allows up to 4,096 clients and 4,096 ML-DSA-44 identities per
+registry. Byte budgets can bind sooner. Upgrading alone leaves these
+keys unchanged. For a gradual migration, use the normal operator rotation
+with the expected current key. Confirm the new key in status and have the
+user obtain a new grant. Rotation retires the old host and leaves historical
+registrations intact. Never edit a stored group or copy a legacy key into
+a provisioned directory.
 
 Back up the complete private state, including `authority.json`,
 `browser-keys/` and any home identities. Never expose the signing seeds.
@@ -151,7 +172,11 @@ across four grants can reduce 20 calls to 17. The four-user control
 used 18 calls because the queue drains as soon as it can. Stale or
 incompatible work can fail. Lookout does not retry it automatically.
 
-The indexed store limits a staged registration to 64 KiB of input.
+The queue preserves arrival order across legacy and provisioned groups.
+It drains only one profile per batch. Provisioned keys need no registry
+update and retain their configured width as the roster grows.
+
+For legacy keys the indexed store limits a staged creation to 64 KiB of input.
 A large client registry can cause simultaneous creations to fall back
 to competing individual submissions. With batching enabled, the host
 reads the retained registry size once per newly opened store before
@@ -167,6 +192,17 @@ the registry. This guard cannot guarantee the success of a batch.
 Inspect the [staggered trials](GNAP-CAPACITY.md#what-changed-under-contention)
 before tuning the queue.
 
+## Choose local index durability
+
+With `grant-index`, the default saves each acknowledged change to the
+rebuildable local index immediately. To reduce syncs, set
+`"buffered_index": true` in the capacity file. The journal must also
+support deferred local saves. An interrupted host can lose unsynced local
+index changes and take longer to reopen. The adapter verifies its parent
+and refreshes a stale index from the journal. Both modes wait for ledger
+acknowledgment, require fresh authorization and keep uncertain writes
+unresolved until reconciled.
+
 ## Place signers on dedicated ledgers
 
 Use this opt-in layout **only on a new installation** with `grant-index`.
@@ -179,7 +215,7 @@ Changing the flag cannot migrate a customer.
    [server instructions](../crates/lookout-server/README.md).
    Run `init` and keep the service stopped.
 2. Run `printf '%s\n' '{"action":"plan"}' | browser_users`. The
-   [GNAP routing function](https://github.com/f1b0-gh/gnap/blob/7a87326dd683ed4d8b3e3b587e141ab70404af1b/crates/lo-gnap/db/src/store/home.rs)
+   [GNAP routing function](https://github.com/f1b0-gh/gnap/blob/d2a3ba196342208351acfccfc0d52d7820c45e44/crates/lo-gnap/db/src/store/home.rs)
    maps each canonical signing key ID to one of 8,192 slots. Provision
    only the distinct slots returned. Preserve the integer stream numbers
    exactly with a 64-bit capable parser. Check `open_homes`, disk and
@@ -235,15 +271,28 @@ signed_test() {
 }
 
 signed_test signed_signer_homes
+LOOKOUT_SIGNED_LOAD=4 LOOKOUT_LOAD_ROSTER=mixed signed_test signed_concurrency
+LOOKOUT_SIGNED_LOAD=16 LOOKOUT_LOAD_ROSTER=legacy signed_test signed_concurrency
+LOOKOUT_SIGNED_LOAD=1 LOOKOUT_LOAD_POPULATION=4097 signed_test signed_concurrency
+LOOKOUT_SIGNED_LOAD=1,16,128,1000 LOOKOUT_LOAD_VERIFY=1 LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=1,16,128,1000 LOOKOUT_BATCH_WIDTH=4 signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=16 LOOKOUT_BATCH_WIDTH=1 signed_test signed_concurrency
+LOOKOUT_SIGNED_LOAD=16 LOOKOUT_LOAD_WORKERS=12 LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
+LOOKOUT_SIGNED_LOAD=16 LOOKOUT_LOAD_WORKERS=12 LOOKOUT_LOAD_LAYOUT=homes LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=16 LOOKOUT_BATCH_WIDTH=4 LOOKOUT_LOAD_OPENINGS=4 signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=64 LOOKOUT_BATCH_WIDTH=4 LOOKOUT_LOAD_OPENINGS=16 LOOKOUT_LOAD_WINDOW=4 signed_test signed_concurrency
 ```
 
 The [fixture](../crates/lookout-server/src/state/users/tests/scale.rs)
-creates a fresh indexed six-process store per wave and uses four host
-runtime workers. Each synthetic account performs OIDC with a loopback
+defaults to one fresh indexed six-process store per wave and four host
+runtime workers. Set `LOOKOUT_LOAD_WORKERS` to an integer from 1 to 64 to
+vary the runtime. With `LOOKOUT_LOAD_LAYOUT=homes` the fixture provisions
+a separate six-process ledger per distinct signer home and one control
+ledger. It checks that the control ledger receives no grant commands.
+This mode accepts up to 16 provisioned users and requires substantial
+disk and process headroom. Just the initial voter reservations can occupy
+about 3.4 GiB at 16 distinct homes plus the control store.
+Each synthetic account performs OIDC with a loopback
 test issuer and real signatures. Each receives an individual LO key.
 Bulk enrollment prepares up to four independent controller groups at
 once, bounded by the configured worker count. This setup, OIDC login
@@ -264,6 +313,21 @@ the per-flow command count. Grant and authorization percentiles use successes
 for that stage. The all-outcomes distribution includes refusals.
 Read the counts even when the test exits successfully. Overload is an
 observed outcome. Small unsaturated controls must complete successfully.
+
+Use `LOOKOUT_LOAD_VERIFY=1` for a pass or fail check. It requires every
+request to succeed and first authorization p95 at or below 100, 250, 500
+and 1,000 ms for 1, 16, 128 and 1,000 simultaneous users respectively.
+It rejects staggered arrivals and sizes without a defined target.
+The report includes the available CPU count and, on Linux, one-minute
+load averages before and after each wave. Record the machine and other
+workloads when comparing results.
+
+The default fixture uses new provisioned groups and immediate index saves.
+`LOOKOUT_LOAD_POPULATION` enrolls a larger roster for one wave and selects
+evenly spaced assignments including the last. Generating thousands of real
+keys can take a long time. `LOOKOUT_LOAD_ROSTER=legacy` selects a group of
+up to 16 old-format keys. `mixed` creates both formats for 2–32 users.
+A provisioned-only wave must leave the dynamic registry absent.
 
 To compare with staggered arrivals, set `LOOKOUT_LOAD_WINDOW` to the
 number of outstanding clients. In that mode each clock starts on

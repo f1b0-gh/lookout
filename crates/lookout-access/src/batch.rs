@@ -38,7 +38,7 @@ mod ready {
     use std::sync::{Arc, Mutex};
     use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
-    // GNAP 7a87326 bounds the whole staged input to 64 KiB. It can
+    // Dynamic GNAP registration bounds the whole staged input to 64 KiB. It can
     // independently fall back to a normal submission when too large.
     // Avoid concurrent fallback for the same parent. The private profile
     // uses ~2.3 KiB per distinct ML-DSA-44 identity, including the encoded
@@ -50,7 +50,7 @@ mod ready {
 
     #[derive(Default)]
     pub(super) struct Waiting {
-        queue: VecDeque<std::sync::Weak<Entry>>,
+        queue: VecDeque<(bool, std::sync::Weak<Entry>)>,
         signers: BTreeSet<[u8; 32]>,
         limit: usize,
     }
@@ -157,22 +157,26 @@ mod ready {
     impl Gate {
         pub(crate) async fn submit(&self, command: Command) -> Answer {
             let store = command.host.owners.replay.clone();
-            let signer = Sha256::digest(command.host.owners.signer.binding().public_key()).into();
+            let provisioned = command.host.owners.server.has_provisioned_appkeys();
+            let signer = (!provisioned)
+                .then(|| Sha256::digest(command.host.owners.signer.binding().public_key()).into());
             let (send, mut reply) = oneshot::channel();
             let entry = Arc::new(Entry(Mutex::new(Some((command, send)))));
             {
                 let mut waiting = self.waiting.lock().map_err(|_| Error::Unavailable)?;
                 // Never refund a cancelled or unconfirmed write. A complete
                 // reopen recalculates the budget from the retained registry.
-                waiting.charge(signer);
+                if let Some(signer) = signer {
+                    waiting.charge(signer);
+                }
                 let queue = &mut waiting.queue;
                 if queue.len() >= 4096 {
-                    queue.retain(|entry| entry.strong_count() > 0);
+                    queue.retain(|(_, entry)| entry.strong_count() > 0);
                     if queue.len() >= 4096 {
                         return Err(Error::Unavailable);
                     }
                 }
-                queue.push_back(Arc::downgrade(&entry));
+                queue.push_back((provisioned, Arc::downgrade(&entry)));
             }
             // One waiter drives the oldest already queued jobs. Cancelling
             // this driver closes their replies as unknown, without retry.
@@ -186,9 +190,20 @@ mod ready {
                 let mut senders = Vec::new();
                 {
                     let mut waiting = self.waiting.lock().map_err(|_| Error::Unavailable)?;
-                    let width = waiting.width(self.width);
-                    while jobs.len() < width {
-                        let Some(weak) = waiting.queue.pop_front() else {
+                    // Preserve FIFO at mixed-profile boundaries. A full
+                    // dynamic registry cannot force independent provisioned
+                    // clients onto the serial fallback.
+                    let mut batch = None;
+                    while let Some((static_key, _)) = waiting.queue.front().cloned() {
+                        let width = if static_key {
+                            self.width
+                        } else {
+                            waiting.width(self.width)
+                        };
+                        if jobs.len() >= width || batch.is_some_and(|kind| kind != static_key) {
+                            break;
+                        }
+                        let Some((_, weak)) = waiting.queue.pop_front() else {
                             break;
                         };
                         let Some(item) = weak.upgrade() else { continue };
@@ -203,6 +218,7 @@ mod ready {
                         if !Arc::ptr_eq(&store, &command.host.owners.replay) {
                             return Err(Error::Invalid);
                         }
+                        batch = Some(static_key);
                         jobs.push(Box::pin(command.run()));
                         senders.push(send);
                     }

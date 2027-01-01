@@ -108,7 +108,8 @@ pub async fn init(config: &Config) -> Result<()> {
 }
 pub(crate) fn generate(origin: &str, resource: &str, now: u64, expires: u64) -> Result<Material> {
     let application_seed = seed()?;
-    let (keyset, [inception, anchor]) = anchored_keys(origin, now, expires, &[application_seed])?;
+    let (keyset, [inception, anchor]) =
+        anchored_keys(origin, now, expires, &[application_seed], None)?;
     let aid = keyset.aid();
     let binding = application_binding(origin, aid, now, expires, &application_seed)?;
     let head = decode_event(&anchor).map_err(NativeError::Decode)?.said();
@@ -153,6 +154,7 @@ fn anchored_keys(
     now: u64,
     expires: u64,
     seeds: &[[u8; 32]],
+    registrations: Option<users::Registrations<'_>>,
 ) -> Result<(KeySet, [Vec<u8>; 2])> {
     if seeds.is_empty() || seeds.len() > lo_appkey::MAX_SLOTS {
         return Err("invalid application key count".into());
@@ -167,22 +169,33 @@ fn anchored_keys(
             [0; 32],
             first.key_digest(),
             second.key_digest(),
-            [0; 32],
+            if registrations.is_some() {
+                lo_did::activation_anchor()
+            } else {
+                [0; 32]
+            },
         ))
         .map_err(NativeError::Sign)?;
     let decoded = decode_event(&inception).map_err(NativeError::Decode)?;
     let aid = decoded.inception_aid().ok_or(NativeError::NotInception)?;
     let mut keyset = KeySet::new(aid);
+    let mut ids = Vec::with_capacity(seeds.len());
     for seed in seeds {
-        keyset.grant(application_binding(origin, aid, now, expires, seed)?)?;
+        let binding = application_binding(origin, aid, now, expires, seed)?;
+        ids.push(binding.id());
+        keyset.grant(binding)?;
     }
+    let commitment = match registrations {
+        None => keyset.commitment(),
+        Some(registrations) => registrations.manifest(&keyset, &ids)?.anchor(),
+    };
     let anchor = second
         .sign_event(&event(
             1,
             decoded.said(),
             second.key_digest(),
             third.key_digest(),
-            keyset.commitment(),
+            commitment,
         ))
         .map_err(NativeError::Sign)?;
     Ok((keyset, [inception, anchor]))
@@ -210,7 +223,12 @@ impl Material {
             max_records: config.capacity.records,
         };
         let store = self
-            .store_with_options(&config.state, provision, opts)
+            .store_with_options(
+                &config.state,
+                provision,
+                opts,
+                config.capacity.buffered_index,
+            )
             .await?;
         #[cfg(feature = "grant-index")]
         if !provision && config.capacity.homes.is_none() {
@@ -219,7 +237,7 @@ impl Material {
         Ok(store)
     }
     pub async fn store(&self, path: &Path, provision: bool) -> Result<GnapStore> {
-        self.store_with_options(path, provision, lo_gnap_db::StoreOptions::default())
+        self.store_with_options(path, provision, lo_gnap_db::StoreOptions::default(), false)
             .await
     }
     async fn store_with_options(
@@ -227,7 +245,12 @@ impl Material {
         path: &Path,
         provision: bool,
         opts: lo_gnap_db::StoreOptions,
+        buffered: bool,
     ) -> Result<GnapStore> {
+        #[cfg(not(feature = "grant-index"))]
+        if buffered {
+            return Err("buffered index requires grant-index".into());
+        }
         let root = path.join("gnap");
         crate::config::private_directory(&root)?;
         let endpoint = crate::placement::endpoint(&root)?;
@@ -261,7 +284,11 @@ impl Material {
         #[cfg(feature = "grant-index")]
         if !provision {
             let directory = index_directory(&root)?;
-            return Ok(store.with_ledger_index(&directory).await?);
+            return Ok(if buffered {
+                store.with_buffered_ledger_index(&directory).await?
+            } else {
+                store.with_ledger_index(&directory).await?
+            });
         }
         Ok(store)
     }

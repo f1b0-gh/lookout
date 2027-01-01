@@ -12,7 +12,7 @@ publish = false
 
 # The launcher verifies both source checkouts against the locked Git dependencies.
 [workspace.metadata.native]
-gnap = "7a87326dd683ed4d8b3e3b587e141ab70404af1b"
+gnap = "d2a3ba196342208351acfccfc0d52d7820c45e44"
 lo-commons = "74590b667edb7595a4440b4b54a0e38cee815f52"
 
 [workspace.dependencies]
@@ -46,20 +46,20 @@ rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 # The AS, host and database must agree on protocol types. Both GNAP and
 # the policy store use the same ledger endpoint type and voter protocol.
 [patch.gitea]
-lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-authority = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-binding = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-supervisor = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-gnap-validation = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
-lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-authority = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-binding = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-supervisor = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-gnap-validation = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
+lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "d2a3ba196342208351acfccfc0d52d7820c45e44" }
 lo-ledger-vsr = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "74590b667edb7595a4440b4b54a0e38cee815f52" }
 
 # Match the pinned GNAP host's reviewed dependency graph.
@@ -80,3 +80,25 @@ opt-level = 3
 # Controller algorithms are generic and instantiated in lo-kernel.
 [profile.dev.package.lo-kernel]
 opt-level = 3
+
+# Avoid splitting the small arithmetic helpers across many compilation units.
+# Use the same settings for production and signed concurrency measurements.
+[profile.release.package.ctutils]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.module-lattice]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.ml-dsa]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.lo-appkey-crypto]
+opt-level = 3
+codegen-units = 1
+
+[profile.release.package.tiny-keccak]
+opt-level = 3
+codegen-units = 1

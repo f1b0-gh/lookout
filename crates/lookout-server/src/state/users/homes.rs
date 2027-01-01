@@ -72,19 +72,32 @@ impl Stores {
             let secret = Zeroizing::new(private_read(&root.join("identity.json"))?);
             let identity: Identity = serde_json::from_slice(&secret)?;
             identity.check(_material, home, &settings)?;
-            let store = lo_gnap_db::IndexedHome {
+            let indexed = lo_gnap_db::IndexedHome {
                 home,
                 settings,
                 identity: identity.owner,
                 directory: super::super::index_directory(&root)?,
-            }
-            .open(
-                Arc::new(Aes256Gcm::new(identity.protection)?),
-                Arc::new(SystemClock),
-                options(config),
-                Admission::default(),
-            )
-            .await?;
+            };
+            let protector = Arc::new(Aes256Gcm::new(identity.protection)?);
+            let store = if config.capacity.buffered_index {
+                indexed
+                    .open_buffered(
+                        protector,
+                        Arc::new(SystemClock),
+                        options(config),
+                        Admission::default(),
+                    )
+                    .await?
+            } else {
+                indexed
+                    .open(
+                        protector,
+                        Arc::new(SystemClock),
+                        options(config),
+                        Admission::default(),
+                    )
+                    .await?
+            };
             self.open
                 .insert(home, Arc::new(ready(store, config.capacity.ready_batch)));
         }
