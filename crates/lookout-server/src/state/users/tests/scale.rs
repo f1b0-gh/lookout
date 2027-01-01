@@ -26,11 +26,39 @@ async fn signed_session(auth: &BrowserAuth, name: &str) -> Result<Session> {
 #[test]
 #[ignore = "real LO key generation and one six-process ledger per signed wave"]
 fn signed_concurrency() -> Result<()> {
-    let runtime = lookout_access::runtime_with_workers(4)?;
-    runtime.block_on(runtime.spawn(load()))?
+    let workers = std::env::var("LOOKOUT_LOAD_WORKERS").map_or(Ok(4), |v| v.parse::<usize>())?;
+    let runtime = lookout_access::runtime_with_workers(workers)?;
+    runtime.block_on(runtime.spawn(load(workers)))?
 }
 
-async fn load() -> Result<()> {
+fn target_us(size: usize) -> Option<u64> {
+    match size {
+        1 => Some(100_000),
+        16 => Some(250_000),
+        128 => Some(500_000),
+        1000 => Some(1_000_000),
+        _ => None,
+    }
+}
+
+fn load_average() -> Option<f64> {
+    fs::read_to_string("/proc/loadavg")
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
+fn commands(stores: &[Arc<GnapStore>]) -> Result<usize> {
+    let mut total = 0;
+    for store in stores {
+        total += store.ledger_commands()?;
+    }
+    Ok(total)
+}
+
+async fn load(workers: usize) -> Result<()> {
     let sizes = std::env::var("LOOKOUT_SIGNED_LOAD")
         .unwrap_or_else(|_| "1,16,128,1000".into())
         .split(',')
@@ -47,6 +75,49 @@ async fn load() -> Result<()> {
             && sizes.iter().sum::<usize>() <= 4096,
         "invalid signed load",
     )?;
+    let profile = std::env::var("LOOKOUT_LOAD_ROSTER").unwrap_or_else(|_| "provisioned".into());
+    require(
+        match profile.as_str() {
+            "legacy" => sizes.iter().all(|n| *n <= MAX_SLOTS),
+            "mixed" => sizes.iter().all(|n| (2..=2 * MAX_SLOTS).contains(n)),
+            "provisioned" => true,
+            _ => false,
+        },
+        "invalid benchmark roster",
+    )?;
+    let population = std::env::var("LOOKOUT_LOAD_POPULATION")
+        .ok()
+        .map(|n| n.parse::<usize>())
+        .transpose()?;
+    require(
+        population.is_none_or(|n| {
+            profile == "provisioned"
+                && sizes.len() == 1
+                && (sizes[0]..=lookout_access::MAX_BROWSER_SIGNERS).contains(&n)
+        }),
+        "population requires one provisioned wave with at least one key per session",
+    )?;
+    let layout = std::env::var("LOOKOUT_LOAD_LAYOUT").unwrap_or_else(|_| "shared".into());
+    require(
+        match layout.as_str() {
+            "shared" => true,
+            "homes" => {
+                population.is_none() && sizes.iter().all(|n| *n <= 16) && profile == "provisioned"
+            }
+            _ => false,
+        },
+        "dedicated ledgers require up to sixteen provisioned users",
+    )?;
+    let strict = match std::env::var("LOOKOUT_LOAD_VERIFY").as_deref() {
+        Ok("1") => true,
+        Err(std::env::VarError::NotPresent) => false,
+        _ => return Err("invalid signed verification mode".into()),
+    };
+    require(
+        !strict || sizes.iter().all(|n| target_us(*n).is_some()),
+        "latency target undefined for this size",
+    )?;
+    let mut met = true;
     let issuer = oidc::Issuer::start().await?;
     let dir = Directory::new();
     let config = config(&dir.directory("benchmark"), &issuer.origin)?;
@@ -54,10 +125,11 @@ async fn load() -> Result<()> {
     let material = generate(&config.origin, &config.resource, now, now + 7200)?;
     let mut offset = 0;
     for size in sizes {
-        let names = (offset..offset + size)
+        let population = population.unwrap_or(size);
+        let names = (offset..offset + population)
             .map(|id| format!("load-{id:04}"))
             .collect::<Vec<_>>();
-        offset += size;
+        offset += population;
         let mut settings = self::config(&dir.directory(&format!("wave-{offset}")), &issuer.origin)?;
         let permits = std::env::var("LOOKOUT_LOAD_OPENINGS")
             .map_or(Ok(size.max(width)), |s| s.parse::<usize>())?;
@@ -68,17 +140,31 @@ async fn load() -> Result<()> {
             .map(|n| n.parse::<usize>())
             .transpose()?;
         require(
-            window.is_none_or(|n| (1..=size).contains(&n)),
+            window.is_none_or(|n| !strict && (1..=size).contains(&n)),
             "invalid load window",
         )?;
         let arrivals = window.map(|n| Arc::new(tokio::sync::Semaphore::new(n)));
         settings.capacity.sessions = size.max(2);
-        settings.capacity.workers = 4;
+        settings.capacity.workers = workers;
+        settings.capacity.requests = permits.max(size);
+        settings.capacity.https_connections = settings.capacity.requests.max(32);
+        settings.capacity.http_connections = settings.capacity.https_connections.max(64);
+        if layout == "homes" {
+            settings.capacity.homes = Some(dir.directory(&format!("homes-{offset}")));
+        }
         settings.capacity.openings = permits;
         settings.capacity.ready_batch = width;
-        eprintln!("Preparing {size} independent LO signers");
+        settings.capacity.validate()?;
+        eprintln!("Preparing {population} independent LO signers");
         let start = Instant::now();
-        install(&settings, &material, names.clone())?;
+        match profile.as_str() {
+            "legacy" => roster::legacy_fixture(&settings, &material, &names)?,
+            "mixed" => {
+                roster::legacy_fixture(&settings, &material, &names[..size / 2])?;
+                install(&settings, &material, names.clone())?;
+            }
+            _ => install(&settings, &material, names.clone())?,
+        }
         let key_ms = start.elapsed().as_millis();
         let auth = Arc::new(BrowserAuth::new(
             oidc::provider(&issuer.origin).await?,
@@ -86,14 +172,22 @@ async fn load() -> Result<()> {
             settings.capacity.sessions,
         )?);
         let mut sessions = Vec::new();
-        for name in &names {
-            sessions.push(signed_session(&auth, name).await?);
+        // Include the final assignment even in a one-session probe.
+        for n in 1..=size {
+            let at = n * population / size - 1;
+            sessions.push(signed_session(&auth, &names[at]).await?);
         }
         let login_ms = start.elapsed().as_millis() - key_ms;
         eprintln!(
-            "Prepared {size} signers in {key_ms} ms and signed OIDC sessions in {login_ms} ms"
+            "Prepared {population} signers in {key_ms} ms and signed OIDC sessions in {login_ms} ms"
         );
-        let indexed = LedgerFixture::start("browser-load")
+        let buffered = match std::env::var("LOOKOUT_LOAD_INDEX").as_deref() {
+            Ok("buffered") => true,
+            Ok("immediate") | Err(std::env::VarError::NotPresent) => false,
+            _ => return Err("invalid signed index mode".into()),
+        };
+        settings.capacity.buffered_index = buffered;
+        let store = LedgerFixture::start("browser-load")
             .await?
             .into_store(
                 Arc::new(Aes256Gcm::new(material.protection)?),
@@ -102,13 +196,32 @@ async fn load() -> Result<()> {
                 Admission::default(),
                 material.owner,
             )
-            .await?
-            .with_ledger_index(&settings.state.join("index"))
             .await?;
+        let directory = settings.state.join("index");
+        let indexed = if buffered {
+            store.with_buffered_ledger_index(&directory).await?
+        } else {
+            store.with_ledger_index(&directory).await?
+        };
         let replay = Arc::new(homes::ready(indexed, width));
         let mut stores = Stores::new(replay.clone(), &settings);
-        let (_, groups) = read(&settings, &material)?;
+        let (roster, groups) = read(&settings, &material)?;
+        let mut clusters = Vec::new();
+        let mut serving = Vec::new();
+        if layout == "homes" {
+            let destinations = homes::plan(&roster)?;
+            for &home in &destinations {
+                clusters.push(dedicated(&settings, &material, home).await?);
+            }
+            stores.ensure(&roster, &settings, &material).await?;
+            for home in destinations {
+                serving.push(stores.get(Some(home))?);
+            }
+        } else {
+            serving.push(replay.clone());
+        }
         let expected = keys(&groups);
+        assert_eq!(expected.len(), population);
         let users = owners(
             &settings,
             &material,
@@ -185,8 +298,10 @@ async fn load() -> Result<()> {
                 }
             });
         }
-        let count = replay.ledger_commands()?;
+        let control_before = replay.ledger_commands()?;
+        let count = commands(&serving)?;
         barrier.wait().await;
+        let before = load_average();
         let sent = Instant::now();
         release.send(Some(sent))?;
         let mut opened = Vec::new();
@@ -208,8 +323,12 @@ async fn load() -> Result<()> {
             }
         }
         let elapsed_ms = sent.elapsed().as_millis();
-        let calls = replay.ledger_commands()? - count;
-        let mut report = json!({"users":size,"width":width,"openings":permits,"keys_ms":key_ms,"oidc_ms":login_ms,
+        let after = load_average();
+        let calls = commands(&serving)? - count;
+        if layout == "homes" {
+            assert_eq!(control_before, replay.ledger_commands()?);
+        }
+        let mut report = json!({"buffered_index":buffered,"roster":profile,"elapsed_ms":elapsed_ms,"users":size,"width":width,"openings":permits,"keys_ms":key_ms,"oidc_ms":login_ms,
             "commands":calls,"grants":opened.len(),"authorized":total.len(),"errors":errors,
             "under_one_second":total.iter().filter(|v|**v<1_000_000).count()});
         if let Some(window) = window {
@@ -228,14 +347,36 @@ async fn load() -> Result<()> {
             };
             report[phase] = json!({"p50":percentile(50),"p95":percentile(95),"p99":percentile(99),"max":times.last()});
         }
+        report["population"] = json!(population);
+        report["layout"] = json!(layout);
+        report["stores"] = json!(serving.len());
+        report["workers"] = json!(workers);
+        report["parallelism"] = json!(std::thread::available_parallelism().ok().map(|n| n.get()));
+        report["loadavg_1m"] = json!([before, after]);
+        if let Some(target) = target_us(size).filter(|_| window.is_none()) {
+            let passed = total.len() == size
+                && report["authorized_us"]["p95"]
+                    .as_u64()
+                    .is_some_and(|us| us <= target);
+            report["target_us"] = json!(target);
+            report["passed"] = json!(passed);
+            met &= passed;
+        }
         // Observe the actual registration size outside the timed interval.
         let checkpoint = format!("clients-{:x}", Sha256::digest(settings.origin.as_bytes()));
-        let registry_bytes = replay
-            .load_checkpoint(&checkpoint)
-            .await?
-            .map(|(_, data)| data.len());
+        let mut registry_bytes = None::<usize>;
+        for store in &serving {
+            if let Some((_, data)) = store.load_checkpoint(&checkpoint).await? {
+                *registry_bytes.get_or_insert(0) += data.len();
+            }
+        }
         report["registry_bytes"] = json!(registry_bytes);
-        if !total.is_empty() {
+        if profile == "provisioned" {
+            assert_eq!(
+                registry_bytes, None,
+                "static keys must never touch the shared registry"
+            );
+        } else if total.len() == size {
             assert!(registry_bytes.is_some_and(|size| size > 0));
         }
         eprintln!("SIGNED_LOAD {report}");
@@ -255,9 +396,12 @@ async fn load() -> Result<()> {
             );
         }
         drop(hosts);
+        drop(serving);
         stores.close().await?;
+        drop(stores);
+        drop(clusters);
     }
-    Ok(())
+    require(!strict || met, "signed completion or latency target missed")
 }
 
 #[test]
@@ -272,6 +416,7 @@ async fn partitioned() -> Result<()> {
     let dir = Directory::new();
     let mut config = config(&dir.directory("partitioned"), &issuer.origin)?;
     let base = dir.directory("homes");
+    config.capacity.buffered_index = true;
     config.capacity.homes = Some(base.clone());
     config.capacity.ready_batch = 4;
     let now = SystemClock.now()?;

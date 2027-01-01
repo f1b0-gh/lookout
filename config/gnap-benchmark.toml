@@ -13,8 +13,6 @@ opt-level = 3
 opt-level = 3
 [profile.release.package."lo-appkey"]
 opt-level = 3
-[profile.release.package."lo-appkey-crypto"]
-opt-level = 3
 [profile.release.package."lo-gnap-as"]
 opt-level = 3
 [profile.release.package."lo-gnap-db"]
@@ -28,8 +26,6 @@ opt-level = 3
 [profile.release.package."lo-gnap-policy"]
 opt-level = 3
 [profile.release.package."lo-gnap-core"]
-opt-level = 3
-[profile.release.package."ml-dsa"]
 opt-level = 3
 [profile.release.package."sha3@0.12.0"]
 opt-level = 3

@@ -229,8 +229,11 @@ lock and adds missing keys. It preserves existing assignments and the
 original seven-day trust deadline. It does not rotate keys, revoke grants,
 or change policy or team membership. The paged roster retains up to
 65,536 identities, including explicit revocations. Each new group holds
-at most 16 keys. Each GNAP client registry is capped at 4,096 clients.
-Store byte limits can bind earlier.
+at most 16 keys and binds each subject to its own private GNAP instance
+reference in the LO operational manifest. New keys consume no dynamic
+client slots. The 4,096-client limit still applies to the dynamic
+registry used by earlier groups. [Rotate legacy keys](../../docs/GNAP-HOST.md#provisioned-and-legacy-clients)
+through the operator if needed. Store byte limits can bind earlier.
 
 Use the [local operator](../../docs/GNAP-HOST.md#manage-users-without-stopping-the-host)
 to enroll, rotate or revoke an assignment without restarting. The same

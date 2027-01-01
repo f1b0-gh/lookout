@@ -34,6 +34,14 @@ its existing leases. An optional [per-store queue](src/batch.rs)
 combines compatible creations already waiting on one indexed parent.
 A failed or missing answer never triggers a blind retry.
 
+The [signing evidence](src/lib.rs) selects one verifier per group. New
+groups use a verified LO resolver and a private AS directory. A missing
+key, mismatched subject assignment or invalid operational head fails
+closed. Earlier groups use the direct event history and the dynamic
+client registry. The [creation queue](src/batch.rs) separates the two
+profiles at each FIFO boundary. Only dynamic clients consume the registry
+size budget.
+
 Only requests signed and consumed inside this host use
 [transactional replay](src/private_proof.rs). Keep the proof inside
 the private dispatch until the nonce and grant mutation commit

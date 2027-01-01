@@ -89,7 +89,9 @@ impl BrowserHosts {
             let mut seen = BTreeSet::new();
             for owners in users.values() {
                 let id = Arc::as_ptr(&owners.replay).addr();
-                if !seen.insert(id)
+                // A provisioned group never allocates a dynamic client.
+                if owners.server.has_provisioned_appkeys()
+                    || !seen.insert(id)
                     || state
                         .read()
                         .map_err(|_| Error::Unavailable)?

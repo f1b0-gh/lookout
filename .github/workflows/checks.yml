@@ -123,6 +123,8 @@ jobs:
           umask 077
           python3 scripts/native.py cargo test --release --locked --workspace --features lookout-server/grant-index --lib --bins --test browser --test workflow --test postgres -- state::users::tests::scale::signed_ --ignored --test-threads=1 --nocapture
           LOOKOUT_BATCH_WIDTH=1 LOOKOUT_SIGNED_LOAD=4 python3 scripts/native.py cargo test --release --locked --workspace --features lookout-server/grant-index --lib --bins --test browser --test workflow --test postgres -- state::users::tests::scale::signed_concurrency --ignored --exact --test-threads=1 --nocapture
+          LOOKOUT_BATCH_WIDTH=4 LOOKOUT_LOAD_ROSTER=mixed LOOKOUT_SIGNED_LOAD=4 python3 scripts/native.py cargo test --release --locked --workspace --features lookout-server/grant-index --lib --bins --test browser --test workflow --test postgres -- state::users::tests::scale::signed_concurrency --ignored --exact --test-threads=1 --nocapture
+          LOOKOUT_BATCH_WIDTH=4 LOOKOUT_LOAD_INDEX=buffered LOOKOUT_SIGNED_LOAD=4 python3 scripts/native.py cargo test --release --locked --workspace --features lookout-server/grant-index --lib --bins --test browser --test workflow --test postgres -- state::users::tests::scale::signed_concurrency --ignored --exact --test-threads=1 --nocapture
       - name: Clean up
         if: always()
         run: |

@@ -146,13 +146,47 @@ pub fn browser_server(
         .map(Arc::new)
 }
 
+/// One explicit authorization source per installed key group. No
+/// verification failure can switch the request to another representation.
+#[derive(Clone)]
+pub enum SigningEvidence {
+    Direct(Arc<Vec<Vec<u8>>>),
+    Operational(Arc<lo_did::Resolver>),
+}
+
+impl From<Vec<Vec<u8>>> for SigningEvidence {
+    fn from(events: Vec<Vec<u8>>) -> Self {
+        Self::Direct(Arc::new(events))
+    }
+}
+
+impl SigningEvidence {
+    fn matches(&self, checkpoint: &lo_sig_appkey::TrustedCheckpoint) -> bool {
+        match self {
+            Self::Direct(events) => {
+                !events.is_empty()
+                    && events.len() <= 256
+                    && events.iter().map(Vec::len).sum::<usize>() <= 262144
+            }
+            Self::Operational(resolver) => {
+                resolver.did().aid() == checkpoint.aid
+                    && resolver.head()
+                        == Some(lo_did::Version {
+                            sn: checkpoint.head.0,
+                            said: checkpoint.head.1,
+                        })
+            }
+        }
+    }
+}
+
 pub struct Owners {
     pub server: Arc<lo_gnap_as::Server>,
     pub auth: Arc<lookout_auth::BrowserAuth>,
     pub policy: lo_gnap_policy::SharedPolicy,
     pub signer: lo_gnap_client::SoftwareSigner,
     pub keyset: Arc<lo_appkey::KeySet>,
-    pub events: Arc<Vec<Vec<u8>>>,
+    pub events: SigningEvidence,
     pub checkpoint: Arc<lo_sig_appkey::TrustedCheckpoint>,
     pub replay: Arc<lo_gnap_db::GnapStore>,
     pub clock: Arc<dyn lo_gnap_db::StoreClock>,
@@ -255,9 +289,7 @@ impl Host {
             || owners.checkpoint.aid != binding.aid()
             || owners.keyset.binding(binding.id()) != Some(binding)
             || owners.checkpoint.observed_at >= owners.checkpoint.valid_until
-            || owners.events.is_empty()
-            || owners.events.len() > 256
-            || owners.events.iter().map(Vec::len).sum::<usize>() > 262144
+            || !owners.events.matches(&owners.checkpoint)
         {
             return Err(Error::Invalid);
         }
@@ -629,20 +661,39 @@ impl Host {
         let signed = request
             .sign(&self.owners.signer, now, expires, nonce.expose())
             .map_err(|_| Error::Protocol("sign request"))?;
-        let events: Vec<_> = self.owners.events.iter().map(Vec::as_slice).collect();
+        let binding = self.owners.signer.binding();
+        let checkpoint = Some(self.owners.checkpoint.as_ref());
+        let direct;
+        let view = match &self.owners.events {
+            SigningEvidence::Direct(events) => {
+                direct = events.iter().map(Vec::as_slice).collect::<Vec<_>>();
+                lo_sig_appkey::VerificationView::Direct(lo_sig_appkey::View {
+                    aid: binding.aid(),
+                    domain: binding.domain(),
+                    checkpoint,
+                    evidence: Some(lo_sig_appkey::Evidence {
+                        keyset: &self.owners.keyset,
+                        events: &direct,
+                    }),
+                })
+            }
+            SigningEvidence::Operational(resolver) => {
+                lo_sig_appkey::VerificationView::Operational(lo_sig_appkey::OperationalView {
+                    aid: binding.aid(),
+                    domain: binding.domain(),
+                    checkpoint,
+                    evidence: Some(lo_sig_appkey::OperationalEvidence {
+                        keyset: &self.owners.keyset,
+                        resolver,
+                    }),
+                })
+            }
+        };
         let clock = SignatureClock(self.owners.clock.as_ref());
         let proof = lo_gnap_http::authenticate_request(
             signed,
             lo_gnap_http::ProofContext {
-                view: lo_sig_appkey::View {
-                    aid: self.owners.signer.binding().aid(),
-                    domain: self.owners.signer.binding().domain(),
-                    checkpoint: Some(&self.owners.checkpoint),
-                    evidence: Some(lo_sig_appkey::Evidence {
-                        keyset: &self.owners.keyset,
-                        events: &events,
-                    }),
-                },
+                view,
                 clock: &clock,
                 replay: &replay,
             },

@@ -23,6 +23,7 @@ lo-gnap-http.workspace = true
 lo-gnap-policy.workspace = true
 lo-gnap-binding-host.workspace = true
 lo-appkey.workspace = true
+lo-did = { workspace = true, features = ["operational"] }
 lo-sig-appkey.workspace = true
 lo-sig.workspace = true
 tokio = { workspace = true, features = ["sync", "time", "net", "io-util"] }

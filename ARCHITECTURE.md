@@ -98,6 +98,10 @@ the change. The query's UTC window describes when events occurred.
   independently. An existing grant still requires a fresh proof and
   current authorization for each request.
 - [Browser key management](docs/GNAP-HOST.md) uses the local owner socket.
+  New groups bind private GNAP instance references and subjects to their LO
+  keys in a signed operational manifest. The host verifies that history at
+  load time and checks current key authority and every request signature
+  at use time. Legacy groups keep the dynamic registration path.
   Key retirement fences publication through old hosts. Operators can opt
   into dedicated signer stores and combine compatible creations at one
   indexed parent. A request never selects its store or crosses stores.
