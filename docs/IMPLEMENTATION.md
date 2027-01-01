@@ -544,7 +544,9 @@ For grant and policy tests, [build the matching ledger node](../crates/lookout-s
 and export `LO_LEDGER_NODE`. The authentication crate uses GNAP's native cryptography toolchain. With its
 reviewed native packages installed, the wrapper verifies the host checkout
 from `scripts/native.py fetch-tests` against the locked host package. Cargo
-uses the same GNAP revision for the host, authorization server and database.
+selects the private GNAP releases in the lockfile. The host and ledger
+launcher pins include the complete versions, archive digests and full source
+revisions. Keep `grant-index` enabled when testing the buffered ledger path.
 The ledger test executable matches the Commons revision pinned in the
 [workspace](../Cargo.toml).
 

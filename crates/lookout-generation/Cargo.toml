@@ -6,6 +6,7 @@ publish.workspace = true
 license = "Apache-2.0"
 
 [dependencies]
+lo-https = { registry = "gitea", version = "=0.1.4", features = ["public-roots"] }
 lookout-generation-component = { path = "../lookout-generation-component" }
 # The local executor adds a bounded inspection timeout. See vendor/lo-executor/LOOKOUT.md.
 lo-executor = { path = "../../vendor/lo-executor" }

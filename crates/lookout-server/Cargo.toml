@@ -10,6 +10,7 @@ grant-index = ["lo-gnap-db/ledger-index","lookout-access/grant-index"]
 demo-ledger = ["lo-gnap-db/ledger-test-support", "dep:uuid"]
 
 [dependencies]
+lo-tls-policy = { registry = "gitea", version = "=0.1.0" }
 uuid = { version = "=1.28.0", features = ["v4"], optional = true }
 lo-host-input = { version = "=0.1.1", registry = "gitea" }
 httpdate = "=1.0.3"
@@ -33,7 +34,7 @@ lo-gnap-binding-host.workspace = true
 lo-gnap-host.workspace = true
 lo-gnap-as.workspace = true
 lo-gnap-client = {workspace = true, features = ["standalone", "appkey-es384"]}
-lo-crypto-profiles = { version = "=0.1.1", registry = "gitea" }
+lo-crypto-profiles = { version = "=0.1.2", registry = "gitea" }
 lo-gnap-db.workspace = true
 lo-gnap-policy.workspace = true
 lo-gnap-jwt.workspace = true

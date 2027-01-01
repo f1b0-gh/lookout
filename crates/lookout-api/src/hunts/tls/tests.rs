@@ -34,11 +34,12 @@ impl Pki {
             "req",
             "-new",
             "-x509",
+            "-sha384",
             "-noenc",
             "-newkey",
             "ec",
             "-pkeyopt",
-            "ec_paramgen_curve:P-256",
+            "ec_paramgen_curve:P-384",
             "-days",
             "2",
             "-subj",
@@ -50,7 +51,7 @@ impl Pki {
         ])?;
         fs::write(
             pki.0.join("ca.cnf"),
-            "[ca]\ndefault_ca=issuer\n[issuer]\nprivate_key=ca.key\ncertificate=ca.pem\ndatabase=index\nserial=serial\nnew_certs_dir=.\ndefault_md=sha256\npolicy=names\nunique_subject=no\n[names]\ncommonName=supplied\n",
+            "[ca]\ndefault_ca=issuer\n[issuer]\nprivate_key=ca.key\ncertificate=ca.pem\ndatabase=index\nserial=serial\nnew_certs_dir=.\ndefault_md=sha384\npolicy=names\nunique_subject=no\n[names]\ncommonName=supplied\n",
         )?;
         fs::write(pki.0.join("index"), "")?;
         fs::write(pki.0.join("serial"), "01\n")?;
@@ -89,7 +90,7 @@ impl Pki {
             "-newkey",
             "ec",
             "-pkeyopt",
-            "ec_paramgen_curve:P-256",
+            "ec_paramgen_curve:P-384",
             "-subj",
             "/CN=irrelevant",
             "-keyout",
@@ -282,12 +283,11 @@ async fn callback_requires_client_certificate() -> io::Result<()> {
     let ca = CertificateDer::from_pem_file(pki.0.join("ca.pem")).map_err(io::Error::other)?;
     let mut roots = RootCertStore::empty();
     roots.add(ca).map_err(io::Error::other)?;
-    let client =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+    let client = ClientConfig::builder_with_provider(Arc::new(lo_tls_policy::crypto_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(io::Error::other)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let client = TlsConnector::from(Arc::new(client));
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let tcp = TcpStream::connect(listener.local_addr()?).await?;

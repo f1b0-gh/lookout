@@ -70,6 +70,9 @@ impl CatalogConfiguration {
     /// pool into a worker whose creator may be parked during a source fence.
     pub fn connect(&self) -> Result<CatalogReader, Error> {
         let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(
+                lo_https::public_roots(&[]).map_err(|_| Error::Configuration)?,
+            )
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .referer(false)

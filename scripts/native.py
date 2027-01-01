@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Use Lookout's pinned Rust with the GNAP native OpenSSL environment."""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -33,11 +34,16 @@ packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
 
 
 def checkout(name, package, fetch):
-    """Only use the upstream revision identified by the locked Git dependency."""
-    revision = pins[name]
-    sources = [p.get("source") for p in packages if p["name"] == package]
-    expected = f"git+https://github.com/f1b0-gh/{name}.git?rev={revision}#{revision}"
-    if sources != [expected]:
+    """Bind each tool checkout to one reviewed private release."""
+    pin = pins[name]
+    revision = pin["revision"]
+    expected = ("sparse+https://git.logusoperandi.org/api/packages/ops/cargo/",
+                pin["version"], pin["sha256"])
+    selected = [(p.get("source"), p.get("version"), p.get("checksum"))
+                for p in packages if p["name"] == package]
+    if (selected != [expected] or not re.fullmatch(r"[a-f0-9]{40}", revision)
+            or not re.fullmatch(r"[a-f0-9]{64}", pin["sha256"])
+            or not pin["version"].endswith("+lo.g" + revision[:12])):
         sys.exit(f"Check the {name} revision against the locked {package} package")
     directory = run / name
     if fetch and not directory.exists():

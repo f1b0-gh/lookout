@@ -1,4 +1,4 @@
-"""Use the build scripts matching the pinned GNAP Git dependency."""
+"""Use the build scripts matching the pinned GNAP registry package."""
 import os
 from pathlib import Path
 import shutil
@@ -26,10 +26,20 @@ class NativeSetup(unittest.TestCase):
             subprocess.run(['git', '-c', 'user.name=Lookout', '-c', 'user.email=test@example.test',
                             'commit', '-qm', 'Fixture', '--no-gpg-sign'], cwd=upstream, check=True)
             revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=upstream, text=True).strip()
-            (run / 'Cargo.toml').write_text(f'[workspace.metadata.native]\ngnap = "{revision}"\n')
+            version = f'0.1.1+lo.g{revision[:12]}'
+            checksum = 'a' * 64
+            (run / 'Cargo.toml').write_text(
+                f'[workspace.metadata.native.gnap]\nrevision = "{revision}"\n'
+                f'version = "{version}"\nsha256 = "{checksum}"\n'
+            )
             shutil.copy(ROOT / 'rust-toolchain.toml', run)
             lock = run / 'Cargo.lock'
-            lock.write_text(f'[[package]]\nname="lo-gnap-host"\nsource="git+https://github.com/f1b0-gh/gnap.git?rev={revision}#{revision}"\n')
+            entry = (
+                f'[[package]]\nname="lo-gnap-host"\nversion="{version}"\n'
+                f'checksum="{checksum}"\n'
+                'source="sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"\n'
+            )
+            lock.write_text(entry)
             (run / 'scripts').mkdir()
             wrapper = shutil.copy(ROOT / 'scripts/native.py', run / 'scripts')
             environment = dict(os.environ, CARGO_TARGET_DIR=str(run / 'target'), PYTHONDONTWRITEBYTECODE='1')
@@ -42,9 +52,13 @@ class NativeSetup(unittest.TestCase):
             toolchain = (run / 'rust-toolchain.toml').read_text()
             channel = tomllib.loads(toolchain)['toolchain']['channel']
             self.assertTrue(invoke('rustc', '--version').stdout.startswith(f'rustc {channel} '))
-            lock.write_text(lock.read_text().replace('f1b0-gh/gnap.git', 'other/gnap.git'))
-            self.assertIn('locked lo-gnap-host', invoke('setup').stderr)
-            lock.write_text(lock.read_text().replace('other/gnap.git', 'f1b0-gh/gnap.git'))
+            for mismatch in (entry.replace('ops/cargo/', 'other/cargo/'),
+                             entry.replace(checksum, 'b' * 64),
+                             entry.replace(revision[:12], '000000000000'),
+                             entry.replace('0.1.1+', '0.1.2+'), entry + entry):
+                lock.write_text(mismatch)
+                self.assertIn('locked lo-gnap-host', invoke('setup').stderr)
+            lock.write_text(entry)
             self.assertNotEqual(invoke('setup', 'extra').returncode, 0)
             (scripts / 'setup-dev').write_text('#!/bin/sh\nexit 0\n')
             self.assertIn('Unexpected gnap checkout', invoke('setup').stderr)

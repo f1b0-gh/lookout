@@ -219,7 +219,7 @@ async fn test_authority() -> (
         STANDARD.encode(cert.der())
     );
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        lo_tls_policy::crypto_provider(),
     ))
     .with_protocol_versions(&[&rustls::version::TLS13])
     .unwrap()

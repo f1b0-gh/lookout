@@ -13,7 +13,7 @@ from their own browser. The [local demo](DEMO.md) stays on loopback.
    internal HTTP listener and PostgreSQL on loopback.
 2. Provision a browser-trusted certificate whose DNS subject alternative names
    include that exact name. The [TLS profile](../crates/lookout-server/TLS.md)
-   uses TLS 1.3, P-384 keys and ECDSA with SHA-384 throughout the presented
+   requires TLS 1.3 with X25519MLKEM768, P-384 keys and ECDSA with SHA-384 throughout the presented
    chain. A wildcard alone will fail startup. For a test CA, use the issuance
    command in that guide with `--dns lookout.team.example` and trust the
    public root on each client.

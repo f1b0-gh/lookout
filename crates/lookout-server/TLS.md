@@ -131,4 +131,19 @@ PYTHONDONTWRITEBYTECODE=1 LOOKOUT_RUN="$LOOKOUT_RUN" \
   python3 -m unittest discover -s scripts/tests -p test_tls.py -v
 ```
 
-Lookout HTTPS uses TLS 1.3, ECDHE P-384 and ECDSA P-384/SHA-384. For an existing debug deployment, generate a new CA and server credentials, distribute the new public trust anchor and switch the server and clients together.
+Lookout HTTPS uses TLS 1.3, X25519MLKEM768 and ECDSA P-384/SHA-384. Check that the browser offers the hybrid group before switching. The hunt callback uses the same hybrid group and requires mutual authentication. For an existing debug deployment, generate a new CA and server credentials, distribute the new public trust anchor and switch the server and clients together.
+
+## Diagnose a failed sign-in after rotation
+
+Test the browser to Lookout, Lookout to the authorization server, and the
+return callback separately. A `NoKxGroupsInCommon` error occurs before HTTP
+or a GNAP decision. Check both endpoints and each intermediate TLS proxy.
+P-384 is the signing key for the certificate. A gateway restricted to P-384
+**key exchange** still blocks the browser flow.
+
+Test a new session with the registered hostname and trusted leaf. Repeat
+against a controlled endpoint offering only standalone key exchange. The
+first test must complete the original flow and reuse its token on a repeated
+return. The second must end before a token or authorization header is sent.
+Keep the route closed if either observation is missing. Do not retry with
+certificate checks disabled.
