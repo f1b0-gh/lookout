@@ -6,7 +6,7 @@ The Linux demo runs on loopback with two browser profiles. To share case links
 across machines, use the [private-network deployment](docs/PRIVATE-NETWORK.md).
 See [how Lookout checks a handoff](ARCHITECTURE.md#follow-a-handoff).
 
-Build from [the current main branch](https://github.com/f1b0-gh/lookout/tree/main).
+Build from the [reviewed source](https://github.com/f1b0-gh/lookout/tree/5a018f586b68c4bd3fbdecf6f475f8f8bf8e4450) for the hybrid TLS instructions.
 Record the checkout with `git rev-parse HEAD` before building. The server requires
 [GitHub and Gitea access](#development-and-access) and a configured ledger.
 
