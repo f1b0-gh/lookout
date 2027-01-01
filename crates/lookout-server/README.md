@@ -205,6 +205,67 @@ against the same local state. HTTPS admits at most 32 connections, with a 5-seco
 handshake and 50-second connection deadline; the API keeps its existing stricter
 request, grant, body and database limits.
 
+## Browser signing keys
+
+Before `init`, add the intended analysts to `lookout.actor` with their
+exact OIDC issuer and subject. The runtime role needs read access to that
+table. Initialization provisions a separate LO application key for each
+active actor of the configured issuer. The server keeps custody of these
+keys. No browser supplies a signing key or chooses another user's key.
+A missing assignment denies access, even if a policy would otherwise allow it.
+
+For an existing installation with the old shared key, or after adding
+actors, stop the host and use the same private configuration and database.
+Keep the original authority, ledger and database intact.
+
+```sh
+server="$CARGO_TARGET_DIR/release/lookout-server"
+python3 scripts/native.py "$server" provision-users /absolute/private/config.json
+python3 scripts/native.py "$server" serve /absolute/private/config.json
+```
+
+The [provisioning command](src/state/users.rs) takes the exclusive owner
+lock and adds missing keys. It preserves existing assignments and the
+original seven-day trust deadline. It does not rotate keys, revoke grants,
+or change policy or team membership. Disable an actor and withdraw access
+through the existing policy and authorization controls. Keep the roster
+within 4,096 retained identities. Each new group contains at most 16 keys.
+Provisioning work grows with the number of groups.
+
+Protect and back up the complete `<state>/browser-keys/` directory with
+`authority.json`. Its files contain private signing seeds. If a previously
+enrolled roster is lost, restore it from trusted backup. A changed or
+incomplete roster prevents startup. Inspect an interrupted installation
+before retrying.
+
+### Verify browser signing keys
+
+Use the [native test environment](../../.github/workflows/checks.yml)
+with a private `LOOKOUT_RUN`, `CARGO_TARGET_DIR` and the pinned
+`LO_LEDGER_NODE`. From the repository root, run
+
+```sh
+python3 scripts/native.py cargo test --locked -p lookout-access --lib grant_spacing
+python3 scripts/native.py cargo test --locked -p lookout-server --bin lookout-server \
+  --features grant-index,demo-ledger state::users::tests -- --test-threads=1
+```
+
+The first test suite controls the clock. The [signed fixture](src/state/users/tests.rs)
+uses a loopback OIDC issuer and six ledger processes. It reopens the roster,
+checks the two token key IDs and rejects cross-user and cross-session use.
+The elapsed grant time excludes key generation.
+
+The separate PostgreSQL test reads a disposable local database. Set
+`LOOKOUT_ROSTER_TEST_DATABASE_URL` to its private connection string. Populate
+`lookout.actor` with active `alice` and disabled `bob` at
+`http://127.0.0.1:4450/realms/lookout` and active `carol` at another issuer.
+Use an otherwise empty actor table. Run
+
+```sh
+python3 scripts/native.py cargo test --locked -p lookout-server --bin lookout-server \
+  --features grant-index,demo-ledger state::users::tests::provision_from_postgres -- --ignored --exact
+```
+
 ## Deployment verification
 
 The opt-in `web/tests/local-backend.mjs` uses a real local Keycloak registration

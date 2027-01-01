@@ -15,6 +15,14 @@ owner identity and a GNAP authority on a dedicated VSR stream. The
 selection and retention of original authority. A storage root names local
 custody. The replicated database lives on separate voters.
 
+[Browser enrollment](src/state/users.rs) reads the active PostgreSQL
+actor roster for the configured issuer at provisioning time. It assigns
+each subject an independent ML-DSA-44 application key and anchors up to
+16 bindings per LO controller. Each keyset has its own private redirect
+allowlist. The groups share the original GNAP store, token issuer,
+policy and request limits. The private roster pins each group file by
+digest and binds the deployment authority and issuer.
+
 Serving takes the local owner lock and checks retained trust and deadlines.
 The GNAP client reopens only the pinned namespace. A lost quorum or
 failed identity check stops the affected operation. Preserve partial

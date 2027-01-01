@@ -59,3 +59,10 @@ x509-parser = { version = "=0.16.0", default-features = false }
 [dev-dependencies]
 lo-gnap-db = { workspace = true, features = ["ledger-test-support"] }
 rcgen.workspace = true
+bytes = "=1.12.1"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.12.0", features = ["server", "http1"] }
+hyper-util = { version = "=0.1.21", features = ["tokio"] }
+ring = "=0.17.14"
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
+http = "=1.5.0"

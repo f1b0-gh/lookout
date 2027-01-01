@@ -7,6 +7,7 @@ import tempfile
 import shutil
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -150,6 +151,36 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(updated['source'], original['source'])
         self.assertIn('case.status', updated['actions'])
         self.assertEqual(self.demo.manifest_at(run)['server_sha256'], self.demo.pin_file(server))
+
+    def test_provision_users_restores_database_and_pins_server_only_on_success(self):
+        run = self.path
+        server = run / 'host'
+        server.write_bytes(b'local test binary identity')
+        server.chmod(0o700)
+        self.demo.write_new(run / 'operator.lock', b'')
+        manifest = dict(version=1, run=str(run), state='ready', issuer='issuer', origin='origin',
+                        token='b' * 32, server='old', containers={'database': {'id': 'db'}, 'identity': {}})
+        self.demo.write_new(run / 'demo.json', manifest)
+        self.demo.write_new(run / 'config.json', dict(
+            state=str(run / 'state'), database_file=str(run / 'database.txt'),
+            origin='origin', issuer='issuer', resource='lookout:demo'))
+        database = {'Id': 'db', 'State': {'Running': False}}
+        with (mock.patch.object(self.demo, 'container', return_value=database),
+              mock.patch.object(self.demo, 'docker') as docker,
+              mock.patch.object(self.demo, 'native_once') as native):
+            native.side_effect = self.demo.Refused('missing signing state')
+            with self.assertRaises(self.demo.Refused):
+                self.demo.provision_users(run, server)
+            self.assertEqual(self.demo.manifest_at(run), manifest)
+            docker.assert_called_with('stop', 'db')
+            native.side_effect = None
+            database['State']['Running'] = True
+            docker.reset_mock()
+            self.demo.provision_users(run, server)
+            self.assertEqual(native.call_args.args[2], 'provision-users')
+            self.assertEqual(docker.call_count, 1)
+            self.assertEqual(docker.call_args.args[0], 'exec')
+            self.assertEqual(self.demo.manifest_at(run)['server_sha256'], self.demo.pin_file(server))
 
     def test_actual_nickel_contract_rejects_unknown_and_noninteger_ports(self):
         nickel = os.environ.get('NICKEL', shutil.which('nickel'))

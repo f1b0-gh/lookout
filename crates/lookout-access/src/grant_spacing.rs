@@ -8,7 +8,7 @@ use std::{
 };
 
 const GAP: Duration = Duration::from_secs(5);
-const MAX_SIGNERS: usize = 4096;
+pub const MAX_BROWSER_SIGNERS: usize = 4096;
 static STARTS: LazyLock<GrantSpacing> = LazyLock::new(GrantSpacing::default);
 
 struct Slot {
@@ -46,7 +46,7 @@ impl GrantSpacing {
                 retry_after: remaining.max(Duration::from_secs(1)),
             });
         }
-        if slots.len() >= MAX_SIGNERS {
+        if slots.len() >= MAX_BROWSER_SIGNERS {
             return Err(Error::Unavailable);
         }
         slots.insert(

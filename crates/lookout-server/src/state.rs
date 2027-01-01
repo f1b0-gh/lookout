@@ -77,6 +77,7 @@ pub(crate) fn event(
 }
 pub async fn init(config: &Config) -> Result<()> {
     crate::placement::endpoint(&config.state.join("gnap"))?;
+    let subjects = users::active_subjects(config).await?;
     // No automatic repair of partial provisioning: retain it for operator inspection.
     crate::config::private_directory(
         config
@@ -101,48 +102,15 @@ pub async fn init(config: &Config) -> Result<()> {
         &config.state.join("authority.json"),
         &serde_json::to_vec(&material)?,
     )?;
+    users::install(config, &material, subjects)?;
     write_new(&config.state.join("owner.lock"), b"")?;
     Ok(())
 }
 pub(crate) fn generate(origin: &str, resource: &str, now: u64, expires: u64) -> Result<Material> {
-    let mut rng = ChaCha20Rng::from_seed(seed()?);
-    let mut first = SlhDsaShake128sKey::generate(&mut rng);
-    let mut second = SlhDsaShake128sKey::generate(&mut rng);
-    let third = SlhDsaShake128sKey::generate(&mut rng);
-    let inception = first
-        .sign_event(&event(
-            0,
-            [0; 32],
-            first.key_digest(),
-            second.key_digest(),
-            [0; 32],
-        ))
-        .map_err(NativeError::Sign)?;
-    let decoded = decode_event(&inception).map_err(NativeError::Decode)?;
-    let aid = decoded.inception_aid().ok_or(NativeError::NotInception)?;
     let application_seed = seed()?;
-    let key = MlDsa44Key::from_seed(&application_seed);
-    let domain = format!("hsig-lo-http-v1:{}", origin);
-    let binding = Binding::new(
-        aid,
-        Purpose::Application,
-        domain.as_bytes(),
-        0,
-        now,
-        expires,
-        key.public_key(),
-    )?;
-    let mut keyset = KeySet::new(aid);
-    keyset.grant(binding.clone())?;
-    let anchor = second
-        .sign_event(&event(
-            1,
-            decoded.said(),
-            second.key_digest(),
-            third.key_digest(),
-            keyset.commitment(),
-        ))
-        .map_err(NativeError::Sign)?;
+    let (keyset, [inception, anchor]) = anchored_keys(origin, now, expires, &[application_seed])?;
+    let aid = keyset.aid();
+    let binding = application_binding(origin, aid, now, expires, &application_seed)?;
     let head = decode_event(&anchor).map_err(NativeError::Decode)?.said();
     Ok(Material {
         origin: origin.to_owned(),
@@ -160,8 +128,69 @@ pub(crate) fn generate(origin: &str, resource: &str, now: u64, expires: u64) -> 
         expires,
     })
 }
+fn application_binding(
+    origin: &str,
+    aid: lo_kernel::Aid,
+    now: u64,
+    expires: u64,
+    application_seed: &[u8; 32],
+) -> Result<Binding> {
+    let key = MlDsa44Key::from_seed(application_seed);
+    let domain = format!("hsig-lo-http-v1:{}", origin);
+    Ok(Binding::new(
+        aid,
+        Purpose::Application,
+        domain.as_bytes(),
+        0,
+        now,
+        expires,
+        key.public_key(),
+    )?)
+}
+
+fn anchored_keys(
+    origin: &str,
+    now: u64,
+    expires: u64,
+    seeds: &[[u8; 32]],
+) -> Result<(KeySet, [Vec<u8>; 2])> {
+    if seeds.is_empty() || seeds.len() > lo_appkey::MAX_SLOTS {
+        return Err("invalid application key count".into());
+    }
+    let mut rng = ChaCha20Rng::from_seed(seed()?);
+    let mut first = SlhDsaShake128sKey::generate(&mut rng);
+    let mut second = SlhDsaShake128sKey::generate(&mut rng);
+    let third = SlhDsaShake128sKey::generate(&mut rng);
+    let inception = first
+        .sign_event(&event(
+            0,
+            [0; 32],
+            first.key_digest(),
+            second.key_digest(),
+            [0; 32],
+        ))
+        .map_err(NativeError::Sign)?;
+    let decoded = decode_event(&inception).map_err(NativeError::Decode)?;
+    let aid = decoded.inception_aid().ok_or(NativeError::NotInception)?;
+    let mut keyset = KeySet::new(aid);
+    for seed in seeds {
+        keyset.grant(application_binding(origin, aid, now, expires, seed)?)?;
+    }
+    let anchor = second
+        .sign_event(&event(
+            1,
+            decoded.said(),
+            second.key_digest(),
+            third.key_digest(),
+            keyset.commitment(),
+        ))
+        .map_err(NativeError::Sign)?;
+    Ok((keyset, [inception, anchor]))
+}
+
 pub(crate) mod demo_control;
 mod demo_oidc;
+pub(crate) mod users;
 impl Material {
     pub fn load(config: &Config) -> Result<Self> {
         let value: Self =
@@ -220,40 +249,6 @@ impl Material {
             origin,
             "lookout-local",
             origin,
-        )?)
-    }
-    pub fn host(
-        self,
-        config: &Config,
-        server: lo_gnap_as::Server,
-        auth: Arc<lookout_auth::BrowserAuth>,
-        policy: lo_gnap_policy::SharedPolicy,
-        replay: Arc<GnapStore>,
-    ) -> Result<Arc<lookout_access::Host>> {
-        let signer =
-            lo_gnap_client::SoftwareSigner::from_seed(&self.application_seed, &self.binding)?;
-        let server = lookout_access::browser_server(server, &signer)?;
-        Ok(lookout_access::Host::new(
-            lookout_access::Config {
-                resource_origin: config.origin.clone(),
-                resource: config.resource.clone(),
-            },
-            lookout_access::Owners {
-                server,
-                auth,
-                policy,
-                signer,
-                keyset: KeySet::decode(&self.keyset)?,
-                events: self.events,
-                checkpoint: lo_sig_appkey::TrustedCheckpoint {
-                    aid: lo_kernel::Aid(self.aid),
-                    head: (Sn(1), self.head),
-                    observed_at: self.issued,
-                    valid_until: self.expires,
-                },
-                replay,
-                clock: Arc::new(lo_gnap_db::SystemClock),
-            },
         )?)
     }
 }
