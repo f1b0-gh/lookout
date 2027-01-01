@@ -184,7 +184,7 @@ impl Material {
         let clock = Arc::new(lo_gnap_db::SystemClock);
         let opts = lo_gnap_db::StoreOptions::default();
         let admission = lo_gnap_db::Admission::default();
-        Ok(if provision {
+        let store = if provision {
             GnapStore::provision_ledger(
                 "lookout-local",
                 endpoint,
@@ -206,7 +206,13 @@ impl Material {
                 self.owner,
             )
             .await?
-        })
+        };
+        #[cfg(feature = "grant-index")]
+        if !provision {
+            let directory = index_directory(&root)?;
+            return Ok(store.with_ledger_index(&directory).await?);
+        }
+        Ok(store)
     }
     pub fn issuer(&self, origin: &str) -> Result<lo_gnap_jwt::native::JwtIssuer> {
         Ok(lo_gnap_jwt::native::JwtIssuer::from_seed(
@@ -250,4 +256,46 @@ impl Material {
             },
         )?)
     }
+}
+
+/// Keep the rebuildable projection separate from the authority material.
+#[cfg(feature = "grant-index")]
+fn index_directory(root: &Path) -> Result<std::path::PathBuf> {
+    let directory = root.join("index");
+    match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    crate::config::private_directory(&directory)?;
+    match std::fs::symlink_metadata(directory.join("rows.redb")) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(std::io::Error::other("expected an ordinary grant index file").into());
+        }
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    Ok(directory)
+}
+
+#[cfg(all(test, feature = "grant-index"))]
+#[test]
+fn grant_index_reopens_privately_and_rejects_redirects() {
+    use std::os::unix::fs::symlink;
+
+    let root = std::env::temp_dir().join(format!("lookout-index-{}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&root)
+        .unwrap();
+    let dir = index_directory(&root).unwrap();
+    assert_eq!(dir, index_directory(&root).unwrap());
+    symlink(root.join("other"), dir.join("rows.redb")).unwrap();
+    assert!(index_directory(&root).is_err());
+    std::fs::remove_file(dir.join("rows.redb")).unwrap();
+    std::fs::remove_dir(&dir).unwrap();
+    symlink(&root, &dir).unwrap();
+    assert!(index_directory(&root).is_err());
+    std::fs::remove_file(dir).unwrap();
+    std::fs::remove_dir(root).unwrap();
 }

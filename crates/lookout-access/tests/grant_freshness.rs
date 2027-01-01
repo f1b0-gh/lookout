@@ -83,7 +83,7 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
                     )
                     .await?,
             );
-            let server = Arc::new(lo_gnap_as::Server::new(
+            let server = lo_gnap_as::Server::new(
                 lo_gnap_as::ServerConfig {
                     origin: "https://as.example".into(),
                     grant_lifetime: 120,
@@ -99,7 +99,12 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
                     "https://client.example",
                 )?,
                 clock.clone(),
-            )?);
+            )?;
+            let signer =
+                lo_gnap_client::SoftwareSigner::from_seed(&[0x71; 32], &material.binding.encode())?;
+            // Use the host's immediate redirect for this one trusted signer.
+            // Separate grants still observe the per-signer start limit.
+            let server = lookout_access::browser_server(server, &signer)?;
             let host = Host::new(
                 Config {
                     resource_origin: "https://client.example".into(),
@@ -109,10 +114,7 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
                     server,
                     auth: auth.clone(),
                     policy: policy_owner.clone(),
-                    signer: lo_gnap_client::SoftwareSigner::from_seed(
-                        &[0x71; 32],
-                        &material.binding.encode(),
-                    )?,
+                    signer,
                     keyset: material.set,
                     events: material.kel,
                     checkpoint: material.checkpoint,
@@ -144,8 +146,10 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
                 .as_u64()
                 .ok_or("missing second ceiling")?;
             clock.offset.fetch_add(20, Ordering::SeqCst);
-            // Approximately fifteen token seconds remain, while the earlier second
-            // request remains live under its own original thirty-second proof.
+            // Moving the fixture's policy clock does not advance the monotonic
+            // grant limiter. Pace this shared signer on the test client side.
+            // The second request remains live under its own original proof.
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let third = host
                 .admit_cached(&alice, &mut cache, "POST", path, b"third".to_vec())
                 .await?;
@@ -168,6 +172,7 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
             // Reuse the same token when that independent ceiling is the limit.
             let short = signin(&auth, &clock, 40).await?;
             let mut short_cache = None;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let short_first = host
                 .admit_cached(
                     &short,
@@ -227,6 +232,7 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
             assert!(cache.is_none());
             policy_owner.replace(policy(3, true)?, clock.now()?)?;
             assert!(matches!(third.check(), Err(Error::StalePolicy)));
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let current = host
                 .admit_cached(&alice, &mut cache, "POST", path, b"current".to_vec())
                 .await?;

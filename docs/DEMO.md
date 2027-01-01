@@ -14,9 +14,8 @@ application root. The demo inherits this setting. It does not create,
 stop or delete voter disks. Use a fresh stream for each new run.
 
 - GitHub read access to `f1b0-gh/gnap` for the guarded database and native
-  build scripts and to `f1b0-gh/lo-commons` for the ledger test executable.
-  The [workspace](../Cargo.toml) pins the database and its four shared
-  libraries together. The build scripts follow the host package revision
+  build scripts and to `f1b0-gh/lo-commons` for the ledger client and test executable.
+  The [workspace](../Cargo.toml) pins the GNAP libraries together. The build scripts follow the host package revision
   recorded in [Cargo.lock](../Cargo.lock).
 - A checkout of Lookout and read access to the private Gitea `ops` Cargo
   registry for the packages in [Cargo.lock](../Cargo.lock). The checkout
@@ -60,7 +59,7 @@ python3 scripts/web.py run build
 ```
 
 `native.py setup` fetches the pinned GNAP checkout into `$LOOKOUT_RUN/gnap`
-and runs its setup tool. The registry package omits those build scripts.
+and runs its setup tool. Both the scripts and the host use the locked Git revision.
 Subsequent commands check the Git revision and reject local modifications.
 The native guard requires the reviewed binary inputs. Build outputs stay
 in the selected run. A fresh build takes substantial time and disk space.

@@ -656,11 +656,13 @@ fn access_error(e: lookout_access::Error) -> Reply {
     match e {
         lookout_access::Error::Denied => error(403, "denied"),
         lookout_access::Error::StalePolicy => error(409, "authority_changed"),
-        lookout_access::Error::GrantInProgress => {
+        lookout_access::Error::GrantInProgress { retry_after } => {
             let mut reply = error(429, "grant_rate_limited");
             reply.headers.get_or_insert_with(Default::default).insert(
                 http::header::RETRY_AFTER,
-                http::HeaderValue::from_static("5"),
+                http::HeaderValue::from(
+                    retry_after.as_secs() + u64::from(retry_after.subsec_nanos() != 0),
+                ),
             );
             reply
         }

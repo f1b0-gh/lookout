@@ -3,6 +3,7 @@ mod data_policy;
 mod enrolled;
 mod enrolled_io;
 mod grant_spacing;
+mod private_proof;
 pub mod security_events;
 pub use enrolled::{EnrolledGuard, EnrolledLease};
 pub mod io;
@@ -37,7 +38,7 @@ pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
 pub enum Error {
     Denied,
     StalePolicy,
-    GrantInProgress,
+    GrantInProgress { retry_after: Duration },
     Invalid,
     Unavailable,
     Protocol(&'static str),
@@ -119,9 +120,9 @@ pub struct Config {
     pub resource: String,
 }
 
-/// Configure the dedicated in-process browser AS before sharing it. Only the
-/// provisioned signer can finish a redirect immediately after consent. GNAP
-/// still verifies the proof, interaction reference and single-use continuation.
+/// A private, signed, redirect-only flow has a verified completion signal
+/// and cannot poll. Only this known signer gets explicit wait=0 (RFC 9635
+/// §3.1). All other clients keep the server default. See docs/IMPLEMENTATION.md.
 pub fn browser_server(
     server: lo_gnap_as::Server,
     signer: &lo_gnap_client::SoftwareSigner,
@@ -147,7 +148,6 @@ pub struct Host {
     owners: Owners,
     identity: Arc<()>,
     openings: tokio::sync::Semaphore,
-    spacing: grant_spacing::GrantSpacing,
     hunt_proof_seconds: std::sync::atomic::AtomicU64,
 }
 /// Server-side only. Neither browser JSON nor historical evidence can create a grant.
@@ -226,7 +226,6 @@ impl Host {
             owners,
             identity: Arc::new(()),
             openings: tokio::sync::Semaphore::new(16),
-            spacing: grant_spacing::GrantSpacing::default(),
             hunt_proof_seconds: std::sync::atomic::AtomicU64::new(0),
         }))
     }
@@ -293,19 +292,30 @@ impl Host {
     /// No response/remediation or third-party delegation is consented here.
     /// The canonical OIDC session is checked again after every protocol wait.
     pub async fn open(&self, session: &Session) -> Result<SessionGrant> {
-        let current = self.current_session(session)?;
-        let mut reservation = self.spacing.reserve(current.identity().principal())?;
-        // A cooldown must not tie up an authorization server permit. open_inner
-        // checks the original session and policy again after this wait.
-        reservation.wait().await;
         let _permit = self
             .openings
             .try_acquire()
             .map_err(|_| Error::Unavailable)?;
-        reservation.start();
-        tokio::time::timeout(Duration::from_secs(30), boxed(|| self.open_inner(session)))
+        // This is one private, sequential exchange with the in-process AS.
+        // No intermediate reply leaves this future. Resource admission and
+        // every protected write run outside the grant preparation scope.
+        let work = self
+            .owners
+            .replay
+            .prepare_grant(boxed(|| self.open_inner(session)));
+        let grant = tokio::time::timeout(Duration::from_secs(30), work)
             .await
             .map_err(|_| Error::Unavailable)?
+            .map_err(|_| Error::Unavailable)??;
+        // A final confirmation can outlive the session or the policy used
+        // to issue the token. Check both again before returning the flow.
+        self.current_session(&grant.session)?;
+        self.snapshot(Some(&grant.policy_version))?;
+        let now = self.now()?;
+        if grant.token_expires_at.is_some_and(|until| now >= until) {
+            return Err(Error::Denied);
+        }
+        Ok(grant)
     }
     async fn open_inner(&self, session: &Session) -> Result<SessionGrant> {
         let session = self.current_session(session)?;
@@ -333,6 +343,9 @@ impl Host {
         if actions.is_empty() {
             return Err(Error::Denied);
         }
+        // Refused local policy checks never initiate a grant. Reserve before
+        // constructing or signing the initial request, outside all ledger I/O.
+        let _reservation = grant_spacing::start(&self.owners.signer)?;
         let rights: Vec<_> = actions
             .iter()
             .map(|a| Access::Reference(a.name().into()))
@@ -363,16 +376,27 @@ impl Host {
             .await?;
         self.current_session(&session)?;
         self.snapshot(Some(snapshot.version()))?;
+        // Measure the full advertised interval from receipt, even when
+        // the authority clock crosses an integer-second boundary during consent.
+        let received_at = self.now()?;
+        let received = tokio::time::Instant::now();
         let Event::Interaction {
             presentation,
             not_before,
             ..
         } = flow
-            .receive(reply.status, &reply.body, self.now()?)
+            .receive(reply.status, &reply.body, received_at)
             .map_err(|_| Error::Protocol("initial response"))?
         else {
             return Err(Error::Denied);
         };
+        let delay = not_before
+            .checked_sub(received_at)
+            .ok_or(Error::Unavailable)?;
+        if delay > 30 {
+            return Err(Error::Unavailable);
+        }
+        let resume_at = received + Duration::from_secs(delay);
         let redirect = presentation
             .redirect
             .ok_or(Error::Protocol("interaction redirect"))?;
@@ -408,12 +432,8 @@ impl Host {
         })
         .await
         .map_err(|_| Error::Protocol("consent"))?;
-        let delay = not_before.saturating_sub(self.now()?);
-        if delay > 30 {
-            return Err(Error::Unavailable);
-        }
-        if delay > 0 {
-            tokio::time::sleep(Duration::from_secs(delay)).await;
+        if tokio::time::Instant::now() < resume_at {
+            tokio::time::sleep_until(resume_at).await;
         }
         self.current_session(&session)?;
         self.snapshot(Some(snapshot.version()))?;
@@ -454,8 +474,16 @@ impl Host {
             .min(request.valid_until())
             .min(self.owners.signer.binding().not_after())
             .min(self.owners.checkpoint.valid_until);
+        let nonce = random()?;
+        let key = self.owners.signer.key_id();
+        let replay = private_proof::PrivateProof {
+            store: &self.owners.replay,
+            key: &key,
+            nonce: nonce.expose(),
+            used: Default::default(),
+        };
         let signed = request
-            .sign(&self.owners.signer, now, expires, random()?.expose())
+            .sign(&self.owners.signer, now, expires, nonce.expose())
             .map_err(|_| Error::Protocol("sign request"))?;
         let events: Vec<_> = self.owners.events.iter().map(Vec::as_slice).collect();
         let clock = SignatureClock(self.owners.clock.as_ref());
@@ -472,7 +500,7 @@ impl Host {
                     }),
                 },
                 clock: &clock,
-                replay: self.owners.replay.as_ref(),
+                replay: &replay,
             },
         )
         .await
@@ -483,10 +511,16 @@ impl Host {
         Ok(proof)
     }
     async fn dispatch(&self, request: PreparedRequest) -> Result<lo_gnap_as::HttpReply> {
-        let proof = self.authenticate(request, REQUEST_PROOF_SECONDS).await?;
-        boxed(|| self.owners.server.dispatch(&proof))
+        self.owners
+            .replay
+            .signed_grant_step(async {
+                let proof = self.authenticate(request, REQUEST_PROOF_SECONDS).await?;
+                boxed(|| self.owners.server.dispatch(&proof))
+                    .await
+                    .map_err(|_| Error::Protocol("authorization server"))
+            })
             .await
-            .map_err(|_| Error::Protocol("authorization server"))
+            .map_err(|_| Error::Unavailable)?
     }
     /// Admit a new incoming request with a sufficiently fresh cached token.
     /// This is never a retry of a Lease: replacement precedes its resource proof.
@@ -499,6 +533,7 @@ impl Host {
         path: &str,
         body: Vec<u8>,
     ) -> Result<Lease> {
+        let mut outside_grant = false;
         let result = async {
             let action = route(method, path)?;
             if body.len() > 65536 || (method == "GET" && !body.is_empty()) {
@@ -516,6 +551,17 @@ impl Host {
                 *cached = None;
                 *cached = Some(self.open(caller).await?);
             }
+            // The grant is current and belongs to this caller. A request
+            // outside its scope cannot consume it or force another grant.
+            if !cached
+                .as_ref()
+                .ok_or(Error::Unavailable)?
+                .actions
+                .contains(&action)
+            {
+                outside_grant = true;
+                return Err(Error::Denied);
+            }
             self.admit(
                 caller,
                 cached.as_mut().ok_or(Error::Unavailable)?,
@@ -526,7 +572,7 @@ impl Host {
             .await
         }
         .await;
-        if result.is_err() {
+        if result.is_err() && !outside_grant {
             // Preserve the refusal. Only a later incoming request may obtain
             // fresh authority; this request is never replayed after admission.
             *cached = None;
@@ -615,23 +661,32 @@ impl Host {
                 self.now()?,
             )
             .map_err(|_| Error::Denied)?;
-        let proof = self
-            .authenticate(request, self.proof_seconds(action))
-            .await?;
+        let authorization = self
+            .owners
+            .replay
+            .signed_resource_step(async {
+                let proof = self
+                    .authenticate(request, self.proof_seconds(action))
+                    .await?;
+                self.current_session(&session)?;
+                self.snapshot(Some(&grant.policy_version))?;
+                boxed(|| {
+                    self.owners
+                        .server
+                        .authorize_resource_constrained_guarded_at(
+                            &proof,
+                            vec![Access::Reference(action.name().into())],
+                            &self.config.resource_origin,
+                            None,
+                        )
+                })
+                .await
+                .map_err(|_| Error::Denied)
+            })
+            .await
+            .map_err(|_| Error::Unavailable)??;
         self.current_session(&session)?;
         self.snapshot(Some(&grant.policy_version))?;
-        let authorization = boxed(|| {
-            self.owners
-                .server
-                .authorize_resource_constrained_guarded_at(
-                    &proof,
-                    vec![Access::Reference(action.name().into())],
-                    &self.config.resource_origin,
-                    None,
-                )
-        })
-        .await
-        .map_err(|_| Error::Denied)?;
         let lease = Lease {
             deadline: authorization
                 .valid_until()

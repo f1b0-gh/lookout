@@ -321,3 +321,19 @@ test('a negotiated browser return waits for its callback without polling', async
     assert.deepEqual(app.state.siteGrant, {state:'interaction', redirect, returns_to_app:true});
   } finally { app.dispose(); }
 });
+
+test('a shared signing key refusal offers a delay without starting a site grant or replaying', async t => {
+  let reads = 0;
+  const app = new Workspace(async path => {
+    if (path === '/auth/session') return Response.json(session);
+    assert.equal(path, '/api/alerts');
+    reads++;
+    return Response.json({error:'grant_rate_limited'}, {status:429,headers:{'Retry-After':'3'}});
+  });
+  t.after(() => app.dispose());
+  await app.connect();
+  assert.equal(app.state.notice?.kind, 'info');
+  assert.match(app.state.notice?.message ?? '', /3 seconds/);
+  assert.equal(app.state.siteGrant, null);
+  assert.equal(reads, 1);
+});

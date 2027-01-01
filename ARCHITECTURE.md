@@ -16,6 +16,8 @@ It forwards requests to the loopback HTTP service. Keycloak verifies identity,
 the host holds the session and GNAP checks each operation. PostgreSQL stores
 cases and evidence. Separate [ledger streams](crates/lookout-server/README.md#ledger-placement)
 hold authority state. The browser has no database credentials.
+The [GNAP capacity test](docs/GNAP-CAPACITY.md) measures grant creation,
+first authorization, storage and recovery across independent streams.
 
 ## Who controls a read
 
@@ -87,10 +89,10 @@ the change. The query's UTC window describes when events occurred.
   It rejects exchanges at capacity and logs sampled failure categories.
   A restart invalidates cookies and sessions. The host allows 128 active
   sessions and at most eight per principal.
-- [Grant pacing](crates/lookout-access/src/grant_spacing.rs) applies across
-  sessions for the same issuer and subject on one host. The first grant can
-  start immediately. A subsequent grant waits five seconds after the last
-  attempt ends. Reusing an existing grant still requires a fresh proof and
+- [Grant pacing](crates/lookout-access/src/grant_spacing.rs) allows one new
+  grant start per signing key every five seconds in this process. A busy key
+  returns HTTP 429 with `Retry-After`. The current host provisions one signer
+  shared by its analysts. An existing grant still requires a fresh proof and
   current authorization for each request.
 - [Connection handling](crates/lookout-api/src/connections.rs) bounds concurrent
   tasks, reports failed tasks and backs off after accept errors. Startup

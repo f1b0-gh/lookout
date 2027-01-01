@@ -1,81 +1,72 @@
-//! One new grant at a time across all browser sessions of a principal.
+//! Process-local abuse control for new grants. GNAP continuation deadlines
+//! are enforced independently by the client and authorization server.
 use crate::{Error, Result};
-use lo_gnap_core::Principal;
-use std::{collections::HashMap, sync::Mutex, time::Duration};
-use tokio::time::Instant;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 
 const GAP: Duration = Duration::from_secs(5);
-const MAX_PRINCIPALS: usize = 4096;
-type Key = (String, String);
+const MAX_SIGNERS: usize = 4096;
+static STARTS: LazyLock<GrantSpacing> = LazyLock::new(GrantSpacing::default);
 
-enum State {
-    Reserved,
-    CoolingUntil(Instant),
+struct Slot {
+    next: Instant,
+    active: bool,
 }
 
 #[derive(Default)]
-pub(super) struct GrantSpacing {
-    slots: Mutex<HashMap<Key, State>>,
+struct GrantSpacing {
+    slots: Mutex<HashMap<Vec<u8>, Slot>>,
 }
 
 pub(super) struct Reservation<'a> {
     spacing: &'a GrantSpacing,
-    key: Key,
-    earliest: Option<Instant>,
-    started: bool,
+    key: &'a [u8],
+}
+
+pub(super) fn start(signer: &lo_gnap_client::SoftwareSigner) -> Result<Reservation<'_>> {
+    // Use provisioned public material so aliases for one key share a slot.
+    STARTS.reserve(signer.binding().public_key(), Instant::now)
 }
 
 impl GrantSpacing {
-    pub(super) fn reserve(&self, principal: &Principal) -> Result<Reservation<'_>> {
-        let key = (principal.issuer.clone(), principal.subject.clone());
+    fn reserve<'a>(
+        &'a self,
+        key: &'a [u8],
+        now: impl FnOnce() -> Instant,
+    ) -> Result<Reservation<'a>> {
         let mut slots = self.slots.lock().map_err(|_| Error::Unavailable)?;
-        let now = Instant::now();
-        slots.retain(|_, state| !matches!(state, State::CoolingUntil(t) if *t <= now));
-        let earliest = match slots.get(&key) {
-            Some(State::Reserved) => return Err(Error::GrantInProgress),
-            Some(State::CoolingUntil(t)) => Some(*t),
-            None if slots.len() >= MAX_PRINCIPALS => return Err(Error::Unavailable),
-            None => None,
-        };
-        slots.insert(key.clone(), State::Reserved);
-        Ok(Reservation {
-            spacing: self,
-            key,
-            earliest,
-            started: false,
-        })
-    }
-}
-
-impl Reservation<'_> {
-    pub(super) async fn wait(&self) {
-        if let Some(deadline) = self.earliest {
-            tokio::time::sleep_until(deadline).await;
+        let now = now();
+        slots.retain(|_, slot| slot.active || slot.next > now);
+        if let Some(slot) = slots.get(key) {
+            let remaining = slot.next.saturating_duration_since(now);
+            return Err(Error::GrantInProgress {
+                retry_after: remaining.max(Duration::from_secs(1)),
+            });
         }
-    }
-
-    pub(super) fn start(&mut self) {
-        self.started = true;
+        if slots.len() >= MAX_SIGNERS {
+            return Err(Error::Unavailable);
+        }
+        slots.insert(
+            key.to_vec(),
+            Slot {
+                next: now + GAP,
+                active: true,
+            },
+        );
+        Ok(Reservation { spacing: self, key })
     }
 }
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        // Cancelling a wait preserves the original deadline. Once a grant
-        // starts, even a failed or cancelled attempt earns the full cooldown.
-        let deadline = if self.started {
-            Some(Instant::now() + GAP)
-        } else {
-            self.earliest
-        };
-        if let Ok(mut slots) = self.spacing.slots.lock() {
-            if let Some(t) = deadline {
-                if let Some(slot) = slots.get_mut(&self.key) {
-                    *slot = State::CoolingUntil(t);
-                }
-            } else {
-                slots.remove(&self.key);
-            }
+        // Failure and cancellation release exclusivity without moving the deadline.
+        if let Ok(mut slots) = self.spacing.slots.lock()
+            && let Some(slot) = slots.get_mut(self.key)
+        {
+            slot.active = false;
         }
     }
 }
@@ -84,52 +75,40 @@ impl Drop for Reservation<'_> {
 mod tests {
     use super::*;
 
-    fn principal(issuer: &str, subject: &str) -> Principal {
-        Principal {
-            issuer: issuer.into(),
-            subject: subject.into(),
-        }
+    #[test]
+    fn only_a_second_start_by_the_same_key_is_limited() -> Result<()> {
+        let spacing = GrantSpacing::default();
+        let start = Instant::now();
+        let first = spacing.reserve(b"one", || start)?;
+        let independent = spacing.reserve(b"two", || start)?;
+        let alias = b"one".to_vec();
+        assert!(matches!(
+            spacing.reserve(&alias, || start + GAP),
+            Err(Error::GrantInProgress { .. })
+        ));
+        drop(first);
+        let next = spacing.reserve(&alias, || start + GAP)?;
+        drop(next);
+        drop(independent);
+        let still_cooling = spacing.reserve(b"one", || start + GAP + Duration::from_secs(3));
+        assert!(
+            matches!(still_cooling, Err(Error::GrantInProgress { retry_after }) if retry_after == Duration::from_secs(2))
+        );
+        // A refusal never renews the window. The boundary is inclusive.
+        assert!(spacing.reserve(b"one", || start + GAP * 2).is_ok());
+        Ok(())
     }
 
-    #[tokio::test]
-    async fn spacing_is_per_principal_and_survives_cancellation() -> Result<()> {
+    #[test]
+    fn cancellation_keeps_the_start_deadline() -> Result<()> {
         let spacing = GrantSpacing::default();
-        let alice = principal("one", "alice");
-        let mut first = spacing.reserve(&alice)?;
-        assert!(first.earliest.is_none());
-        first.start();
+        let now = Instant::now();
+        drop(spacing.reserve(b"signer", || now)?);
         assert!(matches!(
-            spacing.reserve(&alice),
-            Err(Error::GrantInProgress)
+            spacing.reserve(b"signer", || now + GAP - Duration::from_nanos(1)),
+            Err(Error::GrantInProgress { .. })
         ));
-        assert!(
-            spacing
-                .reserve(&principal("two", "alice"))?
-                .earliest
-                .is_none()
-        );
-        assert!(
-            spacing
-                .reserve(&principal("one", "bob"))?
-                .earliest
-                .is_none()
-        );
-        let end = Instant::now();
-        drop(first);
-        let cancelled = spacing.reserve(&alice)?;
-        let deadline = cancelled.earliest.ok_or(Error::Invalid)?;
-        assert!(deadline >= end + Duration::from_secs(5));
-        assert!(matches!(
-            spacing.reserve(&alice),
-            Err(Error::GrantInProgress)
-        ));
-        drop(cancelled);
-        let next = spacing.reserve(&alice)?;
-        assert_eq!(next.earliest, Some(deadline));
-        next.wait().await;
-        assert!(Instant::now() >= deadline);
-        drop(next);
-        assert!(spacing.reserve(&alice)?.earliest.is_none());
+        assert!(spacing.reserve(b"signer", || now + GAP).is_ok());
         Ok(())
     }
 }

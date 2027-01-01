@@ -10,10 +10,10 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
-# The registry omits the native build scripts and the test ledger executable.
+# The launcher verifies both source checkouts against the locked Git dependencies.
 [workspace.metadata.native]
-gnap = "1f4c488d5b2bfd255e41b5ffaa8626e5a671bcc9"
-lo-commons = "9c33d201aacd4a924d84c1c8bcdc6892b324dbd8"
+gnap = "7a87326dd683ed4d8b3e3b587e141ab70404af1b"
+lo-commons = "74590b667edb7595a4440b4b54a0e38cee815f52"
 
 [workspace.dependencies]
 lo-control = { version = "=0.1.0", registry = "gitea" }
@@ -43,15 +43,24 @@ lo-sig = { version = "=0.1.1", registry = "gitea" }
 url = "=2.5.9"
 rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 
-# The registry's 0.1.3 build predates OutputFence::reauthorize. Keep its
-# four local GNAP dependencies on the same source so all callers agree on
-# the identities of shared types. The native host stays on its registry pin.
+# The AS, host and database must agree on protocol types. Both GNAP and
+# the policy store use the same ledger endpoint type and voter protocol.
 [patch.gitea]
-lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
-lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
-lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
-lo-gnap-supervisor = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
-lo-gnap-validation = { git = "https://github.com/f1b0-gh/gnap.git", rev = "613cb2ba8b1aae2f58108cfc6589ddc1bd64c584" }
+lo-gnap-as = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-authority = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-binding = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-binding-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-client = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-host = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-http = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-policy = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-supervisor = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-gnap-validation = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-pdp-sdk = { git = "https://github.com/f1b0-gh/gnap.git", rev = "7a87326dd683ed4d8b3e3b587e141ab70404af1b" }
+lo-ledger-vsr = { git = "https://github.com/f1b0-gh/lo-commons.git", rev = "74590b667edb7595a4440b4b54a0e38cee815f52" }
 
 # Match the pinned GNAP host's reviewed dependency graph.
 [patch.crates-io]

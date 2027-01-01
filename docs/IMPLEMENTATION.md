@@ -184,11 +184,31 @@ browser session and current policy. It requests only permitted investigation
 rights, checks the incoming session owns the grant, and retains the exact request
 target and authorization metadata. The embedded authorization server enables
 immediate redirect continuation only for Lookout's own signed client key.
-The host honors any returned wait. Within one host, new grants for the same
-issuer and subject wait five seconds after the previous attempt finishes, even
-on failure or cancellation. The first attempt and valid grant reuse incur no
-delay. Only one attempt may wait or run per principal across browser sessions.
-Restarting the process clears this limit along with browser sessions.
+[RFC 9635 §§3.1 and 5](https://www.rfc-editor.org/rfc/rfc9635.html#section-3.1)
+apply the `wait` interval to continuing an existing grant. Omission means
+five seconds. The host measures the full advertised interval from receipt
+on a monotonic clock, including time spent processing consent. It also
+checks the authority clock. A redirect by itself never cancels a wait. The embedded server
+explicitly uses zero for this allowlisted redirect because it receives a
+verified completion reference after local consent. Regular polling keeps
+the five-second default. The five-second recommendation is a SHOULD NOT
+for shorter intervals. This narrow exception follows
+[RFC 2119 §4](https://www.rfc-editor.org/rfc/rfc2119.html#section-4).
+The signed client cannot poll on this path. It must present the single-use
+interaction reference and bound continuation token after local consent.
+A zero interval would allow excessive polling if used for ordinary pending
+requests, so the server restricts it to the exact key and redirect-only mode.
+
+A separate local abuse limit covers starts of new browser grants. The
+first eligible request starts immediately. Concurrent starts and attempts
+within five seconds of the previous start receive HTTP 429 with
+`grant_rate_limited` and `Retry-After`. Failure and cancellation preserve
+the original deadline. Local policy refusal before signing and reuse of
+a current grant consume no slot. The key is the provisioned signer's public
+material. All sessions using that key share the limit, including different
+OIDC identities. The current server provisions one key per host. Independent
+keys have separate slots. This process-local limit resets on restart and
+cannot coordinate replicas sharing keys.
 
 Original authorization is refreshed before each actual TCP write poll. An
 expired proof or replaced policy cannot extend a lease. Flushing a raw TCP
@@ -521,8 +541,9 @@ For grant and policy tests, [build the matching ledger node](../crates/lookout-s
 and export `LO_LEDGER_NODE`. The authentication crate uses GNAP's native cryptography toolchain. With its
 reviewed native packages installed, the wrapper verifies the host checkout
 from `scripts/native.py fetch-tests` against the locked host package. Cargo
-fetches the database and its shared types separately at the guarded output
-revision pinned in the [workspace](../Cargo.toml).
+uses the same GNAP revision for the host, authorization server and database.
+The ledger test executable matches the Commons revision pinned in the
+[workspace](../Cargo.toml).
 
 ```sh
 python3 scripts/native.py cargo test --release --locked --workspace --all-features --no-fail-fast

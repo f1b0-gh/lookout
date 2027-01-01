@@ -192,7 +192,7 @@ pub async fn check(
     // Provisioning and the earlier grant tests consume wall-clock time. This
     // new query obtains its own grant before admission, like the later groups;
     // no already-admitted request receives an extended or replacement owner.
-    let mut initial_grant = host.open(alice).await?;
+    let mut initial_grant = crate::next_grant(host, alice).await?;
     let grant = &mut initial_grant;
     let parent = enroll_current(&lab, &selected, &mut journal).await?;
     eprintln!("native query: native cohort enrolled");
@@ -308,7 +308,7 @@ pub async fn check(
     )?;
     eprintln!("native query: completed result and receipt verified");
     let original_deadline = lease.work_deadline();
-    let mut fresh_grant = host.open(alice).await?;
+    let mut fresh_grant = crate::next_grant(host, alice).await?;
     let parent = enroll_current(&lab, &selected, &mut journal).await?;
     let grant = &mut fresh_grant;
     assert_eq!(
@@ -368,7 +368,7 @@ pub async fn check(
         !parent.is_closed(),
         "request refusal closed the shared parent"
     );
-    let mut final_grant = host.open(alice).await?;
+    let mut final_grant = crate::next_grant(host, alice).await?;
     let parent = enroll_current(&lab, &selected, &mut journal).await?;
     let survivor = admitted(
         host,
