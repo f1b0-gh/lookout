@@ -138,7 +138,10 @@ impl State {
                         | "outsider"
                         | "incident-operator"
                         | "recovery-operator"
-                ),
+                ) || (cfg!(test)
+                    && subject
+                        .strip_prefix("load-")
+                        .is_some_and(|s| s.len() == 4 && s.bytes().all(|b| b.is_ascii_digit()))),
                 "unknown simulated subject",
             )?;
             let claims = json!({"iss":self.origin,"sub":subject,"aud":"enroll-demo","nonce":get("nonce")?,"iat":now,"exp":now.checked_add(lifetime).ok_or_else(||fail("demo expiry"))?,"auth_time":now.checked_sub(age).ok_or_else(||fail("demo authentication age"))?,"amr":if hardware {vec!["hwk","mfa"]}else{vec!["mfa"]}});

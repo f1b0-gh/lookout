@@ -1,5 +1,5 @@
-//! Offline enrollment of the host's application keys. Only the private roster
-//! associates an OIDC subject with a signing seed. No request can enroll a key.
+//! Operator enrollment of the host's application keys. Only the private roster
+//! associates an OIDC subject with a signing seed. No browser can enroll a key.
 use super::{Material, NativeError, anchored_keys, application_binding, seed};
 use crate::{
     Result,
@@ -66,15 +66,14 @@ fn validate(subjects: &[String], limit: usize) -> Result<()> {
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Index {
-    version: u8,
-    issuer: String,
-    authority: [u8; 32],
-    groups: Vec<String>,
-}
-
+mod roster;
+use roster::Roster;
+mod homes;
+pub(crate) use homes::Stores;
+#[cfg(feature = "grant-index")]
+pub(crate) use homes::ready;
+mod admin;
+pub(crate) use admin::{Admin, command};
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Group {
@@ -157,92 +156,20 @@ impl Group {
     }
 }
 
-fn read(directory: &Path, issuer: &str, material: &Material) -> Result<(Index, Vec<Loaded>)> {
-    private_directory(directory)?;
-    let index: Index = serde_json::from_slice(&private_read(&directory.join(INDEX))?)?;
-    if index.version != 1 || index.issuer != issuer || index.authority != material.aid {
-        return Err("browser signing roster does not match this authority and issuer".into());
-    }
-    let now = lo_gnap_db::SystemClock.now()?;
-    let mut groups = Vec::new();
-    let mut subjects = BTreeSet::new();
-    let mut keys = BTreeSet::new();
-    for digest in &index.groups {
-        if digest.len() != 43
-            || !digest
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
-        {
-            return Err("invalid browser key file reference".into());
-        }
-        let bytes = Zeroizing::new(private_read(&directory.join(format!("{digest}.json")))?);
-        if URL_SAFE_NO_PAD.encode(Sha256::digest(bytes.as_slice())) != *digest {
-            return Err("changed browser key file".into());
-        }
-        let group: Group = serde_json::from_slice(&bytes)?;
-        let loaded = group.load(material, now)?;
-        for (subject, signer) in &loaded.signers {
-            if !subjects.insert(subject.clone())
-                || subjects.len() > lookout_access::MAX_BROWSER_SIGNERS
-                || !keys.insert(signer.binding().public_key().to_vec())
-            {
-                return Err("invalid or duplicate browser signer".into());
-            }
-        }
-        groups.push(loaded);
-    }
-    Ok((index, groups))
-}
-
 pub(super) fn install(config: &Config, material: &Material, subjects: Vec<String>) -> Result<()> {
     let directory = config.state.join(DIRECTORY);
-    validate(&subjects, lookout_access::MAX_BROWSER_SIGNERS)?;
     let existing = directory.try_exists()?;
-    let (mut index, previous) = if existing {
-        read(&directory, &config.issuer, material)?
+    let mut roster = if existing {
+        let roster = Roster::read(config, material)?;
+        roster.groups(config, material)?;
+        roster
     } else {
         fs::DirBuilder::new().mode(0o700).create(&directory)?;
-        (
-            Index {
-                version: 1,
-                issuer: config.issuer.clone(),
-                authority: material.aid,
-                groups: Vec::new(),
-            },
-            Vec::new(),
-        )
+        Roster::default()
     };
-    let known = previous
-        .into_iter()
-        .flat_map(|group| group.signers.into_iter().map(|(subject, _)| subject))
-        .collect::<BTreeSet<_>>();
-    let new = subjects
-        .into_iter()
-        .filter(|s| !known.contains(s))
-        .collect::<Vec<_>>();
-    if existing && new.is_empty() {
-        return Ok(());
+    if roster.enroll(config, material, subjects)? || !existing {
+        roster.commit(config, material)?;
     }
-    if known.len() + new.len() > lookout_access::MAX_BROWSER_SIGNERS {
-        return Err("browser signing roster is full".into());
-    }
-    for chunk in new.chunks(MAX_SLOTS) {
-        let group = Group::create(material, chunk)?;
-        let bytes = Zeroizing::new(serde_json::to_vec(&group)?);
-        group.load(material, lo_gnap_db::SystemClock.now()?)?;
-        let digest = URL_SAFE_NO_PAD.encode(Sha256::digest(bytes.as_slice()));
-        write_new(&directory.join(format!("{digest}.json")), &bytes)?;
-        index.groups.push(digest);
-    }
-    // A reader sees an entire set or the previous set. Never rewrite a
-    // previously pinned key file, even when adding another user.
-    let pending = directory.join("index.pending");
-    write_new(&pending, &serde_json::to_vec(&index)?)?;
-    let dir = File::open(&directory)?;
-    dir.sync_all()?;
-    fs::rename(pending, directory.join(INDEX))?;
-    dir.sync_all()?;
-    File::open(&config.state)?.sync_all()?;
     Ok(())
 }
 
@@ -253,62 +180,72 @@ pub(crate) async fn provision(config: &Config) -> Result<()> {
     install(config, &material, subjects)
 }
 
-pub(crate) fn hosts(
+fn owners(
     config: &Config,
     material: &Material,
     auth: Arc<lookout_auth::BrowserAuth>,
     policy: lo_gnap_policy::SharedPolicy,
-    replay: Arc<GnapStore>,
-) -> Result<BrowserHosts> {
-    let directory = config.state.join(DIRECTORY);
-    if !directory.try_exists()? {
-        return Err("missing browser signing roster; restore it or run provision-users for a legacy installation".into());
-    }
-    let (_, groups) = read(&directory, &config.issuer, material)?;
+    stores: &Stores,
+    groups: Vec<Loaded>,
+) -> Result<BTreeMap<String, Owners>> {
     let mut users = BTreeMap::new();
     let clock = Arc::new(lo_gnap_db::SystemClock);
     for group in groups {
-        let keys = group.signers.iter().map(|(_, s)| s.key_id()).collect();
-        let server = Arc::new(
-            lo_gnap_as::Server::new(
-                lo_gnap_as::ServerConfig {
-                    origin: config.origin.clone(),
-                    grant_lifetime: 120,
-                    token_lifetime: 60,
-                    management_lifetime: 120,
-                },
-                replay.clone(),
-                policy.clone(),
-                material.issuer(&config.origin)?,
-                clock.clone(),
-            )?
-            .with_immediate_redirect_client_keys(keys)?,
-        );
+        let mut per_store = BTreeMap::new();
         for (subject, signer) in group.signers {
-            users.insert(
-                subject,
-                Owners {
-                    server: server.clone(),
-                    auth: auth.clone(),
-                    policy: policy.clone(),
-                    signer,
-                    keyset: group.keyset.clone(),
-                    events: group.events.to_vec(),
-                    checkpoint: group.checkpoint.clone(),
-                    replay: replay.clone(),
-                    clock: clock.clone(),
-                },
+            let slot = stores.route(&signer.key_id())?;
+            per_store
+                .entry(slot)
+                .or_insert_with(Vec::new)
+                .push((subject, signer));
+        }
+        let keyset = Arc::new(group.keyset);
+        let events = Arc::new(group.events.to_vec());
+        let checkpoint = Arc::new(group.checkpoint);
+        for (slot, signers) in per_store {
+            let replay = stores.get(slot)?;
+            let keys = signers.iter().map(|(_, s)| s.key_id()).collect();
+            let server = Arc::new(
+                lo_gnap_as::Server::new(
+                    lo_gnap_as::ServerConfig {
+                        origin: config.origin.clone(),
+                        grant_lifetime: 120,
+                        token_lifetime: 60,
+                        management_lifetime: 120,
+                    },
+                    replay.clone(),
+                    policy.clone(),
+                    material.issuer(&config.origin)?,
+                    clock.clone(),
+                )?
+                .with_immediate_redirect_client_keys(keys)?,
             );
+            for (subject, signer) in signers {
+                users.insert(
+                    subject,
+                    Owners {
+                        server: server.clone(),
+                        auth: auth.clone(),
+                        policy: policy.clone(),
+                        signer,
+                        keyset: keyset.clone(),
+                        events: events.clone(),
+                        checkpoint: checkpoint.clone(),
+                        replay: replay.clone(),
+                        clock: clock.clone(),
+                    },
+                );
+            }
         }
     }
-    Ok(BrowserHosts::assigned(
-        lookout_access::Config {
-            resource_origin: config.origin.clone(),
-            resource: config.resource.clone(),
-        },
-        config.issuer.clone(),
-        users,
-    )?)
+    Ok(users)
+}
+
+#[cfg(test)]
+fn read(config: &Config, material: &Material) -> Result<(Roster, Vec<Loaded>)> {
+    let roster = Roster::read(config, material)?;
+    let groups = roster.groups(config, material)?;
+    Ok((roster, groups))
 }
 
 #[cfg(test)]

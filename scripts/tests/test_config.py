@@ -47,6 +47,18 @@ class ConfigExport(unittest.TestCase):
         self.assertEqual(self.output.stat().st_mode & 0o777, 0o600)
         self.assertNotIn('database', json.loads(self.output.read_text()))
 
+    def test_capacity_is_an_optional_absolute_private_reference(self):
+        path = str(self.run / 'capacity.json')
+        self.write_source(self.values | {'capacity_file': path})
+        result = self.export()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.output.read_text())['capacity_file'], path)
+
+    def test_relative_capacity_file_is_rejected(self):
+        self.write_source(self.values | {'capacity_file': 'capacity.json'})
+        self.assertNotEqual(self.export().returncode, 0)
+        self.assertFalse(self.output.exists())
+
     def test_generation_reference_remains_private_and_optional(self):
         self.write_source(self.values | {'generation_file': str(self.run / 'generation.json'), 'source_file': str(self.run / 'source.json'), 'security_events_file': str(self.run / 'events.json')})
         result = self.export()

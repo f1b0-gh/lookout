@@ -37,7 +37,7 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 pub use site::StaticSite;
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io,
     net::SocketAddr,
     sync::{Arc, Mutex},
@@ -130,15 +130,23 @@ impl Drop for Connection {
     }
 }
 type GrantSlot = Arc<AsyncMutex<Option<SessionGrant>>>;
+#[derive(Default)]
+struct GrantCache {
+    slots: HashMap<usize, CachedGrant>,
+    deadlines: BTreeSet<(u64, usize)>,
+}
 struct CachedGrant {
-    session: Session,
+    token_digest: [u8; 32],
+    owner: std::sync::Weak<lookout_access::Host>,
+    until: u64,
     slot: GrantSlot,
 }
 pub struct Service {
     auth: Arc<BrowserAuth>,
     host: BrowserHosts,
     database: Database,
-    grants: Mutex<HashMap<[u8; 32], CachedGrant>>,
+    grants: Mutex<GrantCache>,
+    connections: usize,
     requests: Semaphore,
     queries: Option<QuerySource>,
     hunts: Option<hunts::Hunts>,
@@ -152,6 +160,14 @@ pub struct Service {
     site_alerts_staged: bool,
 }
 impl Service {
+    pub fn with_capacity(mut self, requests: usize, connections: usize) -> io::Result<Self> {
+        if !(1..=4096).contains(&requests) || !(requests..=8192).contains(&connections) {
+            return Err(io::Error::other("invalid request or connection capacity"));
+        }
+        self.requests = Semaphore::new(requests);
+        self.connections = connections;
+        Ok(self)
+    }
     /// Serve the trusted loopback side of the configured HTTPS origin.
     pub async fn serve(
         self: Arc<Self>,
@@ -172,7 +188,8 @@ impl Service {
             auth,
             host: host.into(),
             database,
-            grants: Mutex::new(HashMap::new()),
+            grants: Mutex::new(GrantCache::default()),
+            connections: 64,
             requests: Semaphore::new(16),
             queries: None,
             hunts: None,
@@ -315,29 +332,50 @@ impl Service {
         }
         fail(reply)
     }
-    fn grant_slot(&self, session: &Session) -> Result<GrantSlot, Reply> {
-        let key: [u8; 32] = Sha256::digest(session.token().expose().as_bytes()).into();
-        let mut cache = self.grants.lock().map_err(|_| unavailable(false))?;
-        cache.retain(|_, entry| {
-            self.auth
-                .authenticate(entry.session.token().expose(), None)
-                .is_ok()
-        });
-        if let Some(entry) = cache.get(&key) {
-            return Ok(entry.slot.clone());
-        }
-        if cache.len() >= 4096 {
-            return Err(error(429, "capacity"));
-        }
-        let slot = Arc::new(AsyncMutex::new(None));
-        cache.insert(
-            key,
-            CachedGrant {
-                session: session.clone(),
-                slot: slot.clone(),
-            },
-        );
-        Ok(slot)
+    fn grant_slot(
+        &self,
+        session: &Session,
+        host: &Arc<lookout_access::Host>,
+    ) -> Result<GrantSlot, Reply> {
+        let token_digest: [u8; 32] = Sha256::digest(session.token().expose().as_bytes()).into();
+        let index = session.cache_slot();
+        let owner = Arc::downgrade(host);
+        // Lock the host and current session before the cache. Neither logout
+        // nor rotation can strand a new occupant behind a late caller.
+        host.with_grant_slot(session, |now| {
+            let mut cache = self.grants.lock().ok()?;
+            while let Some((_, expired)) = cache
+                .deadlines
+                .first()
+                .copied()
+                .filter(|(until, _)| *until <= now)
+            {
+                cache.deadlines.pop_first();
+                cache.slots.remove(&expired);
+            }
+            if let Some(entry) = cache.slots.get(&index) {
+                if entry.token_digest == token_digest && entry.owner.ptr_eq(&owner) {
+                    return Some(entry.slot.clone());
+                }
+                let old = (entry.until, index);
+                cache.deadlines.remove(&old);
+            }
+            let slot = Arc::new(AsyncMutex::new(None));
+            let until = session.expires_at();
+            cache.deadlines.insert((until, index));
+            cache.slots.insert(
+                index,
+                CachedGrant {
+                    token_digest,
+                    owner,
+                    until,
+                    slot: slot.clone(),
+                },
+            );
+            Some(slot)
+        })
+        .map_err(|_| error(401, "invalid_session"))?
+        .ok_or_else(|| unavailable(false))
     }
     async fn authorize(
         &self,
@@ -345,7 +383,7 @@ impl Service {
         request: &Request<Vec<u8>>,
     ) -> Result<SharedLease, Reply> {
         let host = self.host.for_session(session).map_err(access_error)?;
-        let slot = self.grant_slot(session)?;
+        let slot = self.grant_slot(session, &host)?;
         let mut grant = slot.lock().await;
         host.admit_cached(
             session,
@@ -656,6 +694,7 @@ fn access_error(e: lookout_access::Error) -> Reply {
     match e {
         lookout_access::Error::Denied => error(403, "denied"),
         lookout_access::Error::StalePolicy => error(409, "authority_changed"),
+        lookout_access::Error::OpeningCapacity => error(429, "capacity"),
         lookout_access::Error::GrantInProgress { retry_after } => {
             let mut reply = error(429, "grant_rate_limited");
             reply.headers.get_or_insert_with(Default::default).insert(
@@ -841,4 +880,27 @@ async fn send(mut stream: impl AsyncWrite + Unpin, header: &[u8], body: &[u8]) -
     }
     stream.write_all(&body[prefix..]).await?;
     stream.shutdown().await
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    #[test]
+    fn permit_pressure_and_per_key_spacing_are_distinct() {
+        let full = access_error(lookout_access::Error::OpeningCapacity);
+        assert_eq!(full.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&full.body).unwrap()["error"],
+            "capacity"
+        );
+        let cooling = access_error(lookout_access::Error::GrantInProgress {
+            retry_after: Duration::from_millis(1001),
+        });
+        assert_eq!(cooling.status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&cooling.body).unwrap()["error"],
+            "grant_rate_limited"
+        );
+        assert_eq!(cooling.headers.unwrap()[http::header::RETRY_AFTER], "2");
+    }
 }

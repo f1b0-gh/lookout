@@ -442,3 +442,43 @@ async fn cross_origin_starts_cannot_displace_a_pending_login() -> Result<()> {
     auth.finish(start.browser.expose(), &callback).await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn expiry_and_logout_recycle_positions_without_reusing_authority() -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let issuer = support::Issuer::start().await?;
+    let clock = Arc::new(AtomicU64::new(1000));
+    let now = clock.clone();
+    let auth = BrowserAuth::new(
+        support::provider(&issuer.origin).await?,
+        Arc::new(move || Ok(now.load(Ordering::SeqCst))),
+        2,
+    )?;
+    async fn sign_in(auth: &BrowserAuth, name: &str, now: u64) -> Result<lookout_auth::Session> {
+        let start = auth.begin()?;
+        let callback = support::authorize(&start.authorization_url, name, now, 100).await?;
+        Ok(auth.finish(start.browser.expose(), &callback).await?)
+    }
+    let alice = sign_in(&auth, "alice", 1000).await?;
+    assert!(sign_in(&auth, "alice", 1000).await.is_err());
+    let bob = sign_in(&auth, "bob", 1000).await?;
+    assert_ne!(alice.cache_slot(), bob.cache_slot());
+    auth.logout(
+        alice.token().expose(),
+        "https://client.example",
+        alice.csrf().expose(),
+    )?;
+    let fresh = sign_in(&auth, "alice", 1000).await?;
+    assert_eq!(fresh.cache_slot(), alice.cache_slot());
+    assert!(auth.with_session_at(&alice, |_| ()).is_err());
+    clock.store(1099, Ordering::SeqCst);
+    assert_eq!(auth.with_session_at(&fresh, |now| now)?, 1099);
+    clock.store(1100, Ordering::SeqCst);
+    assert!(auth.with_session(&bob, || ()).is_err());
+    assert!(auth.with_session(&fresh, || ()).is_err());
+    let again = sign_in(&auth, "bob", 1100).await?;
+    assert!(again.cache_slot() < 2);
+    clock.store(1099, Ordering::SeqCst);
+    assert!(auth.with_session(&again, || ()).is_err());
+    Ok(())
+}

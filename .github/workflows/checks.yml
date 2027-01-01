@@ -98,7 +98,7 @@ jobs:
           python3 scripts/native.py setup
           nickel=$(nix build --no-link --print-out-paths github:NixOS/nixpkgs/5414fe47bbb41da28e99d31294a6dbf9ac08140f#nickel)
           NICKEL="$nickel/bin/nickel" python3 -m unittest scripts.tests.test_config scripts.tests.test_demo scripts.tests.test_native
-          python3 scripts/native.py cargo test --release --locked --workspace --lib --bins --test browser --test workflow --test postgres --no-run
+          python3 scripts/native.py cargo test --release --locked --workspace --features lookout-server/grant-index --lib --bins --test browser --test workflow --test postgres --no-run
           mkdir "$LOOKOUT_RUN/pg"
           POSTGRES_PASSWORD=$(openssl rand -hex 32)
           export POSTGRES_PASSWORD
@@ -113,7 +113,16 @@ jobs:
           docker exec "$db" pg_isready -h 127.0.0.1 -U postgres
           port=$(docker port "$db" 5432/tcp | cut -d: -f2)
           export LOOKOUT_TEST_DATABASE_URL="postgresql://postgres:$POSTGRES_PASSWORD@127.0.0.1:$port/lookout_slice_test"
-          python3 scripts/native.py cargo test --release --locked --workspace --lib --bins --test browser --test workflow --test postgres --no-fail-fast -- --test-threads=1
+          python3 scripts/native.py cargo test --release --locked --workspace --features lookout-server/grant-index --lib --bins --test browser --test workflow --test postgres --no-fail-fast -- --test-threads=1
+      - name: Exercise indexed signer routing and concurrent creation
+        env:
+          CARGO_NET_OFFLINE: "true"
+          LOOKOUT_SIGNED_LOAD: "1,4"
+          LOOKOUT_BATCH_WIDTH: "4"
+        run: |
+          umask 077
+          python3 scripts/native.py cargo test --release --locked --workspace --features lookout-server/grant-index --lib --bins --test browser --test workflow --test postgres -- state::users::tests::scale::signed_ --ignored --test-threads=1 --nocapture
+          LOOKOUT_BATCH_WIDTH=1 LOOKOUT_SIGNED_LOAD=4 python3 scripts/native.py cargo test --release --locked --workspace --features lookout-server/grant-index --lib --bins --test browser --test workflow --test postgres -- state::users::tests::scale::signed_concurrency --ignored --exact --test-threads=1 --nocapture
       - name: Clean up
         if: always()
         run: |

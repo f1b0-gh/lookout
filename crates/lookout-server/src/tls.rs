@@ -51,6 +51,7 @@ pub async fn serve(
     upstream: SocketAddr,
     acceptor: tokio_rustls::TlsAcceptor,
     http_timeout: Duration,
+    capacity: usize,
     mut shutdown: oneshot::Receiver<()>,
 ) -> std::io::Result<()> {
     let mut connections = JoinSet::new();
@@ -58,7 +59,7 @@ pub async fn serve(
         tokio::select! {
             biased;
             _=&mut shutdown=>break,
-            (stream,peer) = lookout_api::next_connection(&mut connections, 32, "TLS", || listener.accept()) => {
+            (stream,peer) = lookout_api::next_connection(&mut connections, capacity, "TLS", || listener.accept()) => {
                 if !peer.ip().is_loopback() && !matches!(peer.ip(), std::net::IpAddr::V4(ip) if ip.is_private()) {
                     continue;
                 }
@@ -125,6 +126,7 @@ mod tests {
             back.local_addr()?,
             acceptor,
             Duration::from_secs(10),
+            32,
             stopped,
         ));
         let request = b"GET / HTTP/1.1\r\nHost: lookout.team.example\r\n\r\n";

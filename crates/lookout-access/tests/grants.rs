@@ -34,7 +34,7 @@ fn require(condition: bool, message: &str) -> Result<()> {
 // These test browsers intentionally share one client key. Only a
 // pre-submission refusal permits a new attempt after the indicated delay.
 async fn next_grant(
-    host: &Host,
+    host: &Arc<Host>,
     session: &lookout_auth::Session,
 ) -> Result<lookout_access::SessionGrant> {
     match host.open(session).await {
@@ -268,9 +268,9 @@ async fn grants(native_query: bool, native_api: bool, native_browser: bool) -> R
             auth: auth.clone(),
             policy: policy.clone(),
             signer,
-            keyset: material.set.clone(),
-            events: material.kel.clone(),
-            checkpoint: material.checkpoint.clone(),
+            keyset: material.set.clone().into(),
+            events: material.kel.clone().into(),
+            checkpoint: material.checkpoint.clone().into(),
             replay: store.clone(),
             clock: clock.clone(),
         },

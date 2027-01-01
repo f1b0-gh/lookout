@@ -9,7 +9,9 @@ The API owns request handling. Session validation and query execution have separ
 For a protected browser request, the [API](src/lib.rs) selects the
 [signer](../lookout-access/src/browser_hosts.rs) from the authenticated
 session before allocating a cached grant slot. Missing assignments return
-HTTP 403. The slot is keyed by the session token digest, so two sessions
-of the same analyst keep separate grants. A refused start returns HTTP
-429 with a retry delay. Lookout never retries a protected effect for the
-browser.
+HTTP 403. The slot belongs to a verified session and matches both its
+token digest and current host. Only due deadlines leave the expiry index.
+Logout, reuse of a slot or key rotation cannot transfer authority to its
+next occupant. HTTP 429 distinguishes exhausted capacity from per-key
+spacing. The latter includes a retry delay. Lookout never retries a
+protected effect for the browser.

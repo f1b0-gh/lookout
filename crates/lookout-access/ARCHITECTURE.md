@@ -28,7 +28,11 @@ issuer and subject from an authenticated session. The selected host
 checks that principal again when it revalidates the session. A second
 browser session for one principal uses the same signer and a separate
 session-bound grant. Another principal cannot use that signer or its
-cached grant. All assigned hosts share the 16 opening permits.
+cached grant. Assigned hosts share the [opening limit](../../docs/GNAP-HOST.md#set-admission-limits),
+which defaults to 16. A retiring key blocks further publication through
+its existing leases. An optional [per-store queue](src/batch.rs)
+combines compatible creations already waiting on one indexed parent.
+A failed or missing answer never triggers a blind retry.
 
 Only requests signed and consumed inside this host use
 [transactional replay](src/private_proof.rs). Keep the proof inside

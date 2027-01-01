@@ -208,8 +208,10 @@ a current grant consume no slot. Each provisioned issuer and subject has
 a separate LO application key. All sessions of that identity share the
 same limit, keyed by the signer's public material. This process-local limit
 resets on restart and cannot coordinate replicas sharing keys. See
-[browser signing keys](../crates/lookout-server/README.md#browser-signing-keys)
-for the operator procedure and retention rules.
+[browser key management](GNAP-HOST.md) for admission bounds,
+online rotation, revocation and placement. The indexed host can share
+one conditional creation commit among up to four compatible requests
+on one store. Each caller still needs its own independent proof.
 
 Original authorization is refreshed before each actual TCP write poll. An
 expired proof or replaced policy cannot extend a lease. Flushing a raw TCP

@@ -52,7 +52,7 @@ Lookout starts the first eligible grant immediately. The
 requires five seconds between starts with the same signing key. It adds
 no sleep to an accepted grant. A second start during that interval or
 while the first grant is in progress receives
-[HTTP 429](../crates/lookout-api/src/lib.rs#L655-L669) with `grant_rate_limited`
+[HTTP 429](../crates/lookout-api/src/lib.rs#L694-L711) with `grant_rate_limited`
 and `Retry-After`. Refusals do not restart the clock.
 
 The [embedded host](../crates/lookout-server/README.md#browser-signing-keys)
@@ -62,11 +62,87 @@ steady use. Other users have independent timers. For example, Alice can
 start at second zero and Bob at second one. A new session for Alice must
 still wait until second five and until her previous start has finished.
 
-The host permits up to 16 concurrent grant openings across all users.
+The host defaults to [16 concurrent openings](GNAP-HOST.md#set-admission-limits)
+across all users.
 Reusing a valid grant consumes no start slot. A continuation follows the
 authorization server's [separate wait interval](IMPLEMENTATION.md#current-implementation).
 The Azure timings above predate per-user provisioning and do not measure
 concurrent issuance.
+
+## How long does a burst of signed grants take?
+
+The [local release fixture](GNAP-HOST.md#reproduce-the-local-concurrency-tests)
+released one waiting task per user against a fresh indexed six-process
+ledger. Each caller had a verified session and an individual LO signing
+key. The host could batch up to four creations. Opening capacity matched
+the wave size, with a minimum of four. The [default host limits](GNAP-HOST.md#set-admission-limits)
+would reject excess requests sooner.
+
+Times are milliseconds from the common start. Grant times end after
+issuance. First authorization includes grant creation and the first
+resource proof. Neither includes key provisioning, OIDC sign-in, a
+database query or browser delivery. Percentiles use only successes in
+that stage. Counts include every caller. The [aggregate measurements](GNAP-CONCURRENCY.csv)
+include the maximum and p99 in microseconds plus setup in milliseconds.
+
+| Users | Grants | Authorized | Under 1 s | Calls | Grant p50 / p95 | First auth p50 / p95 | All outcomes p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 1 | 1 | 5 | 776.9 / 776.9 | 912.9 / 912.9 | 912.9 |
+| 16 | 16 | 16 | 0 | 69 | 2,121.7 / 6,207.8 | 3,720.2 / 6,928.9 | 6,928.9 |
+| 128 | 54 | 54 | 0 | 268 | 9,167.1 / 23,377.1 | 10,287.6 / 31,237.4 | 30,416.2 |
+| 1,000 | 52 | 52 | 0 | 256 | 16,981.3 / 29,860.3 | 18,297.7 / 30,465.5 | 32,142.4 |
+
+* At 128 users, 73 openings timed out and one returned unavailable.
+* At 1,000 users, 948 openings timed out.
+  The fixture spent 442.78 seconds installing LO keys in 63 groups
+  and 40.04 seconds signing users in before starting the timer.
+
+The host's 30-second opening timeout covers the private exchange. A
+queued task may start later than the common release. First authorization
+has its own work after issuance. An unavailable or timed-out operation
+may already have committed. The fixture never retried a grant. A successful
+test exit means the measurement completed, including refusals.
+
+**The latency targets were missed.** The proposed first-authorization
+p95 goals were 100, 250, 500 and 1,000 ms respectively. The single-user
+entry is one observation. The machine was shared with several compiler
+jobs. The one-minute load average was 43.95 before the four waves
+and 32.04 at the end. CPU contention varied throughout the trials.
+These results describe overload on this host. They cannot establish production p95,
+the independent effect of batch size or maximum supported concurrency.
+
+### What changed under contention?
+
+* Before serializing competing unbatched operations at one store, only
+  one of 16 simultaneous callers completed. Fifteen returned unavailable.
+  The revised unbatched path completed all 16 in 80 ledger commands,
+  with median first authorization of 10,710.3 ms and p95 of 12,234.0 ms.
+  The four-wide run saved 11 commands. Separate stores have independent
+  queues. There is no timer to fill a batch.
+* With 64 users and four requests in flight, 45 completed and 19
+  returned unavailable before the [registry size check](GNAP-HOST.md#batch-compatible-grant-creations).
+  With the check, **64 of 64** completed in 312 calls. The final
+  registry occupied 158,239 bytes. Median first authorization was
+  3,635.9 ms and p95 was 5,615.6 ms, measured from entry into
+  the client window. All 64 took 61.71 seconds including time queued
+  in the generator. These staggered arrivals test continued progress
+  as the registry grows. They do not measure a simultaneous burst.
+* With one request in flight in the earlier unguarded run, 64 of 64
+  completed in 320 calls. Median first authorization was 711.5 ms,
+  p95 was 1,593.3 ms and 52 finished in under a second.
+* With four opening permits, 16 simultaneous arrivals produced four
+  authorizations in 18 calls and 12 explicit capacity refusals. The
+  refusals consumed no grant starts. A low opening budget prevents a
+  burst from occupying the host until the grant deadline.
+* A separate routing check used two distinct signer homes and a control
+  ledger. Each flow used five commands on its selected ledger and zero
+  on the other two. It rejected a wrong stream, duplicate provisioning
+  and a missing home. This was an isolation check, with no distributed
+  throughput claim.
+
+Keep a bounded opening budget, monitor the full outcome distribution and
+test independent signers across multiple homes before increasing admission.
+The earlier Azure measurements used a different driver and workload.
 
 ## How the population was built and verified
 
@@ -106,9 +182,15 @@ The audit established that this deployment could recover 50 million
 pending grants. It did not establish the maximum number of issued grants,
 concurrent users or signed grants per second.
 
+* **Clients per registry.** The [host roster and GNAP registry](GNAP-HOST.md#manage-users-without-stopping-the-host)
+  have different limits. Lookout can index 65,536 assignments including
+  revocations. Each GNAP registry accepts at most 4,096 clients. The
+  50-million population used synthetic signer IDs, so it does not
+  demonstrate that many registered clients on any one ledger.
 * **Records per store.** The [embedded store](../crates/lookout-server/src/state.rs)
   uses the [GNAP default](https://github.com/f1b0-gh/gnap/blob/7a87326dd683ed4d8b3e3b587e141ab70404af1b/crates/lo-gnap/db/src/store.rs#L109-L119)
-  of 100,000 records. The Azure driver set a budget of 160,000 records
+  of 100,000 records unless configured through the private capacity
+  file. The Azure driver set a budget of 160,000 records
   per store across 8,192 streams. One grant can occupy several records,
   including events, tokens and replay receipts.
 * **Indexed stream size.** The [pinned ledger](https://github.com/f1b0-gh/lo-commons/blob/74590b667edb7595a4440b4b54a0e38cee815f52/crates/lo-ledger/engine/src/atomic/indexed.rs#L18-L19)

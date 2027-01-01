@@ -214,8 +214,8 @@ active actor of the configured issuer. The server keeps custody of these
 keys. No browser supplies a signing key or chooses another user's key.
 A missing assignment denies access, even if a policy would otherwise allow it.
 
-For an existing installation with the old shared key, or after adding
-actors, stop the host and use the same private configuration and database.
+To upgrade from the old shared key, stop the host and use the same
+private configuration and database.
 Keep the original authority, ledger and database intact.
 
 ```sh
@@ -227,10 +227,15 @@ python3 scripts/native.py "$server" serve /absolute/private/config.json
 The [provisioning command](src/state/users.rs) takes the exclusive owner
 lock and adds missing keys. It preserves existing assignments and the
 original seven-day trust deadline. It does not rotate keys, revoke grants,
-or change policy or team membership. Disable an actor and withdraw access
-through the existing policy and authorization controls. Keep the roster
-within 4,096 retained identities. Each new group contains at most 16 keys.
-Provisioning work grows with the number of groups.
+or change policy or team membership. The paged roster retains up to
+65,536 identities, including explicit revocations. Each new group holds
+at most 16 keys. Each GNAP client registry is capped at 4,096 clients.
+Store byte limits can bind earlier.
+
+Use the [local operator](../../docs/GNAP-HOST.md#manage-users-without-stopping-the-host)
+to enroll, rotate or revoke an assignment without restarting. The same
+guide covers the optional private `capacity_file`, dedicated signer stores
+and creation batching. Keep the original layout across restarts.
 
 Protect and back up the complete `<state>/browser-keys/` directory with
 `authority.json`. Its files contain private signing seeds. If a previously

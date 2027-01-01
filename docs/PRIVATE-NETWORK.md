@@ -76,9 +76,10 @@ python3 scripts/native.py "$server" serve "$private/config.json"
 ```
 
 Initialization binds a distinct server-held LO application key to each
-active actor of the configured issuer. Stop the host and run
-[provision-users](../crates/lookout-server/README.md#browser-signing-keys)
-when upgrading a shared-key host or adding more actors. Keep the original
+active actor of the configured issuer. Stop the host to upgrade a shared-key installation
+with [provision-users](../crates/lookout-server/README.md#browser-signing-keys).
+Use the [local operator](GNAP-HOST.md#manage-users-without-stopping-the-host)
+to add actors and rotate or revoke keys online. Keep the original
 authority and browser key files together.
 
 ## Verify a handoff

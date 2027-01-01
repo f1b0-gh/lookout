@@ -20,6 +20,7 @@ std.contract.Sequence [{
   resource | NonEmpty,
   policy | AbsolutePath,
   generation_file | AbsolutePath | optional,
+  capacity_file | AbsolutePath | optional,
   hunts_file | AbsolutePath | optional,
   source_file | AbsolutePath | optional,
   site_alerts_file | AbsolutePath | optional,
