@@ -145,15 +145,15 @@ pub(super) use ready::{Command, Opening, Operation, Reply};
 mod ready {
     use super::{
         super::{
-            Action, Error, Host, Result, Session, Signed, StoreError, boxed,
-            grant_spacing::Reservation,
+            Action, Error, Host, Result, Session, StoreError, boxed, grant_spacing::Reservation,
+            private_proof::Queued,
         },
         Gate, GrantLimits,
     };
     use sha2::{Digest, Sha256};
     use std::collections::{BTreeSet, VecDeque};
-    use std::sync::{Arc, Mutex};
-    use tokio::sync::{OwnedSemaphorePermit, oneshot};
+    use std::sync::{Arc, Mutex, Weak};
+    use tokio::sync::{OwnedSemaphorePermit, Semaphore, oneshot};
 
     // Dynamic GNAP registration bounds the whole staged input to 64 KiB. It can
     // independently fall back to a normal submission when too large.
@@ -167,11 +167,30 @@ mod ready {
 
     #[derive(Default)]
     pub(super) struct Waiting {
-        queue: VecDeque<(Kind, std::sync::Weak<Entry>)>,
+        queue: VecDeque<(Kind, Weak<Entry>)>,
+        driver: Option<Weak<Entry>>,
         signers: BTreeSet<[u8; 32]>,
         limit: usize,
     }
     impl Waiting {
+        // Elect only the oldest pending caller. A selected follower can
+        // leave its answer unread without holding the next store turn.
+        fn elect(&mut self) -> Option<Arc<Entry>> {
+            if self.driver.is_some() {
+                return None;
+            }
+            while let Some((_, weak)) = self.queue.front() {
+                if let Some(entry) = weak.upgrade()
+                    && !entry.drive.is_closed()
+                {
+                    self.driver = Some(weak.clone());
+                    return Some(entry);
+                }
+                self.queue.pop_front();
+            }
+            None
+        }
+
         fn charge(&mut self, signer: [u8; 32]) {
             if self.limit == 0 || self.signers.contains(&signer) {
                 return;
@@ -195,7 +214,7 @@ mod ready {
             batch: Option<Kind>,
             count: usize,
             maximum: usize,
-        ) -> Option<(Kind, std::sync::Weak<Entry>)> {
+        ) -> Option<(Kind, Weak<Entry>)> {
             if count >= maximum {
                 return None;
             }
@@ -233,6 +252,64 @@ mod ready {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        fn register(waiting: &Mutex<Waiting>, kind: Kind) -> Ticket<'_> {
+            let ticket = Ticket {
+                waiting,
+                entry: Arc::new(Entry {
+                    job: Mutex::new(None),
+                    drive: Semaphore::new(0),
+                }),
+            };
+            ticket.enqueue(kind, None).unwrap();
+            ticket
+        }
+
+        #[test]
+        fn unread_followers_do_not_block_the_next_group() {
+            let waiting = Mutex::new(Waiting::default());
+            let lead = register(&waiting, Kind::Provisioned);
+            let next = register(&waiting, Kind::Interaction);
+            let follower = register(&waiting, Kind::Provisioned);
+            lead.entry.drive.try_acquire().unwrap().forget();
+            {
+                let mut queue = waiting.lock().unwrap();
+                for (i, ticket) in [&lead, &follower].into_iter().enumerate() {
+                    let (_, job) = queue
+                        .take_ready((i > 0).then_some(Kind::Provisioned), i, 4)
+                        .unwrap();
+                    assert!(job.ptr_eq(&Arc::downgrade(&ticket.entry)));
+                }
+            }
+            assert!(next.entry.drive.try_acquire().is_err());
+            drop(lead);
+            next.entry.drive.try_acquire().unwrap().forget();
+            assert!(follower.entry.drive.try_acquire().is_err());
+            drop(follower);
+            assert!(next.entry.drive.try_acquire().is_err());
+        }
+
+        #[test]
+        fn cancellation_hands_off_even_before_the_new_driver_polls() {
+            let waiting = Mutex::new(Waiting::default());
+            let active = register(&waiting, Kind::Provisioned);
+            let cancelled = register(&waiting, Kind::Interaction);
+            let unpolled = register(&waiting, Kind::FollowUp);
+            let last = register(&waiting, Kind::Provisioned);
+            let stale = cancelled.entry.clone();
+            drop(cancelled);
+            assert!(stale.drive.is_closed());
+            drop(active);
+            assert_eq!(unpolled.entry.drive.available_permits(), 1);
+            assert_eq!(last.entry.drive.available_permits(), 0);
+            drop(unpolled);
+            last.entry.drive.try_acquire().unwrap().forget();
+            drop(last);
+            assert!(waiting.lock().unwrap().queue.is_empty());
+            let fresh = register(&waiting, Kind::Interaction);
+            assert_eq!(fresh.entry.drive.available_permits(), 1);
+        }
+
         #[test]
         fn oldest_job_leads_and_compatible_followers_keep_their_order() {
             use Kind::*;
@@ -341,14 +418,14 @@ mod ready {
     }
 
     pub(crate) enum Operation {
-        Create(Signed),
+        Create(Queued),
         Interaction {
             handle: String,
             rights: Vec<super::super::Access>,
             finish: String,
         },
-        Continue(Signed),
-        Resource(Signed, Action),
+        Continue(Queued),
+        Resource(Queued, Action),
     }
     pub(crate) enum Reply {
         Http(lo_gnap_as::HttpReply),
@@ -369,7 +446,76 @@ mod ready {
         #[cfg(feature = "grant-benchmark")]
         pub queued: std::time::Instant,
     }
-    pub(super) struct Entry(Mutex<Option<(Command, oneshot::Sender<Answer>)>>);
+    pub(super) struct Entry {
+        job: Mutex<Option<(Command, oneshot::Sender<Answer>)>>,
+        drive: Semaphore,
+    }
+
+    struct Ticket<'a> {
+        waiting: &'a Mutex<Waiting>,
+        entry: Arc<Entry>,
+    }
+
+    impl Ticket<'_> {
+        fn enqueue(&self, kind: Kind, signer: Option<[u8; 32]>) -> Result<()> {
+            let lead = {
+                let mut waiting = self.waiting.lock().map_err(|_| Error::Unavailable)?;
+                // Never refund a cancelled or unconfirmed write. A complete
+                // reopen recalculates the budget from the retained registry.
+                if let Some(signer) = signer {
+                    waiting.charge(signer);
+                }
+                let queue = &mut waiting.queue;
+                if queue.len() >= 4096 {
+                    queue.retain(|(_, entry)| entry.strong_count() > 0);
+                    if queue.len() >= 4096 {
+                        return Err(Error::Unavailable);
+                    }
+                }
+                queue.push_back((kind, Arc::downgrade(&self.entry)));
+                waiting.elect()
+            };
+            if let Some(entry) = lead {
+                entry.drive.add_permits(1);
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for Ticket<'_> {
+        fn drop(&mut self) {
+            // A cancellation can race election before the caller even
+            // polls its permit. Close first so the next election skips it.
+            self.entry.drive.close();
+            let next = {
+                let mut waiting = match self.waiting.lock() {
+                    Ok(waiting) => waiting,
+                    Err(poisoned) => {
+                        // Only signal failure. No queued command can run.
+                        let queue = std::mem::take(&mut poisoned.into_inner().queue);
+                        for (_, weak) in queue {
+                            if let Some(entry) = weak.upgrade() {
+                                entry.drive.close();
+                            }
+                        }
+                        return;
+                    }
+                };
+                if !waiting
+                    .driver
+                    .as_ref()
+                    .is_some_and(|driver| driver.ptr_eq(&Arc::downgrade(&self.entry)))
+                {
+                    return;
+                }
+                waiting.driver = None;
+                waiting.elect()
+            };
+            if let Some(entry) = next {
+                entry.drive.add_permits(1);
+            }
+        }
+    }
 
     impl Command {
         fn kind(&self) -> Kind {
@@ -422,7 +568,7 @@ mod ready {
             let store = &host.owners.replay;
             match operation {
                 Operation::Create(request) | Operation::Continue(request) => store
-                    .prepare_grant(boxed(|| host.dispatch(request)))
+                    .prepare_grant(boxed(|| host.dispatch(request.finish())))
                     .await
                     .map_err(|_| Error::Unavailable)?
                     .map(Reply::Http),
@@ -438,7 +584,7 @@ mod ready {
                     .map_err(|_| Error::Unavailable)?
                     .map(Reply::Callback),
                 Operation::Resource(request, action) => {
-                    boxed(|| host.resource_step(request, action, &session, &version))
+                    boxed(|| host.resource_step(request.finish(), action, &session, &version))
                         .await
                         .map(|auth| Reply::Authorization(Box::new(auth)))
                 }
@@ -453,31 +599,25 @@ mod ready {
             let signer = (kind == Kind::Dynamic)
                 .then(|| Sha256::digest(command.host.owners.signer.binding().public_key()).into());
             let (send, mut reply) = oneshot::channel();
-            let entry = Arc::new(Entry(Mutex::new(Some((command, send)))));
-            {
-                let mut waiting = self.waiting.lock().map_err(|_| Error::Unavailable)?;
-                // Never refund a cancelled or unconfirmed write. A complete
-                // reopen recalculates the budget from the retained registry.
-                if let Some(signer) = signer {
-                    waiting.charge(signer);
+            let ticket = Ticket {
+                waiting: &self.waiting,
+                entry: Arc::new(Entry {
+                    job: Mutex::new(Some((command, send))),
+                    drive: Semaphore::new(0),
+                }),
+            };
+            ticket.enqueue(kind, signer)?;
+            tokio::select! {
+                biased;
+                result = &mut reply => return result.map_err(|_| Error::Unavailable)?,
+                permit = ticket.entry.drive.acquire() => {
+                    permit.map_err(|_| Error::Unavailable)?.forget();
                 }
-                let queue = &mut waiting.queue;
-                if queue.len() >= 4096 {
-                    queue.retain(|(_, entry)| entry.strong_count() > 0);
-                    if queue.len() >= 4096 {
-                        return Err(Error::Unavailable);
-                    }
-                }
-                queue.push_back((kind, Arc::downgrade(&entry)));
             }
-            // One waiter drives the oldest already queued jobs. Cancelling
-            // this driver closes their replies as unknown, without retry.
-            loop {
-                let turn = tokio::select! {
-                    biased;
-                    result=&mut reply=>return result.map_err(|_|Error::Unavailable)?,
-                    turn=self.turn.lock()=>turn,
-                };
+            // The leader always includes its own command. Losing a driver
+            // closes the selected replies as unknown, without retry.
+            {
+                let turn = self.turn.lock().await;
                 #[cfg(feature = "grant-benchmark")]
                 let mut turn = turn;
                 let mut jobs = Vec::new();
@@ -490,11 +630,11 @@ mod ready {
                     {
                         let Some(item) = weak.upgrade() else { continue };
                         let Some((command, send)) =
-                            item.0.lock().map_err(|_| Error::Unavailable)?.take()
+                            item.job.lock().map_err(|_| Error::Unavailable)?.take()
                         else {
                             continue;
                         };
-                        if send.is_closed() {
+                        if item.drive.is_closed() || send.is_closed() {
                             continue;
                         }
                         if !Arc::ptr_eq(&store, &command.host.owners.replay) {
@@ -505,7 +645,7 @@ mod ready {
                         senders.push(send);
                     }
                 }
-                if !jobs.is_empty() {
+                if let Some(batch) = batch {
                     #[cfg(feature = "grant-benchmark")]
                     let timing = (
                         std::time::Instant::now(),
@@ -521,12 +661,12 @@ mod ready {
                             })
                             .collect::<Vec<_>>(),
                     );
-                    let answers = if matches!(batch, Some(Kind::Interaction | Kind::FollowUp)) {
+                    let answers = if matches!(batch, Kind::Interaction | Kind::FollowUp) {
                         let ready = jobs
                             .into_iter()
                             .map(|job| (job.guard(), boxed(|| job.run())))
                             .collect();
-                        if batch == Some(Kind::Interaction) {
+                        if batch == Kind::Interaction {
                             store.dispatch_ready_interactions(ready).await
                         } else {
                             store.dispatch_ready_steps(ready).await
@@ -570,9 +710,13 @@ mod ready {
                     for (send, result) in senders.into_iter().zip(answers) {
                         let _cancelled = send.send(result);
                     }
+                } else {
+                    return Err(Error::Unavailable);
                 }
                 drop(turn);
             }
+            drop(ticket);
+            reply.await.map_err(|_| Error::Unavailable)?
         }
     }
 }

@@ -243,6 +243,13 @@ group. The scheduler looks ahead up to four times the width for matching
 jobs. Skipped jobs retain their place ahead of new arrivals. A legacy
 registration stops the search. No job can claim a different user's result.
 
+Each caller can check its LO signature while the previous group uses the
+ledger. Verification pauses before nonce consumption. The host checks the
+session and policy again when the job runs. Only the signed step can
+resume verification and stage its nonce. When a group finishes, the oldest
+pending caller can start immediately, even if someone in the previous
+group has yet to collect their result.
+
 Browser binding and consent use two separate submissions
 within one private operation. Acknowledged binding lets the host check
 the returned identity, rights, policy and redirect before it can request
@@ -427,6 +434,14 @@ entry contains only queue time. The interaction interval includes
 both claim and consent. The latter two timers also report their individual
 elapsed times. Members overlap. Never sum their durations to estimate CPU
 or network time.
+
+The `verify` interval ends at the request to consume the nonce.
+The `drain` record counts each group once, including a group that combines
+claim and consent in two ledger calls. `total_service_us` sums those group
+durations. `backlog_gap_us` measures time between successive groups on
+the same store while at least one member of the next group was queued.
+The first group contributes zero. `total_gap_us` sums those gaps. With
+multiple stores these intervals can overlap.
 
 The clock starts once all tasks are waiting. Every caller attempts
 one opening and, on success, first authorization for `GET /api/alerts`.

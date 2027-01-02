@@ -528,13 +528,14 @@ impl Host {
             let id = format!("{:x}", Sha256::digest(random()?.expose().as_bytes()));
             let initial = initial.with_operation_id(&id).map_err(|_| Error::Invalid)?;
             let signed = self.sign(initial, REQUEST_PROOF_SECONDS)?;
+            let pending = private_proof::Queued::prepare(self, signed).await?;
             let opening = (_reservation, _permit);
             let batch::Reply::Http(reply) = self
                 .submit(
                     &draft.session,
                     draft.snapshot.version(),
                     Some(&opening),
-                    batch::Operation::Create(signed),
+                    batch::Operation::Create(pending),
                 )
                 .await?
             else {
@@ -551,7 +552,7 @@ impl Host {
             self.owners
                 .replay
                 .prepare_grant(boxed(|| async {
-                    let reply = self.dispatch(signed).await?;
+                    let reply = self.dispatch(self.authenticate(signed, None)).await?;
                     self.interact(
                         draft,
                         reply,
@@ -757,12 +758,13 @@ impl Host {
         let reply = boxed(|| async {
             #[cfg(feature = "grant-index")]
             if opening.is_some() {
+                let pending = private_proof::Queued::prepare(self, signed).await?;
                 let batch::Reply::Http(reply) = self
                     .submit(
                         &session,
                         snapshot.version(),
                         opening,
-                        batch::Operation::Continue(signed),
+                        batch::Operation::Continue(pending),
                     )
                     .await?
                 else {
@@ -775,7 +777,7 @@ impl Host {
             self.snapshot(Some(snapshot.version()))?;
             self.owners
                 .replay
-                .prepare_grant(boxed(|| self.dispatch(signed)))
+                .prepare_grant(boxed(|| self.dispatch(self.authenticate(signed, None))))
                 .await
                 .map_err(|_| Error::Unavailable)?
         })
@@ -819,7 +821,11 @@ impl Host {
         phase_times::record("sign", start, start, std::time::Instant::now(), 1);
         Ok(Signed { envelope, nonce })
     }
-    async fn authenticate(&self, request: Signed) -> Result<lo_gnap_http::AuthenticatedRequest> {
+    async fn authenticate(
+        &self,
+        request: Signed,
+        pause: Option<&private_proof::BeforeReplay>,
+    ) -> Result<lo_gnap_http::AuthenticatedRequest> {
         let Signed {
             envelope: signed,
             nonce,
@@ -830,6 +836,7 @@ impl Host {
             key: &key,
             nonce: nonce.expose(),
             used: Default::default(),
+            pause,
             #[cfg(feature = "grant-benchmark")]
             started: std::time::Instant::now(),
         };
@@ -877,11 +884,14 @@ impl Host {
         }
         Ok(proof)
     }
-    async fn dispatch(&self, request: Signed) -> Result<lo_gnap_as::HttpReply> {
+    async fn dispatch(
+        &self,
+        verification: impl std::future::Future<Output = Result<lo_gnap_http::AuthenticatedRequest>>,
+    ) -> Result<lo_gnap_as::HttpReply> {
         self.owners
             .replay
             .signed_grant_step(async {
-                let proof = self.authenticate(request).await?;
+                let proof = verification.await?;
                 boxed(|| self.owners.server.dispatch(&proof))
                     .await
                     .map_err(|_| Error::Protocol("authorization server"))
@@ -1024,12 +1034,13 @@ impl Host {
         let authorization = boxed(|| async {
             #[cfg(feature = "grant-index")]
             if self.gate.width > 1 {
+                let pending = private_proof::Queued::prepare(self, signed).await?;
                 let batch::Reply::Authorization(auth) = self
                     .submit(
                         &session,
                         &grant.policy_version,
                         None,
-                        batch::Operation::Resource(signed, action),
+                        batch::Operation::Resource(pending, action),
                     )
                     .await?
                 else {
@@ -1040,8 +1051,13 @@ impl Host {
             let _turn = self.gate.turn.lock().await;
             self.current_session(&session)?;
             self.snapshot(Some(&grant.policy_version))?;
-            self.resource_step(signed, action, &session, &grant.policy_version)
-                .await
+            self.resource_step(
+                self.authenticate(signed, None),
+                action,
+                &session,
+                &grant.policy_version,
+            )
+            .await
         })
         .await?;
         self.current_session(&session)?;
@@ -1069,7 +1085,7 @@ impl Host {
 
     async fn resource_step(
         &self,
-        request: Signed,
+        verification: impl std::future::Future<Output = Result<lo_gnap_http::AuthenticatedRequest>>,
         action: Action,
         session: &Session,
         version: &str,
@@ -1077,7 +1093,7 @@ impl Host {
         self.owners
             .replay
             .signed_resource_step(async {
-                let proof = self.authenticate(request).await?;
+                let proof = verification.await?;
                 self.current_session(session)?;
                 self.snapshot(Some(version))?;
                 boxed(|| {

@@ -54,14 +54,27 @@ key, mismatched subject assignment or invalid operational head fails
 closed. Earlier groups use the direct event history and the dynamic
 client registry. In the [store queue](src/batch.rs) the oldest job selects
 the group type. The scheduler scans at most four batch widths for
-compatible followers regardless of pool capacity. Skipped jobs retain their order, and a
-dynamic registration always stops a search for another operation type.
+compatible followers regardless of pool capacity. Skipped jobs retain
+their order, and a dynamic registration always stops a search for another
+operation type.
 Only dynamic clients consume the registry size budget.
 
+One elected caller takes the store turn. The other group members wait for
+their individual answers. On completion or cancellation the caller hands
+the turn to the oldest pending request, even if a follower has yet to
+read its answer. Dropping the driver cannot return selected jobs to the
+queue. The store still serializes the whole conditional submission.
+
 Only requests signed and consumed inside this host use
-[transactional replay](src/private_proof.rs). Keep the proof inside
-the private dispatch until the nonce and grant mutation commit
-together. [Grant spacing](src/grant_spacing.rs) rejects a duplicate start
+[transactional replay](src/private_proof.rs). For grouped work each
+caller starts its own LO signature verifier under its preparation permit.
+The verifier pauses when it asks to consume the exact nonce. The queued
+job owns the unfinished verifier. The driver rechecks the session and
+policy before resuming that verifier in the signed step. The nonce,
+freshness checks and conditional ledger decision stay in the private
+dispatch. No authenticated proof leaves that scope.
+
+[Grant spacing](src/grant_spacing.rs) rejects a duplicate start
 within five seconds for the same signing key across sessions in this
 process. Each continuation follows its own advertised deadline.
 
