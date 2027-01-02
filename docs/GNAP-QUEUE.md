@@ -150,8 +150,11 @@ with work waiting, compared with 7,432 ms serving groups.
 
 The follow-up [GNAP service comparison](GNAP-SERVICE.md) measured
 what happens inside those groups. Reusing encrypted rows reduced local
-index lookups. Median waits improved at 16 and 128 callers, while p95
-remained above target at both sizes.
+index lookups. The [worker comparison](GNAP-SERVICE.md#four-workers)
+then measured scheduling independent jobs on separate workers under
+one store turn. The median wave p95 fell at both sizes. It remained
+above target, and the number of subsecond results at 128 callers fell
+from 64 to 61 out of 640.
 
 ## How to repeat the comparison
 
