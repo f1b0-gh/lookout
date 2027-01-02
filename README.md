@@ -123,15 +123,16 @@ for GitHub. An existing Git checkout can be adopted with `jj git init --colocate
 
 The [build prerequisites](docs/DEMO.md#prerequisites) include Linux x86-64,
 Docker, Python 3.11+, Node 24, Nickel, Nix and the pinned Rust environment.
-[Cargo.lock](Cargo.lock) selects packages from the private Gitea `ops` registry
-and the [GNAP database revision](https://github.com/f1b0-gh/gnap/tree/9287da5eb28327db20fc7d4af772be9b450ad9c4/crates/lo-gnap/db).
-The [workspace](Cargo.toml) pins the database and four supporting libraries
-to one Git commit so that the host and server use the same Rust types.
-Cargo and the [native launcher](scripts/native.py) need GitHub read access
-to `f1b0-gh/gnap` and `f1b0-gh/lo-commons`. The launcher verifies the
-registry URL, version and archive checksum of the host and ledger packages
-before checking out the corresponding tool revisions. Update those release
-pins together.
+[Cargo.lock](Cargo.lock) selects one private Gitea release for the GNAP
+database and each of its four supporting libraries. Use these locked packages
+across the host and server so they share the same Rust types. The database
+release includes the [Ledger implementation](https://github.com/f1b0-gh/gnap/tree/914afa0d9d643a141e0613b7ffc87972afce36e9/crates/lo-gnap/db).
+The [native launcher](scripts/native.py) needs GitHub read access to
+`f1b0-gh/gnap` and `f1b0-gh/lo-commons` to fetch the corresponding tools.
+It compares the registry URL, version and archive checksum of the host and
+ledger packages with the [workspace metadata](Cargo.toml). Update that
+metadata and the lockfile together.
+
 The [web build](web/README.md) uses published npm packages independently.
 
 The [CI workflow](.github/workflows/checks.yml) runs web checks on pushes and

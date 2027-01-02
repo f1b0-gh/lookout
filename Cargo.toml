@@ -12,9 +12,9 @@ publish = false
 
 # Match the GNAP native tools and Commons ledger node with the locked private packages.
 [workspace.metadata.native.gnap]
-revision = "714abfa00e573e139c19c4102d02fc7f1cb418fe"
-version = "0.1.1+lo.g714abfa00e57"
-sha256 = "8773d17613e5ecf397b9bc0c6c43fa9995e83c3972d83d7e58deaf659c9adaf7"
+revision = "3342847019cbc0dad08d39da1d8b5a9c90a847d9"
+version = "0.1.4+lo.g3342847019cb"
+sha256 = "b98f2d8b848179d6f6bd37fc1afaefd4c68890e8411720c317adc29f161e4e35"
 
 [workspace.metadata.native.lo-commons]
 revision = "dba00f84fbb2483a3c35a2f65120f088eb703b5b"
@@ -22,23 +22,23 @@ version = "0.1.3+lo.gdba00f84fbb2"
 sha256 = "71922bf38ffc96778af5f25381bb4d092b55d67ac7e1ae695f1965e39c82a7c6"
 
 [workspace.dependencies]
-lo-control = { version = "=0.1.1", registry = "gitea" }
+lo-control = { version = "=0.1.4", registry = "gitea" }
 lo-pdp = { features = ["compiler"], version = "=0.1.1", registry = "gitea" }
-lo-pdp-sdk = { features = ["compiler"], version = "=0.1.1", registry = "gitea" }
+lo-pdp-sdk = { features = ["compiler"], version = "=0.1.2", registry = "gitea" }
 lo-policy-journal = { version = "=0.1.2", registry = "gitea" }
-lo-storage-host = { default-features = false, features = ["policy"], version = "=0.1.5", registry = "gitea" }
+lo-storage-host = { default-features = false, features = ["policy"], version = "=0.1.6", registry = "gitea" }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread"] }
 tokio-postgres = { version = "=0.7.18", features = ["with-serde_json-1"] }
 serde = { version = ">=1.0.230, <=1.0.230", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"
 lo-gnap-core = { version = "=0.1.2", registry = "gitea" }
-lo-gnap-host = { version = "=0.1.1", registry = "gitea" }
-lo-gnap-binding-host = { version = "=0.1.1", registry = "gitea" }
-lo-gnap-as = { version = "=0.1.1", registry = "gitea" }
-lo-gnap-client = { default-features = false, features = ["lo-identity"], version = "=0.1.1", registry = "gitea" }
-lo-gnap-db = { default-features = false, features = ["multisite"], version = "=0.1.5", registry = "gitea" }
-lo-gnap-http = { default-features = false, features = ["lo-identity"], version = "=0.1.1", registry = "gitea" }
+lo-gnap-host = { version = "=0.1.4", registry = "gitea" }
+lo-gnap-binding-host = { version = "=0.1.4", registry = "gitea" }
+lo-gnap-as = { version = "=0.1.4", registry = "gitea" }
+lo-gnap-client = { default-features = false, features = ["lo-identity"], version = "=0.1.2", registry = "gitea" }
+lo-gnap-db = { default-features = false, features = ["multisite"], version = "=0.1.7", registry = "gitea" }
+lo-gnap-http = { default-features = false, features = ["lo-identity"], version = "=0.1.2", registry = "gitea" }
 lo-gnap-policy = { version = "=0.1.2", registry = "gitea" }
 lo-gnap-jwt = { default-features = false, version = "=0.1.3", registry = "gitea" }
 lo-appkey = { version = "=0.1.4", registry = "gitea" }
@@ -89,11 +89,3 @@ codegen-units = 1
 [profile.release.package.tiny-keccak]
 opt-level = 3
 codegen-units = 1
-
-# Keep database types unified across the private GNAP dependencies.
-[patch.gitea]
-lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
-lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
-lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
-lo-gnap-supervisor = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
-lo-gnap-validation = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
