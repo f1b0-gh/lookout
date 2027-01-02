@@ -66,6 +66,13 @@ full ledger require different responses.
   unconfirmed. Keep the original authority and receipts for reconciliation.
   Never submit an uncertain write as a fresh operation on another store.
 
+On a multithreaded runtime, an indexed store can run up to `ready_batch`
+compatible jobs on separate workers within a group. Each request still
+needs its own live authorization. Single requests and dynamic registration
+run inline. Increasing the preparation limits lets more callers prepare
+their proofs while the group runs. It cannot create a second writer on
+the same store. See the [signed measurements](GNAP-SERVICE.md).
+
 ## Manage users without stopping the host
 
 Run the operator as the service account. It reads one JSON command from
@@ -242,6 +249,14 @@ of creations. The oldest waiting operation sets the type of the next
 group. The scheduler looks ahead up to four times the width for matching
 jobs. Skipped jobs retain their place ahead of new arrivals. A legacy
 registration stops the search. No job can claim a different user's result.
+
+Each caller can check its LO signature while the previous group uses the
+ledger. Verification pauses before nonce consumption. The host checks the
+session and policy again when the job runs. Only the signed step can
+resume verification and stage its nonce. When a group finishes, the oldest
+pending caller can start immediately, even if someone in the previous
+group has yet to collect their result. See the [signed queue trials](GNAP-QUEUE.md)
+for the measured cost of handing off a busy store.
 
 Browser binding and consent use two separate submissions
 within one private operation. Acknowledged binding lets the host check
@@ -427,6 +442,14 @@ entry contains only queue time. The interaction interval includes
 both claim and consent. The latter two timers also report their individual
 elapsed times. Members overlap. Never sum their durations to estimate CPU
 or network time.
+
+The `verify` interval ends at the request to consume the nonce.
+The `drain` record counts each group once, including a group that combines
+claim and consent in two ledger calls. `total_service_us` sums those group
+durations. `backlog_gap_us` measures time between successive groups on
+the same store while at least one member of the next group was queued.
+The first group contributes zero. `total_gap_us` sums those gaps. With
+multiple stores these intervals can overlap.
 
 The clock starts once all tasks are waiting. Every caller attempts
 one opening and, on success, first authorization for `GET /api/alerts`.

@@ -123,10 +123,11 @@ for GitHub. An existing Git checkout can be adopted with `jj git init --colocate
 
 The [build prerequisites](docs/DEMO.md#prerequisites) include Linux x86-64,
 Docker, Python 3.11+, Node 24, Nickel, Nix and the pinned Rust environment.
-[Cargo.lock](Cargo.lock) selects one private Gitea release for the GNAP
-database and each of its four supporting libraries. Use these locked packages
-across the host and server so they share the same Rust types. The database
-release includes the [Ledger implementation](https://github.com/f1b0-gh/gnap/tree/914afa0d9d643a141e0613b7ffc87972afce36e9/crates/lo-gnap/db).
+[Cargo.lock](Cargo.lock) pins the [GNAP database](https://github.com/f1b0-gh/gnap/tree/b7c8655264a8a3577221789dfd35b2b54e5ae7d7/crates/lo-gnap/db)
+and four supporting libraries to the same private Git revision. Keep all
+five patches together so the host and server share the same Rust types.
+The [queue trials](docs/GNAP-QUEUE.md) describe how independent requests
+share a conditional ledger submission.
 The [native launcher](scripts/native.py) needs GitHub read access to
 `f1b0-gh/gnap` and `f1b0-gh/lo-commons` to fetch the corresponding tools.
 It compares the registry URL, version and archive checksum of the host and
