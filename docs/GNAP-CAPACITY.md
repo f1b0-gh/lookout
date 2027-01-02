@@ -89,10 +89,25 @@ a grant in that probe. The [GNAP regression test](https://github.com/f1b0-gh/gna
 separately checks a signed key alongside 4,096 synthetic descriptors,
 a reopen, a mismatched reference and removal of the key.
 
+### What changed when all five steps could batch?
+
+The [single-VM comparison](GNAP-STEPS.md) used the same signed path
+and a fresh loopback ledger for each wave. A single user still needed
+five ledger commands. With 16 simultaneous signers, batching creation
+alone took 69 commands. Combining the remaining steps as well took 21
+in the first three sweeps. First authorization p95 fell from 1,474.8 to
+483.6 ms at the median across those sweeps.
+
+The 128-user results exposed a separate wait. A token could be ready
+while the first resource proof waited behind every new opening. See
+the [queue comparison](GNAP-STEPS.md#how-did-separate-preparation-capacity-change-the-result)
+for the follow-up, including overload failures. These timings use a
+different machine and workload from the three-zone population trial.
+
 ### How many simultaneous requests completed?
 
-The [local release fixture](GNAP-HOST.md#reproduce-the-local-concurrency-tests)
-used a fresh indexed, six-process ledger per wave, four runtime workers,
+The creation-only baseline used the [local release fixture](GNAP-HOST.md#reproduce-the-local-concurrency-tests)
+with a fresh indexed, six-process ledger per wave, four runtime workers,
 a creation batch width of four and at least one opening per user.
 Each caller already had a signed OIDC session and a distinct LO key.
 The common timer covers grant opening and authorization of the first
@@ -124,15 +139,13 @@ Treat the differences between modes as observations under varying load.
 
 ### Why does one ledger limit the burst?
 
-The [scheduler](../crates/lookout-access/src/batch.rs) can combine four
-creations. Each successful flow still needs its own claim, consent,
-continuation and first authorization. The store serializes these operations
-to preserve the checked parent. In the 128-user runs it made 33 creation
-submissions and 512 further commands. The immediate run spent 12.59 seconds
+The earlier scheduler combined up to four creations. It handled each
+claim, consent, continuation and first authorization separately. In the
+128-user runs it made 33 creation submissions and 512 further commands. The immediate run spent 12.59 seconds
 in total, about 23 ms of elapsed time per command including host work and
 queueing. This ratio does not measure network latency.
 
-Even perfect creation batches require at least 4,038 serialized commands
+That creation-only design required at least 4,038 serialized commands
 to complete the first 950 of 1,000 fresh flows. The one-second p95 goal
 allows about 248 microseconds per command on a single store, including
 all other work on that path. The current [dedicated signer ledgers](GNAP-HOST.md#place-signers-on-dedicated-ledgers)
@@ -231,7 +244,7 @@ the independent effect of batch size or maximum supported concurrency.
   The four-wide run saved 11 commands. Separate stores have independent
   queues. There is no timer to fill a batch.
 * With 64 users and four requests in flight, 45 completed and 19
-  returned unavailable before the [registry size check](GNAP-HOST.md#batch-compatible-grant-creations).
+  returned unavailable before the [registry size check](GNAP-HOST.md#batch-compatible-grant-steps).
   With the check, **64 of 64** completed in 312 calls. The final
   registry occupied 158,239 bytes. Median first authorization was
   3,635.9 ms and p95 was 5,615.6 ms, measured from entry into

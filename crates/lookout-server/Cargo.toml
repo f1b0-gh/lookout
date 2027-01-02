@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+grant-benchmark = ["grant-index", "demo-ledger", "lookout-access/grant-benchmark"]
 grant-index = ["lo-gnap-db/ledger-index","lookout-access/grant-index"]
 demo-ledger = ["lo-gnap-db/ledger-test-support", "dep:uuid"]
 

@@ -1,6 +1,8 @@
 //! Session-bound GNAP rights for Lookout's trusted application router.
 mod batch;
 mod browser_hosts;
+#[cfg(feature = "grant-benchmark")]
+pub mod phase_times;
 pub use browser_hosts::BrowserHosts;
 mod data_policy;
 mod enrolled;
@@ -199,6 +201,17 @@ struct Draft {
     finish: String,
     flow: ClientFlow,
 }
+struct Signed {
+    envelope: lo_gnap_http::RequestEnvelope,
+    nonce: Secret,
+}
+
+struct Continuation {
+    draft: Draft,
+    callback: String,
+    resume_at: tokio::time::Instant,
+}
+
 pub struct Host {
     active: std::sync::RwLock<bool>,
     gate: Arc<batch::Gate>,
@@ -213,11 +226,24 @@ pub struct Host {
 pub struct SessionGrant {
     host: Arc<()>,
     session: Session,
-    flow: ClientFlow,
+    flow: std::sync::Mutex<ClientFlow>,
     actions: Vec<Action>,
     policy_version: String,
     token_expires_at: Option<u64>,
 }
+/// One session generation. Replacement is single-flight, while independent
+/// requests can prepare fresh signed proofs for the same live grant.
+pub type GrantSlot = tokio::sync::Mutex<Option<Arc<SessionGrant>>>;
+
+fn evict_refused<T>(slot: &mut Option<Arc<T>>, refused: &Arc<T>) {
+    if slot
+        .as_ref()
+        .is_some_and(|active| Arc::ptr_eq(active, refused))
+    {
+        *slot = None;
+    }
+}
+
 /// One exact request's original authority; refreshing never extends its deadline.
 pub struct Lease {
     host: Arc<Host>,
@@ -452,25 +478,9 @@ impl Host {
         // Refused local policy checks never initiate a grant. Reserve before
         // constructing or signing the initial request, outside all ledger I/O.
         let _reservation = Arc::new(grant_spacing::start(&self.owners.signer)?);
-        // A second transaction at the same indexed parent can invalidate
-        // the first even with batching off. Hold the store through the
-        // private exchange, never through resource response publication.
-        let _single = if self.gate.width == 1 {
-            let turn = self.gate.turn.lock().await;
-            self.current_session(&session)?;
-            self.snapshot(Some(snapshot.version()))?;
-            Some(turn)
-        } else {
-            None
-        };
         #[cfg(feature = "grant-index")]
-        let _preparing = if self.gate.width > 1 {
-            let permit = self
-                .gate
-                .preparing
-                .acquire()
-                .await
-                .map_err(|_| Error::Unavailable)?;
+        let preparing = if self.gate.width > 1 {
+            let permit = self.gate.prepare(batch::Preparation::Open).await?;
             self.current_session(&session)?;
             self.snapshot(Some(snapshot.version()))?;
             Some(permit)
@@ -512,36 +522,89 @@ impl Host {
         };
         #[cfg(feature = "grant-index")]
         if self.gate.width > 1 {
-            let command = batch::Command::new(
-                self.clone(),
-                &draft,
-                initial,
-                _reservation.clone(),
-                _permit.clone(),
-            )?;
-            let reply = self.gate.submit(command).await?;
-            // A prior creation may already have advanced this home. Claim
-            // against its latest indexed parent, then check every mutation.
-            let _turn = self.gate.turn.lock().await;
-            return self
-                .owners
-                .replay
-                .prepare_indexed_claim(boxed(|| self.complete(draft, reply)))
-                .await
-                .map_err(|_| Error::Unavailable)?;
+            use sha2::{Digest, Sha256};
+            let id = format!("{:x}", Sha256::digest(random()?.expose().as_bytes()));
+            let initial = initial.with_operation_id(&id).map_err(|_| Error::Invalid)?;
+            let signed = self.sign(initial, REQUEST_PROOF_SECONDS)?;
+            let opening = (_reservation, _permit);
+            let batch::Reply::Http(reply) = self
+                .submit(
+                    &draft.session,
+                    draft.snapshot.version(),
+                    Some(&opening),
+                    batch::Operation::Create(signed),
+                )
+                .await?
+            else {
+                return Err(Error::Invalid);
+            };
+            let next = boxed(|| self.interact(draft, reply, Some(&opening))).await?;
+            // Keep the caller's opening and per-key reservation throughout
+            // the flow, but release preparation capacity for a protocol wait.
+            let _resume = if tokio::time::Instant::now() < next.resume_at {
+                drop(preparing);
+                tokio::time::sleep_until(next.resume_at).await;
+                Some(self.gate.prepare(batch::Preparation::Resume).await?)
+            } else {
+                preparing
+            };
+            return self.finish(next, Some(&opening)).await;
         }
-        // The unbatched path can carry its acknowledged parent through all
-        // four steps. No provisional response leaves the private exchange.
-        self.owners
-            .replay
-            .prepare_grant(boxed(|| async {
-                let reply = self.dispatch(initial).await?;
-                self.complete(draft, reply).await
-            }))
-            .await
-            .map_err(|_| Error::Unavailable)?
+        let signed = self.sign(initial, REQUEST_PROOF_SECONDS)?;
+        let next = {
+            let _turn = self.gate.turn.lock().await;
+            self.current_session(&draft.session)?;
+            self.snapshot(Some(draft.snapshot.version()))?;
+            self.owners
+                .replay
+                .prepare_grant(boxed(|| async {
+                    let reply = self.dispatch(signed).await?;
+                    self.interact(
+                        draft,
+                        reply,
+                        #[cfg(feature = "grant-index")]
+                        None,
+                    )
+                    .await
+                }))
+                .await
+                .map_err(|_| Error::Unavailable)??
+        };
+        self.finish(
+            next,
+            #[cfg(feature = "grant-index")]
+            None,
+        )
+        .await
     }
-    async fn complete(&self, draft: Draft, reply: lo_gnap_as::HttpReply) -> Result<SessionGrant> {
+
+    #[cfg(feature = "grant-index")]
+    async fn submit(
+        self: &Arc<Self>,
+        session: &Session,
+        version: &str,
+        opening: Option<&batch::Opening>,
+        operation: batch::Operation,
+    ) -> Result<batch::Reply> {
+        self.gate
+            .submit(batch::Command {
+                host: self.clone(),
+                session: session.clone(),
+                version: version.into(),
+                opening: opening.cloned(),
+                #[cfg(feature = "grant-benchmark")]
+                queued: std::time::Instant::now(),
+                operation,
+            })
+            .await
+    }
+
+    async fn interact(
+        self: &Arc<Self>,
+        draft: Draft,
+        reply: lo_gnap_as::HttpReply,
+        #[cfg(feature = "grant-index")] opening: Option<&batch::Opening>,
+    ) -> Result<Continuation> {
         let Draft {
             session,
             snapshot,
@@ -585,6 +648,56 @@ impl Host {
                         .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             })
             .ok_or(Error::Protocol("interaction origin"))?;
+        let callback = boxed(|| async {
+            #[cfg(feature = "grant-index")]
+            if opening.is_some() {
+                let batch::Reply::Callback(callback) = self
+                    .submit(
+                        &session,
+                        snapshot.version(),
+                        opening,
+                        batch::Operation::Interaction {
+                            handle: handle.into(),
+                            rights: rights.clone(),
+                            finish: finish.clone(),
+                        },
+                    )
+                    .await?
+                else {
+                    return Err(Error::Invalid);
+                };
+                return Ok(callback);
+            }
+            self.bind_and_consent(&session, snapshot.version(), handle, &rights, &finish)
+                .await
+        })
+        .await?;
+        Ok(Continuation {
+            draft: Draft {
+                session,
+                snapshot,
+                actions,
+                rights,
+                finish,
+                flow,
+            },
+            callback,
+            resume_at,
+        })
+    }
+
+    // The AS observes the bound grant again before releasing its private
+    // consent view. Keep that read under the next conditional submission.
+    async fn bind_and_consent(
+        &self,
+        session: &Session,
+        version: &str,
+        handle: &str,
+        rights: &[Access],
+        finish: &str,
+    ) -> Result<String> {
+        #[cfg(feature = "grant-benchmark")]
+        let start = std::time::Instant::now();
         let view = boxed(|| {
             self.owners
                 .server
@@ -592,15 +705,18 @@ impl Host {
         })
         .await
         .map_err(|_| Error::Protocol("bind interaction"))?;
-        self.current_session(&session)?;
-        self.snapshot(Some(snapshot.version()))?;
+        self.current_session(session)?;
+        self.snapshot(Some(version))?;
         if view.client_key != self.owners.signer.key_id()
-            || view.rights != vec![rights]
-            || view.policy_version != snapshot.version()
-            || view.finish_uri.as_deref() != Some(&finish)
+            || view.rights.len() != 1
+            || view.rights[0].as_slice() != rights
+            || view.policy_version != version
+            || view.finish_uri.as_deref() != Some(finish)
         {
             return Err(Error::Denied);
         }
+        #[cfg(feature = "grant-benchmark")]
+        let decision = std::time::Instant::now();
         let callback = boxed(|| {
             self.owners
                 .server
@@ -608,6 +724,34 @@ impl Host {
         })
         .await
         .map_err(|_| Error::Protocol("consent"))?;
+        #[cfg(feature = "grant-benchmark")]
+        {
+            let end = std::time::Instant::now();
+            phase_times::record("claim", start, start, decision, 1);
+            phase_times::record("consent", decision, decision, end, 1);
+        }
+        Ok(callback)
+    }
+
+    async fn finish(
+        self: &Arc<Self>,
+        next: Continuation,
+        #[cfg(feature = "grant-index")] opening: Option<&batch::Opening>,
+    ) -> Result<SessionGrant> {
+        let Continuation {
+            draft:
+                Draft {
+                    session,
+                    snapshot,
+                    mut flow,
+                    actions,
+                    ..
+                },
+            callback,
+            resume_at,
+        } = next;
+        // The AS may mandate a delay. A different grant can advance while
+        // this caller waits. Start the continuation on a new private parent.
         if tokio::time::Instant::now() < resume_at {
             tokio::time::sleep_until(resume_at).await;
         }
@@ -616,7 +760,33 @@ impl Host {
         let continuation = flow
             .finish_redirect_uri(&callback, session.identity().session(), self.now()?)
             .map_err(|_| Error::Protocol("finish binding"))?;
-        let reply = self.dispatch(continuation).await?;
+        let signed = self.sign(continuation, REQUEST_PROOF_SECONDS)?;
+        let reply = boxed(|| async {
+            #[cfg(feature = "grant-index")]
+            if opening.is_some() {
+                let batch::Reply::Http(reply) = self
+                    .submit(
+                        &session,
+                        snapshot.version(),
+                        opening,
+                        batch::Operation::Continue(signed),
+                    )
+                    .await?
+                else {
+                    return Err(Error::Invalid);
+                };
+                return Ok(reply);
+            }
+            let _turn = self.gate.turn.lock().await;
+            self.current_session(&session)?;
+            self.snapshot(Some(snapshot.version()))?;
+            self.owners
+                .replay
+                .prepare_grant(boxed(|| self.dispatch(signed)))
+                .await
+                .map_err(|_| Error::Unavailable)?
+        })
+        .await?;
         self.current_session(&session)?;
         self.snapshot(Some(snapshot.version()))?;
         let token_expires_at = match flow
@@ -629,17 +799,13 @@ impl Host {
         Ok(SessionGrant {
             host: self.identity.clone(),
             session,
-            flow,
+            flow: std::sync::Mutex::new(flow),
             actions,
             policy_version: snapshot.version().into(),
             token_expires_at,
         })
     }
-    async fn authenticate(
-        &self,
-        request: PreparedRequest,
-        proof_seconds: u64,
-    ) -> Result<lo_gnap_http::AuthenticatedRequest> {
+    fn sign(&self, request: PreparedRequest, proof_seconds: u64) -> Result<Signed> {
         if !request.requires_proof() || request.key_reference() != self.owners.signer.key_id() {
             return Err(Error::Denied);
         }
@@ -651,6 +817,20 @@ impl Host {
             .min(self.owners.signer.binding().not_after())
             .min(self.owners.checkpoint.valid_until);
         let nonce = random()?;
+        #[cfg(feature = "grant-benchmark")]
+        let start = std::time::Instant::now();
+        let envelope = request
+            .sign(&self.owners.signer, now, expires, nonce.expose())
+            .map_err(|_| Error::Protocol("sign request"))?;
+        #[cfg(feature = "grant-benchmark")]
+        phase_times::record("sign", start, start, std::time::Instant::now(), 1);
+        Ok(Signed { envelope, nonce })
+    }
+    async fn authenticate(&self, request: Signed) -> Result<lo_gnap_http::AuthenticatedRequest> {
+        let Signed {
+            envelope: signed,
+            nonce,
+        } = request;
         let key = self.owners.signer.key_id();
         let replay = private_proof::PrivateProof {
             store: &self.owners.replay,
@@ -658,9 +838,6 @@ impl Host {
             nonce: nonce.expose(),
             used: Default::default(),
         };
-        let signed = request
-            .sign(&self.owners.signer, now, expires, nonce.expose())
-            .map_err(|_| Error::Protocol("sign request"))?;
         let binding = self.owners.signer.binding();
         let checkpoint = Some(self.owners.checkpoint.as_ref());
         let direct;
@@ -705,11 +882,11 @@ impl Host {
         }
         Ok(proof)
     }
-    async fn dispatch(&self, request: PreparedRequest) -> Result<lo_gnap_as::HttpReply> {
+    async fn dispatch(&self, request: Signed) -> Result<lo_gnap_as::HttpReply> {
         self.owners
             .replay
             .signed_grant_step(async {
-                let proof = self.authenticate(request, REQUEST_PROOF_SECONDS).await?;
+                let proof = self.authenticate(request).await?;
                 boxed(|| self.owners.server.dispatch(&proof))
                     .await
                     .map_err(|_| Error::Protocol("authorization server"))
@@ -723,54 +900,43 @@ impl Host {
     pub async fn admit_cached(
         self: &Arc<Self>,
         caller: &Session,
-        cached: &mut Option<SessionGrant>,
+        cached: &GrantSlot,
         method: &str,
         path: &str,
         body: Vec<u8>,
     ) -> Result<Lease> {
-        let mut outside_grant = false;
-        let result = async {
-            let action = route(method, path)?;
-            if body.len() > 65536 || (method == "GET" && !body.is_empty()) {
-                return Err(Error::Invalid);
-            }
-            let replace = match cached.as_ref() {
-                Some(grant) => {
-                    !self.covers_new_request(caller, grant, self.proof_seconds(action))?
-                }
-                None => true,
-            };
-            if replace {
-                // Cancellation or refusal during fresh consent leaves no
-                // candidate that a later request could treat as admitted.
-                *cached = None;
-                *cached = Some(self.open(caller).await?);
-            }
-            // The grant is current and belongs to this caller. A request
-            // outside its scope cannot consume it or force another grant.
-            if !cached
-                .as_ref()
-                .ok_or(Error::Unavailable)?
-                .actions
-                .contains(&action)
-            {
-                outside_grant = true;
-                return Err(Error::Denied);
-            }
-            self.admit(
-                caller,
-                cached.as_mut().ok_or(Error::Unavailable)?,
-                method,
-                path,
-                body,
-            )
-            .await
+        let action = route(method, path)?;
+        if body.len() > 65536 || (method == "GET" && !body.is_empty()) {
+            return Err(Error::Invalid);
         }
-        .await;
-        if result.is_err() && !outside_grant {
-            // Preserve the refusal. Only a later incoming request may obtain
-            // fresh authority; this request is never replayed after admission.
-            *cached = None;
+        let grant = {
+            let mut slot = cached.lock().await;
+            let reusable = slot
+                .as_ref()
+                .map(|grant| self.covers_new_request(caller, grant, self.proof_seconds(action)))
+                .transpose();
+            match reusable {
+                Ok(Some(true)) => {}
+                Ok(_) => {
+                    // Cancellation during replacement leaves the slot empty.
+                    *slot = None;
+                    *slot = Some(Arc::new(self.open(caller).await?));
+                }
+                Err(error) => {
+                    *slot = None;
+                    return Err(error);
+                }
+            }
+            slot.clone().ok_or(Error::Unavailable)?
+        };
+        if !grant.actions.contains(&action) {
+            return Err(Error::Denied);
+        }
+        let result = self.admit(caller, &grant, method, path, body).await;
+        if result.is_err() {
+            // A late refusal cannot evict a newer grant or retry this request.
+            let mut slot = cached.lock().await;
+            evict_refused(&mut slot, &grant);
         }
         result
     }
@@ -812,7 +978,7 @@ impl Host {
     pub async fn admit(
         self: &Arc<Self>,
         caller: &Session,
-        grant: &mut SessionGrant,
+        grant: &SessionGrant,
         method: &str,
         path: &str,
         body: Vec<u8>,
@@ -825,7 +991,12 @@ impl Host {
         if !Arc::ptr_eq(&self.identity, &grant.host) {
             return Err(Error::Denied);
         }
-        let _turn = self.gate.turn.lock().await;
+        #[cfg(feature = "grant-index")]
+        let _preparing = if self.gate.width > 1 {
+            Some(self.gate.prepare(batch::Preparation::Resource).await?)
+        } else {
+            None
+        };
         let caller = self.current_session(caller)?;
         if caller.identity().session() != grant.session.identity().session() {
             return Err(Error::Denied);
@@ -849,6 +1020,8 @@ impl Host {
         let body_sha256 = format!("{:x}", Sha256::digest(&body));
         let request = grant
             .flow
+            .lock()
+            .map_err(|_| Error::Unavailable)?
             .resource(
                 0,
                 method,
@@ -857,30 +1030,30 @@ impl Host {
                 self.now()?,
             )
             .map_err(|_| Error::Denied)?;
-        let authorization = self
-            .owners
-            .replay
-            .signed_resource_step(async {
-                let proof = self
-                    .authenticate(request, self.proof_seconds(action))
-                    .await?;
-                self.current_session(&session)?;
-                self.snapshot(Some(&grant.policy_version))?;
-                boxed(|| {
-                    self.owners
-                        .server
-                        .authorize_resource_constrained_guarded_at(
-                            &proof,
-                            vec![Access::Reference(action.name().into())],
-                            &self.config.resource_origin,
-                            None,
-                        )
-                })
+        let signed = self.sign(request, self.proof_seconds(action))?;
+        let authorization = boxed(|| async {
+            #[cfg(feature = "grant-index")]
+            if self.gate.width > 1 {
+                let batch::Reply::Authorization(auth) = self
+                    .submit(
+                        &session,
+                        &grant.policy_version,
+                        None,
+                        batch::Operation::Resource(signed, action),
+                    )
+                    .await?
+                else {
+                    return Err(Error::Invalid);
+                };
+                return Ok(*auth);
+            }
+            let _turn = self.gate.turn.lock().await;
+            self.current_session(&session)?;
+            self.snapshot(Some(&grant.policy_version))?;
+            self.resource_step(signed, action, &session, &grant.policy_version)
                 .await
-                .map_err(|_| Error::Denied)
-            })
-            .await
-            .map_err(|_| Error::Unavailable)??;
+        })
+        .await?;
         self.current_session(&session)?;
         self.snapshot(Some(&grant.policy_version))?;
         let lease = Lease {
@@ -902,6 +1075,36 @@ impl Host {
         };
         lease.check()?;
         Ok(lease)
+    }
+
+    async fn resource_step(
+        &self,
+        request: Signed,
+        action: Action,
+        session: &Session,
+        version: &str,
+    ) -> Result<lo_gnap_as::ResourceAuthorization> {
+        self.owners
+            .replay
+            .signed_resource_step(async {
+                let proof = self.authenticate(request).await?;
+                self.current_session(session)?;
+                self.snapshot(Some(version))?;
+                boxed(|| {
+                    self.owners
+                        .server
+                        .authorize_resource_constrained_guarded_at(
+                            &proof,
+                            vec![Access::Reference(action.name().into())],
+                            &self.config.resource_origin,
+                            None,
+                        )
+                })
+                .await
+                .map_err(|_| Error::Denied)
+            })
+            .await
+            .map_err(|_| Error::Unavailable)?
     }
 }
 impl Lease {
@@ -1135,6 +1338,19 @@ fn boxed<'a, F: std::future::Future + Send + 'a>(
 #[cfg(test)]
 mod route_tests {
     use super::*;
+    #[test]
+    fn late_refusal_preserves_a_replacement_even_with_equal_contents() {
+        let retired = Arc::new(1);
+        let fresh = Arc::new(1);
+        let mut slot = Some(fresh.clone());
+        evict_refused(&mut slot, &retired);
+        assert!(
+            slot.as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &fresh))
+        );
+        evict_refused(&mut slot, &fresh);
+        assert!(slot.is_none());
+    }
     #[test]
     fn workflow_changes_have_their_own_permission() {
         let path = "/api/cases/00000000-0000-4000-8000-000000000001/status";

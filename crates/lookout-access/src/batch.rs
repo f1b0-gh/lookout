@@ -1,35 +1,79 @@
-//! Per-store scheduling. Only the creation step may share a publication.
+//! Per-store scheduling. Creation and follow-up steps drain separately.
 //! Requests drive the queue, with neither a timer nor a detached worker.
 pub(super) struct Gate {
+    #[cfg(feature = "grant-index")]
     pub(super) width: usize,
     pub(super) turn: tokio::sync::Mutex<()>,
-    // Give claims, continuations and resource admissions a turn before a
-    // large burst can consume the whole deadline with creations alone.
+    // Limit preparation before signing. An issued grant must not have to
+    // rejoin the tail of the entire opening backlog for its first proof.
+    // Both pools still feed the same ordered store queue below.
     #[cfg(feature = "grant-index")]
-    pub(super) preparing: tokio::sync::Semaphore,
+    starting: tokio::sync::Semaphore,
+    #[cfg(feature = "grant-index")]
+    resuming: tokio::sync::Semaphore,
     #[cfg(feature = "grant-index")]
     waiting: std::sync::Mutex<ready::Waiting>,
 }
+#[cfg(feature = "grant-index")]
+pub(super) enum Preparation {
+    Open,
+    Resume,
+    Resource,
+}
+
 impl Gate {
+    #[cfg(feature = "grant-index")]
+    pub(super) async fn prepare(
+        &self,
+        step: Preparation,
+    ) -> super::Result<tokio::sync::SemaphorePermit<'_>> {
+        let pool = match step {
+            Preparation::Open => &self.starting,
+            Preparation::Resume | Preparation::Resource => &self.resuming,
+        };
+        #[cfg(feature = "grant-benchmark")]
+        let start = std::time::Instant::now();
+        let permit = pool
+            .acquire()
+            .await
+            .map_err(|_| super::Error::Unavailable)?;
+        #[cfg(feature = "grant-benchmark")]
+        {
+            let phase = match step {
+                Preparation::Open => "open_permit",
+                Preparation::Resume => "resume_permit",
+                Preparation::Resource => "resource_permit",
+            };
+            let end = std::time::Instant::now();
+            super::phase_times::record(phase, start, end, end, 1);
+        }
+        Ok(permit)
+    }
+
     pub(super) fn new(width: usize) -> Self {
+        #[cfg(not(feature = "grant-index"))]
+        debug_assert_eq!(width, 1);
         Self {
+            #[cfg(feature = "grant-index")]
             width,
             turn: tokio::sync::Mutex::new(()),
             #[cfg(feature = "grant-index")]
-            preparing: tokio::sync::Semaphore::new(2 * width),
+            starting: tokio::sync::Semaphore::new(2 * width),
+            #[cfg(feature = "grant-index")]
+            resuming: tokio::sync::Semaphore::new(2 * width),
             #[cfg(feature = "grant-index")]
             waiting: Default::default(),
         }
     }
 }
 #[cfg(feature = "grant-index")]
-pub(super) use ready::Command;
+pub(super) use ready::{Command, Opening, Operation, Reply};
 #[cfg(feature = "grant-index")]
 mod ready {
     use super::{
         super::{
-            Draft, Error, Host, PreparedRequest, Result, Session, grant_spacing::Reservation,
-            random,
+            Action, Error, Host, Result, Session, Signed, StoreError, boxed,
+            grant_spacing::Reservation,
         },
         Gate,
     };
@@ -50,7 +94,7 @@ mod ready {
 
     #[derive(Default)]
     pub(super) struct Waiting {
-        queue: VecDeque<(bool, std::sync::Weak<Entry>)>,
+        queue: VecDeque<(Kind, std::sync::Weak<Entry>)>,
         signers: BTreeSet<[u8; 32]>,
         limit: usize,
     }
@@ -69,6 +113,36 @@ mod ready {
         fn width(&self, maximum: usize) -> usize {
             if self.limit == 0 { 1 } else { maximum }
         }
+
+        // The oldest ready job chooses the next group. Search at most
+        // the two pools' total capacity for compatible followers. Keep
+        // skipped jobs in place and never cross a dynamic registry edit.
+        fn take_ready(
+            &mut self,
+            batch: Option<Kind>,
+            count: usize,
+            maximum: usize,
+        ) -> Option<(Kind, std::sync::Weak<Entry>)> {
+            if count >= maximum {
+                return None;
+            }
+            let Some(kind) = batch else {
+                return self.queue.pop_front();
+            };
+            if kind == Kind::Dynamic {
+                if count >= self.width(maximum) || self.queue.front()?.0 != kind {
+                    return None;
+                }
+                return self.queue.pop_front();
+            }
+            let next = self
+                .queue
+                .iter()
+                .take(4 * maximum)
+                .take_while(|(waiting, _)| *waiting != Kind::Dynamic)
+                .position(|(waiting, _)| *waiting == kind)?;
+            self.queue.remove(next)
+        }
     }
 
     impl Gate {
@@ -86,6 +160,53 @@ mod ready {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn oldest_job_leads_and_compatible_followers_keep_their_order() {
+            use Kind::*;
+            let mut pending = Waiting::default();
+            let kinds = [
+                Provisioned,
+                FollowUp,
+                Interaction,
+                Provisioned,
+                FollowUp,
+                Dynamic,
+                Provisioned,
+            ];
+            for kind in kinds {
+                pending.queue.push_back((kind, std::sync::Weak::new()));
+            }
+            assert!(matches!(
+                pending.take_ready(None, 0, 4),
+                Some((Provisioned, _))
+            ));
+            assert!(matches!(
+                pending.take_ready(Some(Provisioned), 1, 4),
+                Some((Provisioned, _))
+            ));
+            assert!(pending.take_ready(Some(Provisioned), 2, 4).is_none());
+            assert!(matches!(
+                pending.take_ready(None, 0, 4),
+                Some((FollowUp, _))
+            ));
+            assert!(pending.take_ready(Some(FollowUp), 1, 1).is_none());
+            assert!(matches!(
+                pending.take_ready(Some(FollowUp), 1, 4),
+                Some((FollowUp, _))
+            ));
+            assert!(matches!(
+                pending.take_ready(None, 0, 4),
+                Some((Interaction, _))
+            ));
+            assert!(matches!(pending.take_ready(None, 0, 4), Some((Dynamic, _))));
+            assert!(pending.take_ready(Some(Dynamic), 1, 4).is_none());
+            assert!(matches!(
+                pending.take_ready(None, 0, 4),
+                Some((Provisioned, _))
+            ));
+            assert!(pending.queue.is_empty());
+        }
+
         #[test]
         fn repeated_keys_are_charged_once_and_exhaustion_stays_serial() {
             let mut pending = Gate::sized(4, REGISTRY_BUDGET - 2 * PER_SIGNER)
@@ -111,54 +232,125 @@ mod ready {
         }
     }
 
-    type Answer = Result<lo_gnap_as::HttpReply>;
+    #[derive(Copy, Clone, PartialEq, Eq)]
+    enum Kind {
+        Dynamic,
+        Provisioned,
+        Interaction,
+        FollowUp,
+    }
+
+    pub(crate) enum Operation {
+        Create(Signed),
+        Interaction {
+            handle: String,
+            rights: Vec<super::super::Access>,
+            finish: String,
+        },
+        Continue(Signed),
+        Resource(Signed, Action),
+    }
+    pub(crate) enum Reply {
+        Http(lo_gnap_as::HttpReply),
+        Callback(String),
+        Authorization(Box<lo_gnap_as::ResourceAuthorization>),
+    }
+    type Answer = Result<Reply>;
+
+    // A caller can disappear after handoff. Its in-flight permit and
+    // grant spacing remain owned until the driver also finishes.
+    pub(crate) type Opening = (Arc<Reservation<'static>>, Arc<OwnedSemaphorePermit>);
     pub(crate) struct Command {
-        host: Arc<Host>,
-        session: Session,
-        version: String,
-        request: PreparedRequest,
-        // A follower can disappear after handoff. Keep its ownership until
-        // both its caller and the actual creation have finished.
-        _spacing: Arc<Reservation<'static>>,
-        _opening: Arc<OwnedSemaphorePermit>,
+        pub host: Arc<Host>,
+        pub session: Session,
+        pub version: String,
+        pub operation: Operation,
+        pub opening: Option<Opening>,
+        #[cfg(feature = "grant-benchmark")]
+        pub queued: std::time::Instant,
     }
     pub(super) struct Entry(Mutex<Option<(Command, oneshot::Sender<Answer>)>>);
 
     impl Command {
-        pub(crate) fn new(
-            host: Arc<Host>,
-            draft: &Draft,
-            request: PreparedRequest,
-            spacing: Arc<Reservation<'static>>,
-            opening: Arc<OwnedSemaphorePermit>,
-        ) -> Result<Self> {
-            let id = format!("{:x}", Sha256::digest(random()?.expose().as_bytes()));
-            Ok(Self {
-                host,
-                session: draft.session.clone(),
-                version: draft.snapshot.version().to_owned(),
-                request: request.with_operation_id(&id).map_err(|_| Error::Invalid)?,
-                _spacing: spacing,
-                _opening: opening,
-            })
+        fn kind(&self) -> Kind {
+            match &self.operation {
+                Operation::Create(_) if self.host.owners.server.has_provisioned_appkeys() => {
+                    Kind::Provisioned
+                }
+                Operation::Create(_) => Kind::Dynamic,
+                Operation::Interaction { .. } => Kind::Interaction,
+                _ => Kind::FollowUp,
+            }
         }
+
+        fn guard(
+            &self,
+        ) -> impl Fn(u64) -> std::result::Result<u64, StoreError> + Send + Sync + 'static + use<>
+        {
+            let host = self.host.clone();
+            let session = self.session.clone();
+            let version = self.version.clone();
+            move |now| {
+                host.current_session(&session)
+                    .map_err(|_| StoreError::Binding)?;
+                let policy = host
+                    .snapshot(Some(&version))
+                    .map_err(|_| StoreError::Binding)?;
+                let until = session
+                    .expires_at()
+                    .min(policy.expires_at())
+                    .min(host.owners.signer.binding().not_after())
+                    .min(host.owners.checkpoint.valid_until);
+                if now >= until {
+                    return Err(StoreError::Expired);
+                }
+                Ok(until)
+            }
+        }
+
         async fn run(self) -> Answer {
-            self.host.current_session(&self.session)?;
-            self.host.snapshot(Some(&self.version))?;
-            self.host
-                .owners
-                .replay
-                .prepare_grant(self.host.dispatch(self.request))
-                .await
-                .map_err(|_| Error::Unavailable)?
+            let Self {
+                host,
+                session,
+                version,
+                operation,
+                opening: _opening,
+                ..
+            } = self;
+            host.current_session(&session)?;
+            host.snapshot(Some(&version))?;
+            let store = &host.owners.replay;
+            match operation {
+                Operation::Create(request) | Operation::Continue(request) => store
+                    .prepare_grant(boxed(|| host.dispatch(request)))
+                    .await
+                    .map_err(|_| Error::Unavailable)?
+                    .map(Reply::Http),
+                Operation::Interaction {
+                    handle,
+                    rights,
+                    finish,
+                } => store
+                    .prepare_indexed_claim(boxed(|| {
+                        host.bind_and_consent(&session, &version, &handle, &rights, &finish)
+                    }))
+                    .await
+                    .map_err(|_| Error::Unavailable)?
+                    .map(Reply::Callback),
+                Operation::Resource(request, action) => {
+                    boxed(|| host.resource_step(request, action, &session, &version))
+                        .await
+                        .map(|auth| Reply::Authorization(Box::new(auth)))
+                }
+            }
         }
     }
 
     impl Gate {
         pub(crate) async fn submit(&self, command: Command) -> Answer {
             let store = command.host.owners.replay.clone();
-            let provisioned = command.host.owners.server.has_provisioned_appkeys();
-            let signer = (!provisioned)
+            let kind = command.kind();
+            let signer = (kind == Kind::Dynamic)
                 .then(|| Sha256::digest(command.host.owners.signer.binding().public_key()).into());
             let (send, mut reply) = oneshot::channel();
             let entry = Arc::new(Entry(Mutex::new(Some((command, send)))));
@@ -176,7 +368,7 @@ mod ready {
                         return Err(Error::Unavailable);
                     }
                 }
-                queue.push_back((provisioned, Arc::downgrade(&entry)));
+                queue.push_back((kind, Arc::downgrade(&entry)));
             }
             // One waiter drives the oldest already queued jobs. Cancelling
             // this driver closes their replies as unknown, without retry.
@@ -188,24 +380,12 @@ mod ready {
                 };
                 let mut jobs = Vec::new();
                 let mut senders = Vec::new();
+                let mut batch = None;
                 {
                     let mut waiting = self.waiting.lock().map_err(|_| Error::Unavailable)?;
-                    // Preserve FIFO at mixed-profile boundaries. A full
-                    // dynamic registry cannot force independent provisioned
-                    // clients onto the serial fallback.
-                    let mut batch = None;
-                    while let Some((static_key, _)) = waiting.queue.front().cloned() {
-                        let width = if static_key {
-                            self.width
-                        } else {
-                            waiting.width(self.width)
-                        };
-                        if jobs.len() >= width || batch.is_some_and(|kind| kind != static_key) {
-                            break;
-                        }
-                        let Some((_, weak)) = waiting.queue.pop_front() else {
-                            break;
-                        };
+                    while let Some((next_kind, weak)) =
+                        waiting.take_ready(batch, jobs.len(), self.width)
+                    {
                         let Some(item) = weak.upgrade() else { continue };
                         let Some((command, send)) =
                             item.0.lock().map_err(|_| Error::Unavailable)?.take()
@@ -218,16 +398,58 @@ mod ready {
                         if !Arc::ptr_eq(&store, &command.host.owners.replay) {
                             return Err(Error::Invalid);
                         }
-                        batch = Some(static_key);
-                        jobs.push(Box::pin(command.run()));
+                        batch = Some(next_kind);
+                        jobs.push(command);
                         senders.push(send);
                     }
                 }
                 if !jobs.is_empty() {
-                    let answers = store
-                        .dispatch_ready_grants(jobs)
-                        .await
-                        .map_err(|_| Error::Unavailable)?;
+                    #[cfg(feature = "grant-benchmark")]
+                    let timing = (
+                        std::time::Instant::now(),
+                        jobs.iter()
+                            .map(|job| {
+                                let phase = match &job.operation {
+                                    Operation::Create(_) => "create",
+                                    Operation::Interaction { .. } => "interaction",
+                                    Operation::Continue(_) => "issue",
+                                    Operation::Resource(..) => "resource",
+                                };
+                                (phase, job.queued)
+                            })
+                            .collect::<Vec<_>>(),
+                    );
+                    let answers = if matches!(batch, Some(Kind::Interaction | Kind::FollowUp)) {
+                        let ready = jobs
+                            .into_iter()
+                            .map(|job| (job.guard(), boxed(|| job.run())))
+                            .collect();
+                        if batch == Some(Kind::Interaction) {
+                            store.dispatch_ready_interactions(ready).await
+                        } else {
+                            store.dispatch_ready_steps(ready).await
+                        }
+                    } else {
+                        store
+                            .dispatch_ready_grants(
+                                jobs.into_iter().map(|job| boxed(|| job.run())).collect(),
+                            )
+                            .await
+                    }
+                    .map_err(|_| Error::Unavailable)?;
+                    #[cfg(feature = "grant-benchmark")]
+                    {
+                        let end = std::time::Instant::now();
+                        for (phase, queued) in timing.1 {
+                            super::super::phase_times::record(
+                                phase,
+                                queued,
+                                timing.0,
+                                end,
+                                senders.len(),
+                            );
+                        }
+                    }
                     if answers.len() != senders.len() {
                         return Err(Error::Unavailable);
                     }
@@ -238,5 +460,45 @@ mod ready {
                 drop(turn);
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "grant-index"))]
+mod tests {
+    use super::{Gate, Preparation};
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Waker},
+    };
+
+    #[test]
+    fn queued_openings_leave_bounded_room_for_current_grants() {
+        let gate = Gate::new(4);
+        let starts = gate.starting.try_acquire_many(8).unwrap();
+        let mut queued = pin!(gate.prepare(Preparation::Open));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(queued.as_mut().poll(&mut cx).is_pending());
+
+        // Saturate and release the other pool while a real opener waits.
+        let resources = gate.resuming.try_acquire_many(8).unwrap();
+        let mut proof = pin!(gate.prepare(Preparation::Resource));
+        assert!(proof.as_mut().poll(&mut cx).is_pending());
+        drop(resources);
+        assert!(matches!(
+            proof.as_mut().poll(&mut cx),
+            std::task::Poll::Ready(Ok(_))
+        ));
+        let mut resume = pin!(gate.prepare(Preparation::Resume));
+        assert!(matches!(
+            resume.as_mut().poll(&mut cx),
+            std::task::Poll::Ready(Ok(_))
+        ));
+        assert!(queued.as_mut().poll(&mut cx).is_pending());
+        drop(starts);
+        assert!(matches!(
+            queued.as_mut().poll(&mut cx),
+            std::task::Poll::Ready(Ok(_))
+        ));
     }
 }

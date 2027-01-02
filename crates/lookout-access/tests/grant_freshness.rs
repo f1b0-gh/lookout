@@ -123,9 +123,9 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
                 },
             )?;
             let path = "/api/cases/00000000-0000-4000-8000-000000000001/queries";
-            let mut cache = None;
+            let cache = lookout_access::GrantSlot::default();
             let first = host
-                .admit_cached(&alice, &mut cache, "POST", path, b"first".to_vec())
+                .admit_cached(&alice, &cache, "POST", path, b"first".to_vec())
                 .await?;
             let first_evidence = first.evidence()?;
             let first_token = first_evidence["resource_authorization"]["claims"]["jti"].clone();
@@ -135,7 +135,7 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
             clock.offset.fetch_add(25, Ordering::SeqCst);
             // The token still covers a complete new proof window: reuse it.
             let mut second = host
-                .admit_cached(&alice, &mut cache, "POST", path, b"second".to_vec())
+                .admit_cached(&alice, &cache, "POST", path, b"second".to_vec())
                 .await?;
             let second_evidence = second.evidence()?;
             assert_eq!(
@@ -151,7 +151,7 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
             // The second request remains live under its own original proof.
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let third = host
-                .admit_cached(&alice, &mut cache, "POST", path, b"third".to_vec())
+                .admit_cached(&alice, &cache, "POST", path, b"third".to_vec())
                 .await?;
             let third_evidence = third.evidence()?;
             assert_ne!(
@@ -171,28 +171,16 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
             // A short actor window cannot be extended by replacing its grant.
             // Reuse the same token when that independent ceiling is the limit.
             let short = signin(&auth, &clock, 40).await?;
-            let mut short_cache = None;
+            let short_cache = lookout_access::GrantSlot::default();
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let short_first = host
-                .admit_cached(
-                    &short,
-                    &mut short_cache,
-                    "POST",
-                    path,
-                    b"short-first".to_vec(),
-                )
+                .admit_cached(&short, &short_cache, "POST", path, b"short-first".to_vec())
                 .await?;
             let short_token =
                 short_first.evidence()?["resource_authorization"]["claims"]["jti"].clone();
             clock.offset.fetch_add(20, Ordering::SeqCst);
             let short_next = host
-                .admit_cached(
-                    &short,
-                    &mut short_cache,
-                    "POST",
-                    path,
-                    b"short-next".to_vec(),
-                )
+                .admit_cached(&short, &short_cache, "POST", path, b"short-next".to_vec())
                 .await?;
             assert_eq!(
                 short_next.evidence()?["resource_authorization"]["claims"]["jti"],
@@ -207,7 +195,7 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
             assert!(matches!(
                 host.admit_cached(
                     &alice,
-                    &mut short_cache,
+                    &short_cache,
                     "POST",
                     path,
                     b"other-browser".to_vec()
@@ -215,26 +203,26 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
                 .await,
                 Err(Error::Denied)
             ));
-            assert!(short_cache.is_none());
+            assert!(short_cache.lock().await.is_none());
             // Refreshing the cache cannot restore a withdrawn current policy.
             policy_owner.replace(policy(2, false)?, clock.now()?)?;
             assert!(matches!(
-                host.admit_cached(&alice, &mut cache, "POST", path, b"refused".to_vec())
+                host.admit_cached(&alice, &cache, "POST", path, b"refused".to_vec())
                     .await,
                 Err(Error::StalePolicy)
             ));
-            assert!(cache.is_none());
+            assert!(cache.lock().await.is_none());
             assert!(matches!(
-                host.admit_cached(&alice, &mut cache, "POST", path, b"still-refused".to_vec())
+                host.admit_cached(&alice, &cache, "POST", path, b"still-refused".to_vec())
                     .await,
                 Err(Error::Denied)
             ));
-            assert!(cache.is_none());
+            assert!(cache.lock().await.is_none());
             policy_owner.replace(policy(3, true)?, clock.now()?)?;
             assert!(matches!(third.check(), Err(Error::StalePolicy)));
             tokio::time::sleep(std::time::Duration::from_secs(5)).await;
             let current = host
-                .admit_cached(&alice, &mut cache, "POST", path, b"current".to_vec())
+                .admit_cached(&alice, &cache, "POST", path, b"current".to_vec())
                 .await?;
             auth.logout(
                 alice.token().expose(),
@@ -242,11 +230,11 @@ fn sequential_new_requests_replace_short_grants_without_extending_old_leases() -
                 alice.csrf().expose(),
             )?;
             assert!(matches!(
-                host.admit_cached(&alice, &mut cache, "POST", path, b"logged-out".to_vec())
+                host.admit_cached(&alice, &cache, "POST", path, b"logged-out".to_vec())
                     .await,
                 Err(Error::Denied)
             ));
-            assert!(cache.is_none());
+            assert!(cache.lock().await.is_none());
             assert!(matches!(current.check(), Err(Error::Denied)));
             store.close().await?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())

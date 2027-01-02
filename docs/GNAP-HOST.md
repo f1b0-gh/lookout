@@ -40,7 +40,7 @@ changing capacity. Omitted fields use these defaults.
 | `https_connections` | `requests`–8,192 | Incoming TLS connections. |
 | `http_connections` | `https_connections`–8,192 | Internal HTTP connections. |
 | `records` | 1–262,144 | GNAP records per store. A grant needs several records. The ledger byte cap still applies. |
-| `ready_batch` | 1–4, up to `openings` | Compatible creations already waiting on one indexed store. |
+| `ready_batch` | 1–4, up to `openings` | Ready compatible operations at one indexed store. |
 | `buffered_index` | Boolean | Group local index saves when using `grant-index` and an independently durable journal. |
 | `open_homes` | 1–8,192 | Signer stores held open together, excluding the control store. |
 
@@ -152,29 +152,53 @@ the host stops. Inspect the retained root, pending files, ledger and
 backup before restarting. Do not delete uncertain custody files to force
 a retry. Enrollment does not extend the authority's original expiry.
 
-## Batch compatible grant creations
+## Batch compatible grant steps
 
 Build with `--features grant-index` and set `ready_batch` above one to
 opt in. Start with a low opening limit and compare on the same hardware.
-The default path serializes private grant exchanges and resource
-admissions within a store to avoid invalidating each other's parent
-revision. Other stores proceed independently. At higher widths the
-[scheduler](../crates/lookout-access/src/batch.rs) immediately takes
-up to that many queued creations at one store. It adds no timer.
-At most two batches can prepare per store at a time, so completed
-creations have an opportunity to continue during a burst.
-Every grant has its own signature, nonce, session, operation ID and
-result. The GNAP store validates dependencies against one parent and
-commits compatible changes together. Claims, consent, continuation and
-first resource admission remain separate. A single uncontended indexed
-flow targets five ledger operations. Sharing the first submission
-across four grants can reduce 20 calls to 17. The four-user control
-used 18 calls because the queue drains as soon as it can. Stale or
-incompatible work can fail. Lookout does not retry it automatically.
+The [scheduler](../crates/lookout-access/src/batch.rs) takes up to that
+many compatible requests already waiting on one store. It adds no timer.
+The default width is one. Different stores proceed independently.
+The host signs before taking the store turn. A continuation waits for its
+advertised time outside that turn and starts from a fresh private scope.
 
-The queue preserves arrival order across legacy and provisioned groups.
-It drains only one profile per batch. Provisioned keys need no registry
-update and retain their configured width as the roster grows.
+With batching enabled, each store allows up to twice the configured width
+of openings to prepare work at a time. A second pool of the same size
+serves resource requests and continuations returning from a wait. With
+width four, eight active openings cannot consume the eight permits for
+follow-up work. An immediate continuation keeps its original permit. The
+two pools feed a single ordered queue. This separation preserves a place
+for an issued grant even when many new openings are waiting. It does
+not increase the configured opening or HTTP limits.
+
+Each interactive grant still has five distinct steps through first use.
+Creation, browser binding, consent, token issuance and resource admission
+each require their own successful decision. The queue keeps legacy and
+provisioned creations separate, and drains subsequent steps independently
+of creations. The oldest waiting operation sets the type of the next
+group. The scheduler looks ahead up to four times the width for matching
+jobs. Skipped jobs retain their place ahead of new arrivals. A legacy
+registration stops the search. No job can claim a different user's result.
+
+Browser binding and consent use two separate submissions
+within one private operation. Acknowledged binding lets the host check
+the returned identity, rights, policy and redirect before it can request
+consent. The decision must still match that exact revision. Losing either
+response stops the flow.
+Provisioned clients consume no registry space.
+
+Jobs share one exact ledger parent. Each retains its signer, session,
+policy checks, dependencies and result. A conflicting later write or read
+can fail. A lost reply can follow a committed operation. The host never
+automatically replays the group. An uncontended indexed flow targets five
+calls. Four perfectly aligned grants can share five submissions in the
+best case. Immediate drains and mismatched arrivals usually need more.
+
+A session slot serializes replacement of a cached grant. Each incoming
+request obtains a separate proof with a fresh nonce and its own lease.
+Only constructing the request locks the client flow. An older request
+that fails after replacement cannot discard the new grant. Publication
+still checks the original lease and obtains a fresh fence for each effect.
 
 For legacy keys the indexed store limits a staged creation to 64 KiB of input.
 A large client registry can cause simultaneous creations to fall back
@@ -255,10 +279,13 @@ Lookout server.
 
 Use [the native prerequisites](../crates/lookout-server/README.md#verify-browser-signing-keys)
 and a fresh owned `LOOKOUT_RUN`. Set `LO_LEDGER_NODE` to the release QUIC
-binary built from the locked Commons checkout. The trials used Rust
-1.101.0, the [benchmark profile](../config/gnap-benchmark.toml) and a
-node compiled with optimization level 2, 128 code generation units
-and LTO disabled. Keep the same binary for every voter and reopen.
+binary built from the locked Commons checkout. The signed trials used
+Rust 1.101.0 and the [benchmark profile](../config/gnap-benchmark.toml)
+for Lookout. The earlier local comparison used a node compiled with
+optimization level 2, 128 code generation units and LTO disabled. The
+[single-VM comparison](GNAP-CAPACITY.md#what-changed-when-all-five-steps-could-batch)
+used release builds of the node with only the QUIC feature enabled.
+Keep the same binary for every voter and reopen.
 Run from the repository root.
 
 ```sh
@@ -276,7 +303,8 @@ LOOKOUT_SIGNED_LOAD=16 LOOKOUT_LOAD_ROSTER=legacy signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=1 LOOKOUT_LOAD_POPULATION=4097 signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=1,16,128,1000 LOOKOUT_LOAD_VERIFY=1 LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=1,16,128,1000 LOOKOUT_BATCH_WIDTH=4 signed_test signed_concurrency
-LOOKOUT_SIGNED_LOAD=16 LOOKOUT_BATCH_WIDTH=1 signed_test signed_concurrency
+LOOKOUT_SIGNED_LOAD=1,4,16,128 LOOKOUT_BATCH_WIDTH=4 LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
+LOOKOUT_SIGNED_LOAD=1,4,16 LOOKOUT_BATCH_WIDTH=1 LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=16 LOOKOUT_LOAD_WORKERS=12 LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=16 LOOKOUT_LOAD_WORKERS=12 LOOKOUT_LOAD_LAYOUT=homes LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=16 LOOKOUT_BATCH_WIDTH=4 LOOKOUT_LOAD_OPENINGS=4 signed_test signed_concurrency
@@ -298,6 +326,24 @@ Bulk enrollment prepares up to four independent controller groups at
 once, bounded by the configured worker count. This setup, OIDC login
 and ledger startup finish before the synchronized release.
 
+With a compatible ledger executable, set `LOOKOUT_LOAD_LAYOUT=cohost`
+to group up to eight signer homes in six processes per group. The fixture
+keeps separate journals, keys, listener addresses and revision checks.
+A process failure can affect every member. This test layout still needs
+the same storage per stream. It requires the cohost manifest extension
+and fails on the original node. The server does not select it automatically.
+
+A one-user wave runs a separate 16-request cache check after the timed
+opening. `CACHED_LOAD` reports its makespan and commands. To include
+phase diagnostics, use `--features lookout-server/grant-benchmark` in
+the test command. The `phases` field includes signing, the time spent
+waiting for preparation capacity, the store queue wait and elapsed time
+per shared drain. An `open_permit`, `resume_permit` or `resource_permit`
+entry contains only queue time. The interaction interval includes
+both claim and consent. The latter two timers also report their individual
+elapsed times. Members overlap. Never sum their durations to estimate CPU
+or network time.
+
 The clock starts once all tasks are waiting. Every caller attempts
 one opening and, on success, first authorization for `GET /api/alerts`.
 The fixture checks the owner and token key. It sends no browser
@@ -313,6 +359,9 @@ the per-flow command count. Grant and authorization percentiles use successes
 for that stage. The all-outcomes distribution includes refusals.
 Read the counts even when the test exits successfully. Overload is an
 observed outcome. Small unsaturated controls must complete successfully.
+If the final registry observation fails, `INCOMPLETE_LOAD` preserves
+the timed counts, marks the failing check and fails the test. An absent
+registry measurement proves nothing about client registration.
 
 Use `LOOKOUT_LOAD_VERIFY=1` for a pass or fail check. It requires every
 request to succeed and first authorization p95 at or below 100, 250, 500
