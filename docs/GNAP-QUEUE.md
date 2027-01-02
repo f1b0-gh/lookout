@@ -135,8 +135,12 @@ except the commands column, which was identical across the three runs.
 | 128 | 384/384 | 161 | 7.32 ms | 4,833 ms | 4,867 / 4,202 / 7,527 | 48/384 |
 
 At 128 callers even the slowest wave spent only 73 ms between groups
-with work waiting, compared with 7,432 ms serving groups. Breaking down
-service time is the next step toward the 500 ms p95 target.
+with work waiting, compared with 7,432 ms serving groups.
+
+The follow-up [GNAP service comparison](GNAP-SERVICE.md) measured
+what happens inside those groups. Reusing encrypted rows reduced local
+index lookups. Median waits improved at 16 and 128 callers, while p95
+remained above target at both sizes.
 
 ## How to repeat the comparison
 
