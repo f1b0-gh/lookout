@@ -50,10 +50,16 @@ impl GrantLimits {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Turn {
+    #[cfg(feature = "grant-benchmark")]
+    finished: Option<std::time::Instant>,
+}
+
 pub(super) struct Gate {
     #[cfg(feature = "grant-index")]
     pub(super) width: usize,
-    pub(super) turn: tokio::sync::Mutex<()>,
+    pub(super) turn: tokio::sync::Mutex<Turn>,
     // Limit preparation before signing. An issued grant must not have to
     // rejoin the tail of the entire opening backlog for its first proof.
     // Both pools still feed the same ordered store queue below.
@@ -123,7 +129,7 @@ impl Gate {
         Self {
             #[cfg(feature = "grant-index")]
             width: limits.width,
-            turn: tokio::sync::Mutex::new(()),
+            turn: Default::default(),
             starting: limits.starting.map(Semaphore::new),
             resuming: limits.resuming.map(Semaphore::new),
             #[cfg(feature = "grant-benchmark")]
@@ -472,6 +478,8 @@ mod ready {
                     result=&mut reply=>return result.map_err(|_|Error::Unavailable)?,
                     turn=self.turn.lock()=>turn,
                 };
+                #[cfg(feature = "grant-benchmark")]
+                let mut turn = turn;
                 let mut jobs = Vec::new();
                 let mut senders = Vec::new();
                 let mut batch = None;
@@ -534,6 +542,18 @@ mod ready {
                     #[cfg(feature = "grant-benchmark")]
                     {
                         let end = std::time::Instant::now();
+                        // Per store, count each drain once. A gap counts only
+                        // if a member was waiting after the previous drain.
+                        if let Some(queued) = timing.1.iter().map(|(_, t)| *t).min() {
+                            let previous = turn.finished.replace(end).unwrap_or(timing.0);
+                            super::super::phase_times::record(
+                                "drain",
+                                queued.max(previous),
+                                timing.0,
+                                end,
+                                senders.len(),
+                            );
+                        }
                         for (phase, queued) in timing.1 {
                             super::super::phase_times::record(
                                 phase,

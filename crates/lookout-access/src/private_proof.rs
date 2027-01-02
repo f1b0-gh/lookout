@@ -10,6 +10,8 @@ pub(super) struct PrivateProof<'a> {
     pub key: &'a str,
     pub nonce: &'a str,
     pub used: AtomicBool,
+    #[cfg(feature = "grant-benchmark")]
+    pub started: std::time::Instant,
 }
 
 impl lo_sig::AsyncReplayStore for PrivateProof<'_> {
@@ -25,6 +27,14 @@ impl lo_sig::AsyncReplayStore for PrivateProof<'_> {
             {
                 return Err(StoreError::Binding);
             }
+            #[cfg(feature = "grant-benchmark")]
+            super::phase_times::record(
+                "verify",
+                self.started,
+                self.started,
+                std::time::Instant::now(),
+                1,
+            );
             self.store
                 .stage_private_nonce(key_id, nonce, deadline)
                 .await

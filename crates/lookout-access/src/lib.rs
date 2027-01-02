@@ -830,6 +830,8 @@ impl Host {
             key: &key,
             nonce: nonce.expose(),
             used: Default::default(),
+            #[cfg(feature = "grant-benchmark")]
+            started: std::time::Instant::now(),
         };
         let binding = self.owners.signer.binding();
         let checkpoint = Some(self.owners.checkpoint.as_ref());

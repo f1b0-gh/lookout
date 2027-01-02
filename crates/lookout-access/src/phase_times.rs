@@ -16,6 +16,11 @@ struct Sample {
 
 static TRIAL: Mutex<Option<Vec<Sample>>> = Mutex::new(None);
 
+// Up to 1,000 callers, each with three preparation permits, three
+// signatures, three verifications, four jobs, four drains and two
+// interaction intervals. Keep the final resource samples under load.
+const MAX_SAMPLES: usize = 19_000;
+
 /// Start an isolated wave in a single test process.
 pub fn start() {
     if let Ok(mut trial) = TRIAL.lock() {
@@ -32,7 +37,7 @@ pub(super) fn record(
 ) {
     if let Ok(mut trial) = TRIAL.lock()
         && let Some(data) = trial.as_mut()
-        && data.len() < 10_000
+        && data.len() < MAX_SAMPLES
     {
         data.push(Sample {
             phase,
@@ -56,6 +61,8 @@ pub fn finish() -> serde_json::Value {
         "resume_permit",
         "resource_permit",
         "sign",
+        "verify",
+        "drain",
         "create",
         "interaction",
         "claim",
@@ -80,9 +87,15 @@ pub fn finish() -> serde_json::Value {
         }
         let mut times: Vec<_> = samples.iter().map(|s| s.service.as_micros()).collect();
         result[phase] = json!({"count": samples.len(),"service_us":summary(&mut times)});
-        // Claim and consent are intervals inside an interaction. Signing
-        // also runs outside the drain. Only queued jobs have drain widths.
-        if !matches!(phase, "sign" | "claim" | "consent") {
+        if phase == "drain" {
+            result[phase]["backlog_gap_us"] = summary(&mut waits);
+            result[phase]["total_gap_us"] = json!(waits.iter().sum::<u128>());
+            result[phase]["total_service_us"] = json!(times.iter().sum::<u128>());
+            continue;
+        }
+        // Only queued jobs have drain widths. Verification ends when
+        // the signer asks to consume its nonce.
+        if !matches!(phase, "sign" | "verify" | "claim" | "consent") {
             let mut widths = [0usize; 4];
             for s in &samples {
                 widths[s.concurrency - 1] += 1;
