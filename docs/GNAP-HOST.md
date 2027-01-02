@@ -41,6 +41,8 @@ changing capacity. Omitted fields use these defaults.
 | `http_connections` | `https_connections`–8,192 | Internal HTTP connections. |
 | `records` | 1–262,144 | GNAP records per store. A grant needs several records. The ledger byte cap still applies. |
 | `ready_batch` | 1–4, up to `openings` | Ready compatible operations at one indexed store. |
+| `opening_preparations` | Optional, 1–`openings` | New grants preparing concurrently on each store. |
+| `followup_preparations` | Optional, 1–`requests` | Resource proofs and continuations returning from a wait on each store. |
 | `buffered_index` | Boolean | Group local index saves when using `grant-index` and an independently durable journal. |
 | `open_homes` | 1–8,192 | Signer stores held open together, excluding the control store. |
 
@@ -162,14 +164,75 @@ The default width is one. Different stores proceed independently.
 The host signs before taking the store turn. A continuation waits for its
 advertised time outside that turn and starts from a fresh private scope.
 
-With batching enabled, each store allows up to twice the configured width
-of openings to prepare work at a time. A second pool of the same size
-serves resource requests and continuations returning from a wait. With
-width four, eight active openings cannot consume the eight permits for
-follow-up work. An immediate continuation keeps its original permit. The
-two pools feed a single ordered queue. This separation preserves a place
-for an issued grant even when many new openings are waiting. It does
-not increase the configured opening or HTTP limits.
+### Tune preparation independently
+
+The host can prepare more requests than it submits at once. For example,
+these settings let twelve new grants prepare on one store, reserve a
+separate pool of four permits for follow-up work and submit at most
+four compatible jobs per ledger group.
+
+```json
+{
+  "requests": 16,
+  "openings": 16,
+  "opening_preparations": 12,
+  "followup_preparations": 4,
+  "ready_batch": 4
+}
+```
+
+Both settings work with serial dispatch too. When omitted, a pool imposes
+no additional limit at width one. With batching enabled, each omitted
+pool defaults to eight permits, with new openings capped by `openings`.
+This keeps the previous width-four defaults. At widths two and three,
+set both pools to four or six respectively to retain the previous limits.
+Global request and opening limits still apply across all stores.
+
+The host reserves the signing key before waiting for a preparation slot.
+The 30-second opening deadline includes the queue. An immediate continuation
+keeps its opening preparation permit. A required protocol wait releases
+that permit while retaining the global opening and key reservation.
+On resumption the host acquires a follow-up permit and rechecks the
+session and policy before signing. An issued grant can use the follow-up
+pool while new openings are queued.
+
+### What changed under load?
+
+On 2 January 2027, all 192 callers in [12 signed waves](GNAP-PREPARATION.csv)
+reached first authorization. Each wave of 16 independent LO keys took
+21 ledger adapter calls in total. The largest group always contained four
+jobs. Doubling either pool let 16 callers hold permits concurrently, up
+from eight. Both comparisons showed shorter waits for the enlarged pool
+and longer waits for the ledger.
+
+| Pool varied | Opening permits | Follow-up permits | Opening wait p95 | Resource permit wait p95 | First authorization p95 | Under 1 s |
+|---|---:|---:|---:|---:|---:|---:|
+| Opening | 8 | 8 | 511 ms | 2 µs | 1,043 ms | 28/48 |
+| Opening | 16 | 8 | 3 µs | 111 ms | 1,207 ms | 0/48 |
+| Follow-up | 16 | 8 | 1 µs | 95 ms | 870 ms | 48/48 |
+| Follow-up | 16 | 16 | 2 µs | 1 µs | 1,050 ms | 32/48 |
+
+Each p95 is the median of three wave p95s. With 16 samples the nearest-rank
+p95 is the slowest caller. Each comparison reversed the order for the middle
+pair. Compare rows within each pair of settings. One-minute load averages
+on the shared 12-CPU host ranged from 17.52 to 22.19 in the opening tests
+and 13.41 to 16.87 in the follow-up tests.
+
+With more opening permits, the p95 queue time for token issuance rose
+from 101 to 324 ms. With more follow-up permits, the p95 ledger queue
+time for resource authorization rose from 143 to 206 ms. None of the
+waves met the 250 ms target. Keep the width-four defaults unless
+[measurements on the intended host](#reproduce-the-local-concurrency-tests)
+show a benefit.
+
+The same Rust 1.101.0 release build used four host workers, 16 request
+slots and 16 global openings. Each wave used a fresh buffered index,
+three brokers and three durable voters over loopback QUIC. Timing covered
+grant opening through first authorization for `GET /api/alerts`. It
+excluded key generation, OIDC sign-in and startup. The fixture did
+not run a browser or execute the alerts query.
+
+### What the ledger combines
 
 Each interactive grant still has five distinct steps through first use.
 Creation, browser binding, consent, token issuance and resource admission
@@ -310,6 +373,27 @@ LOOKOUT_SIGNED_LOAD=16 LOOKOUT_LOAD_WORKERS=12 LOOKOUT_LOAD_LAYOUT=homes LOOKOUT
 LOOKOUT_SIGNED_LOAD=16 LOOKOUT_BATCH_WIDTH=4 LOOKOUT_LOAD_OPENINGS=4 signed_test signed_concurrency
 LOOKOUT_SIGNED_LOAD=64 LOOKOUT_BATCH_WIDTH=4 LOOKOUT_LOAD_OPENINGS=16 LOOKOUT_LOAD_WINDOW=4 signed_test signed_concurrency
 ```
+
+To compare preparation limits, keep the same ledger width, index policy,
+admission limits and follow-up pool. For example, run the following from
+the same shell with the `signed_test` function above.
+
+```sh
+for permits in 8 16; do
+  LOOKOUT_SIGNED_LOAD=16 LOOKOUT_LOAD_OPENINGS=16 LOOKOUT_BATCH_WIDTH=4 \
+    LOOKOUT_OPENING_PREPARATIONS="$permits" LOOKOUT_FOLLOWUP_PREPARATIONS=8 \
+    LOOKOUT_LOAD_INDEX=buffered signed_test signed_concurrency
+done
+```
+
+For the follow-up comparison, hold `LOOKOUT_OPENING_PREPARATIONS` at 16
+and vary `LOOKOUT_FOLLOWUP_PREPARATIONS` between 8 and 16 instead.
+Compare first authorization p95, completion counts and ledger calls
+together. A shorter wait to prepare may move time into the store queue.
+Each `SIGNED_LOAD` record identifies both pool limits. A null value means
+that pool is disabled. With `grant-benchmark`, `peak_occupied` records
+the largest observed number of occupied permits on a single store at
+acquisition. It includes work waiting for the ledger.
 
 The [fixture](../crates/lookout-server/src/state/users/tests/scale.rs)
 defaults to one fresh indexed six-process store per wave and four host

@@ -35,10 +35,13 @@ combines compatible creations or later steps already waiting on one
 indexed parent. The [binding and consent checks](src/lib.rs) stay in
 one private grant scope. The first conditional submission binds the
 browser and the second validates the exact child before recording consent.
-A protocol wait releases preparation capacity and the store turn.
-Separate bounded pools let new openings and resource proofs make progress
-independently. A continuation after a wait uses the resource pool. Both
-pools submit through the same ordered store queue.
+The [directory](src/browser_hosts.rs) shares one pair of preparation
+pools per store across signers and rotations. The operator can bound
+[opening and follow-up work](../../docs/GNAP-HOST.md#tune-preparation-independently)
+separately from ledger batch size. A protocol wait releases preparation
+capacity and the store turn. The global opening and per-key reservation
+remain held. A continuation after a wait uses the resource pool and
+rechecks the session and policy. Both pools share one ordered store turn.
 
 The [session slot](src/lib.rs) protects grant replacement. Independent
 requests use separate nonces and lease checks, and hold the client flow
@@ -50,8 +53,8 @@ groups use a verified LO resolver and a private AS directory. A missing
 key, mismatched subject assignment or invalid operational head fails
 closed. Earlier groups use the direct event history and the dynamic
 client registry. In the [store queue](src/batch.rs) the oldest job selects
-the group type. The scheduler can collect compatible followers within the
-two pools' combined capacity. Skipped jobs retain their order, and a
+the group type. The scheduler scans at most four batch widths for
+compatible followers regardless of pool capacity. Skipped jobs retain their order, and a
 dynamic registration always stops a search for another operation type.
 Only dynamic clients consume the registry size budget.
 

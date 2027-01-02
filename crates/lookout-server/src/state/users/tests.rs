@@ -58,7 +58,9 @@ fn browser_keys_survive_reopen_and_isolate_signed_grants() -> Result<()> {
 async fn signed() -> Result<()> {
     let dir = Directory::new();
     let issuer = oidc::Issuer::start().await?;
-    let config = config(&dir.directory("users"), &issuer.origin)?;
+    let mut config = config(&dir.directory("users"), &issuer.origin)?;
+    config.capacity.opening_preparations = Some(1);
+    config.capacity.followup_preparations = Some(2);
     let now = SystemClock.now()?;
     let material = generate(&config.origin, &config.resource, now, now + 3600)?;
     let directory = config.state.join(DIRECTORY);
@@ -125,8 +127,17 @@ async fn signed() -> Result<()> {
     let second = clients.for_session(&bob)?;
     assert!(!Arc::ptr_eq(&first, &second));
     let start = std::time::Instant::now();
-    let mut a = first.open(&alice).await?;
-    let mut b = second.open(&bob).await?;
+    // The second session uses Alice's key and must be refused even with
+    // a saturated preparation pool. Bob can wait for his own opening.
+    let (a, duplicate, b) = tokio::join!(
+        biased;
+        first.open(&alice),
+        first.open(&other),
+        second.open(&bob),
+    );
+    assert!(matches!(duplicate, Err(Error::GrantInProgress { .. })));
+    let mut a = a?;
+    let mut b = b?;
     eprintln!(
         "Two distinct LO clients completed signed grants without a retry in {:?}",
         start.elapsed()
