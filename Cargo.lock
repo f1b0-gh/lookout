@@ -2514,9 +2514,9 @@ dependencies = [
 
 [[package]]
 name = "lo-control"
-version = "0.1.1+lo.g714abfa00e57"
+version = "0.1.4+lo.g3342847019cb"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "abe5c027701db17f6d335538c90e235dc00e2e9b05185267f838264c3aa89e60"
+checksum = "cd6fe952b21cfdf043b9f4ae0d5951031456a8aa7746f9fb6080a227da9bf0a6"
 dependencies = [
  "lo-gnap-as",
  "lo-gnap-core",
@@ -2584,9 +2584,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-as"
-version = "0.1.1+lo.g714abfa00e57"
+version = "0.1.4+lo.g3342847019cb"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "4ddfdee4f3fc44be32b2cb8e6a724383817f5296ccd609d3cf7bb136d6d0b6dc"
+checksum = "dd0242e3d49db25bbe72b7392f8f40eaa5583279c0127d90a5e58a1ed7e0fc04"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2617,9 +2617,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-authority"
-version = "0.1.1+lo.g714abfa00e57"
+version = "0.1.4+lo.g3342847019cb"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "972b3f98fb5f96828a3b8227b60a4002e26b248085af24f49cbe33a2e2912408"
+checksum = "7fb7d79e36bc9cffe61befa6477dd61c1de3d1d4c7eb59de31eacf435aed1149"
 dependencies = [
  "bytes",
  "cedar-policy",
@@ -2658,9 +2658,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-binding-host"
-version = "0.1.1+lo.g714abfa00e57"
+version = "0.1.4+lo.g3342847019cb"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "b6d49916e7ce65655d9e561a1b0f0b0bf234183446bc19b7ddb5713fe4b8e876"
+checksum = "63e4006a40f535018eb21699e0f9e720c948411e2a4369a1ef0ec7e71a59a510"
 dependencies = [
  "base64 0.22.1",
  "http-body-util",
@@ -2689,9 +2689,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-client"
-version = "0.1.1+lo.g714abfa00e57"
+version = "0.1.2+lo.g3342847019cb"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "c369139431d6b850f8e1fb386b0df249381fbc9164775e6575d86c304ef8339f"
+checksum = "29628c706ae1373aaf5c976ec36bed4ce7ffe10bf0f81f01d9ae63aaa030fcfb"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -2724,8 +2724,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-core"
-version = "0.1.2"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=9287da5eb28327db20fc7d4af772be9b450ad9c4#9287da5eb28327db20fc7d4af772be9b450ad9c4"
+version = "0.1.2+lo.g8d2bda7bb769"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "f3a1a7a3522ae353bd19bd17688f1ec07ee042d2b3a666dbd4f17c49630addb8"
 dependencies = [
  "base64 0.22.1",
  "lo-parser",
@@ -2737,9 +2738,11 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-db"
-version = "0.1.5"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=9287da5eb28327db20fc7d4af772be9b450ad9c4#9287da5eb28327db20fc7d4af772be9b450ad9c4"
+version = "0.1.7+lo.g914afa0d9d64"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "ad09858b345d7c4e861864506c9218015417686aa7be85ea300c75ba628539cb"
 dependencies = [
+ "async-trait",
  "bytes",
  "futures",
  "lo-did",
@@ -2767,9 +2770,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-host"
-version = "0.1.1+lo.g714abfa00e57"
+version = "0.1.4+lo.g3342847019cb"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "8773d17613e5ecf397b9bc0c6c43fa9995e83c3972d83d7e58deaf659c9adaf7"
+checksum = "b98f2d8b848179d6f6bd37fc1afaefd4c68890e8411720c317adc29f161e4e35"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2823,9 +2826,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-http"
-version = "0.1.1+lo.g714abfa00e57"
+version = "0.1.2+lo.g3342847019cb"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "4f1b1aab5dfb982fcc0b6f95bdbf0b628d6eb09a8b0c38cd634e48d2c6c3d212"
+checksum = "be3b61a81ad7a143e084d1a82910fc348d680ae83fd6c2c2a7596acc7b6a1a39"
 dependencies = [
  "base64 0.22.1",
  "lo-appkey",
@@ -2852,8 +2855,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-jwt"
-version = "0.1.3"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=9287da5eb28327db20fc7d4af772be9b450ad9c4#9287da5eb28327db20fc7d4af772be9b450ad9c4"
+version = "0.1.3+lo.ga4cfe4b07409"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "be19b242eb23cb8b147fed4051d976252d7e7da612f1865a69ed8227dd793c72"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -2885,8 +2889,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-supervisor"
-version = "0.1.0"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=9287da5eb28327db20fc7d4af772be9b450ad9c4#9287da5eb28327db20fc7d4af772be9b450ad9c4"
+version = "0.1.0+lo.g8d2bda7bb769"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "8ded656435cff2430d229cf1ea510d7cbceea755fc3fe575cd3fd84467b5151d"
 dependencies = [
  "getrandom 0.4.3",
  "rustix",
@@ -2898,8 +2903,9 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-validation"
-version = "0.1.2"
-source = "git+https://github.com/f1b0-gh/gnap.git?rev=9287da5eb28327db20fc7d4af772be9b450ad9c4#9287da5eb28327db20fc7d4af772be9b450ad9c4"
+version = "0.1.2+lo.g8d2bda7bb769"
+source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
+checksum = "7833b56cfafb38f82629f54fd91758a27e379b3c7be9dcfb856cf1208dc508c8"
 dependencies = [
  "jsonschema",
  "lo-gnap-core",
@@ -2910,9 +2916,9 @@ dependencies = [
 
 [[package]]
 name = "lo-hop"
-version = "0.1.3+lo.g6e5b213fcb63"
+version = "0.1.4+lo.g643bd8655e86"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "dbf50cfb7df7260467a45056fa234087b24c5c35819fc8565dbf56573c476c47"
+checksum = "8ccebde505da333f2634cbdabf6aa64652e88314a4776972a8f532016edc2779"
 dependencies = [
  "lo-crypto-profiles",
  "lo-did",
@@ -3103,9 +3109,9 @@ dependencies = [
 
 [[package]]
 name = "lo-pdp-sdk"
-version = "0.1.1+lo.ga4cfe4b07409"
+version = "0.1.2+lo.g3342847019cb"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "8afba457f83b1ae094d56b742515328fbb1fe22a664360f5dd9cfb608b3ca409"
+checksum = "6b361c6e236fdbdedf27069d3ee319429080e2bc554b6db5c575926fc629d27e"
 dependencies = [
  "lo-gnap-policy",
  "lo-parser",
@@ -3143,9 +3149,9 @@ dependencies = [
 
 [[package]]
 name = "lo-proxy"
-version = "0.1.2+lo.gf246b5a6afea"
+version = "0.1.3+lo.g643bd8655e86"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "436dbdd26bd9c2d1197a24fc6c286aecb403c036a2e383261dd74a75a03e8eb8"
+checksum = "1295642e17229fd329e3a9435be8b3b2059fa39a85f839c2d6d8fc87f46e0167"
 dependencies = [
  "async-trait",
  "bytes",
@@ -3308,9 +3314,9 @@ dependencies = [
 
 [[package]]
 name = "lo-storage-host"
-version = "0.1.5+lo.gdba00f84fbb2"
+version = "0.1.6+lo.g45a4ee7446f2"
 source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "5d1df5d9ddf52bb1f1255097778ef25911d4f2ae685df611f82471b35d229c8f"
+checksum = "76327529c8f0f3c74d28f0985a045d429fd2354452be374a7f303ffd611a6078"
 dependencies = [
  "getrandom 0.4.3",
  "lo-host-input",
