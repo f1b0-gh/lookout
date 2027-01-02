@@ -113,6 +113,31 @@ serving groups. The timers cover the whole signed operation inside
 each group, including processing, replication and persistence. They
 cannot identify how much each contributed to the variation.
 
+## Check with the released GNAP database
+
+The paired trials used the lockfile from [PR #60](https://github.com/f1b0-gh/lookout/pull/60).
+After integrating [PR #61](https://github.com/f1b0-gh/lookout/pull/61),
+Lookout `9cd53fa` used the released `lo-gnap-db` 0.1.7 and the matching
+GNAP tools. Three additional waves at each size checked compatibility.
+Both preparation pools had eight permits. The request and opening limits
+were 16 for the single caller and matched the caller count otherwise.
+One-minute load at release ranged from 6.38 to 12.59. These runs had no
+paired control, so they cannot isolate the effect of the database update.
+
+Gap and busy time are medians of the three wave totals. The three p95
+values appear in execution order for each size. Counts cover all waves
+except the commands column, which was identical across the three runs.
+
+| Callers | Authorized | Commands per wave | Median gap | Median busy time | First auth p95 by wave, ms | Under 1 s |
+|---:|---:|---:|---:|---:|---|---:|
+| 1 | 3/3 | 5 | 0.03 ms | 91 ms | 108 / 130 / 466 | 3/3 |
+| 16 | 48/48 | 21 | 0.59 ms | 634 ms | 857 / 690 / 549 | 48/48 |
+| 128 | 384/384 | 161 | 7.32 ms | 4,833 ms | 4,867 / 4,202 / 7,527 | 48/384 |
+
+At 128 callers even the slowest wave spent only 73 ms between groups
+with work waiting, compared with 7,432 ms serving groups. Breaking down
+service time is the next step toward the 500 ms p95 target.
+
 ## How to repeat the comparison
 
 Use the [local test instructions](GNAP-HOST.md#reproduce-the-local-concurrency-tests)
