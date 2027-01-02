@@ -31,6 +31,17 @@ the same verifier. Only then can it stage the nonce on the current ledger
 parent. Dropping queued work cannot consume a nonce. The limits on starts
 per signing key and the separate decisions for claim and consent still apply.
 
+## Work within a group
+
+The original scheduler polled the selected requests in one task. A long
+poll in one request delayed all of its siblings. The [service
+comparison](GNAP-SERVICE.md) examines a second change that lets workers
+process independent requests within the same group. Each request still
+checks its own authority. One leader submits compatible changes against
+the same ledger parent. The driver collects answers in input order.
+Cancelling the driver aborts unfinished tasks and keeps the store locked
+until those tasks stop. Dynamic registration stays in the driver.
+
 ## What the tests measured
 
 On 2 January 2027 the [signed fixture](../crates/lookout-server/src/state/users/tests/scale.rs)

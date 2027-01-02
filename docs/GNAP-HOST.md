@@ -66,6 +66,13 @@ full ledger require different responses.
   unconfirmed. Keep the original authority and receipts for reconciliation.
   Never submit an uncertain write as a fresh operation on another store.
 
+On a multithreaded runtime, an indexed store can run up to `ready_batch`
+compatible jobs on separate workers within a group. Each request still
+needs its own live authorization. Single requests and dynamic registration
+run inline. Increasing the preparation limits lets more callers prepare
+their proofs while the group runs. It cannot create a second writer on
+the same store. See the [signed measurements](GNAP-SERVICE.md).
+
 ## Manage users without stopping the host
 
 Run the operator as the service account. It reads one JSON command from

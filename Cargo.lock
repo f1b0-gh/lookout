@@ -2724,9 +2724,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-core"
-version = "0.1.2+lo.g8d2bda7bb769"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "f3a1a7a3522ae353bd19bd17688f1ec07ee042d2b3a666dbd4f17c49630addb8"
+version = "0.1.2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=b7c8655264a8a3577221789dfd35b2b54e5ae7d7#b7c8655264a8a3577221789dfd35b2b54e5ae7d7"
 dependencies = [
  "base64 0.22.1",
  "lo-parser",
@@ -2738,9 +2737,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-db"
-version = "0.1.7+lo.g914afa0d9d64"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "ad09858b345d7c4e861864506c9218015417686aa7be85ea300c75ba628539cb"
+version = "0.1.7"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=b7c8655264a8a3577221789dfd35b2b54e5ae7d7#b7c8655264a8a3577221789dfd35b2b54e5ae7d7"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2752,6 +2750,7 @@ dependencies = [
  "lo-gnap-validation",
  "lo-ledger-index",
  "lo-ledger-vsr",
+ "lo-parser",
  "lo-policy-journal",
  "lo-sig",
  "lo-x509",
@@ -2855,9 +2854,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-jwt"
-version = "0.1.3+lo.ga4cfe4b07409"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "be19b242eb23cb8b147fed4051d976252d7e7da612f1865a69ed8227dd793c72"
+version = "0.1.3"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=b7c8655264a8a3577221789dfd35b2b54e5ae7d7#b7c8655264a8a3577221789dfd35b2b54e5ae7d7"
 dependencies = [
  "base64 0.22.1",
  "jsonschema",
@@ -2889,9 +2887,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-supervisor"
-version = "0.1.0+lo.g8d2bda7bb769"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "8ded656435cff2430d229cf1ea510d7cbceea755fc3fe575cd3fd84467b5151d"
+version = "0.1.0"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=b7c8655264a8a3577221789dfd35b2b54e5ae7d7#b7c8655264a8a3577221789dfd35b2b54e5ae7d7"
 dependencies = [
  "getrandom 0.4.3",
  "rustix",
@@ -2903,9 +2900,8 @@ dependencies = [
 
 [[package]]
 name = "lo-gnap-validation"
-version = "0.1.2+lo.g8d2bda7bb769"
-source = "sparse+https://git.logusoperandi.org/api/packages/ops/cargo/"
-checksum = "7833b56cfafb38f82629f54fd91758a27e379b3c7be9dcfb856cf1208dc508c8"
+version = "0.1.2"
+source = "git+https://github.com/f1b0-gh/gnap.git?rev=b7c8655264a8a3577221789dfd35b2b54e5ae7d7#b7c8655264a8a3577221789dfd35b2b54e5ae7d7"
 dependencies = [
  "jsonschema",
  "lo-gnap-core",

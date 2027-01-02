@@ -65,11 +65,19 @@ the turn to the oldest pending request, even if a follower has yet to
 read its answer. Dropping the driver cannot return selected jobs to the
 queue. The store still serializes the whole conditional submission.
 
+For provisioned starts, interactions and follow-ups, the driver can run
+up to four selected requests on separate Tokio workers. Each task holds
+the store turn and its request's admission resources. Cancelling the
+driver aborts unfinished tasks at the next suspension point. A later
+group must wait until all holders release the turn. An interrupted write
+has an unknown outcome. Dynamic registration, singletons and single-worker
+runtimes use inline execution.
+
 Only requests signed and consumed inside this host use
 [transactional replay](src/private_proof.rs). For grouped work each
 caller starts its own LO signature verifier under its preparation permit.
 The verifier pauses when it asks to consume the exact nonce. The queued
-job owns the unfinished verifier. The driver rechecks the session and
+job owns the unfinished verifier. Each job rechecks the session and
 policy before resuming that verifier in the signed step. The nonce,
 freshness checks and conditional ledger decision stay in the private
 dispatch. No authenticated proof leaves that scope.

@@ -49,6 +49,14 @@ lo-sig = { version = "=0.1.2", registry = "gitea" }
 url = "=2.5.9"
 rcgen = { version = "=0.14.10", default-features = false, features = ["ring"] }
 
+# Keep the host and the scheduler on one GNAP type graph.
+[patch.gitea]
+lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "b7c8655264a8a3577221789dfd35b2b54e5ae7d7" }
+lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "b7c8655264a8a3577221789dfd35b2b54e5ae7d7" }
+lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "b7c8655264a8a3577221789dfd35b2b54e5ae7d7" }
+lo-gnap-supervisor = { git = "https://github.com/f1b0-gh/gnap.git", rev = "b7c8655264a8a3577221789dfd35b2b54e5ae7d7" }
+lo-gnap-validation = { git = "https://github.com/f1b0-gh/gnap.git", rev = "b7c8655264a8a3577221789dfd35b2b54e5ae7d7" }
+
 # Match the pinned GNAP host's reviewed dependency graph.
 [patch.crates-io]
 object_store = { version = "=0.14.3", registry = "gitea" }

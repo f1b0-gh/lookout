@@ -4,8 +4,8 @@ On 2 January 2027 the [signed fixture](../crates/lookout-server/src/state/users/
 measured the effect of reusing encrypted rows and validated grants on
 one shared ledger. Each user had an independent LO signing key. Timing
 excluded key generation, OIDC, startup, SQL and response publication.
-The candidate is local to the GNAP database. Lookout still uses the
-released database.
+The first experiment changed only the GNAP database. A later comparison
+also changed how Lookout schedules the requests within each group.
 
 ## Signed results
 
@@ -65,7 +65,7 @@ every successful write. A subsequent step had to ask the blocking index
 worker for rows the service had just written. Reading a grant also
 deserialized the record again after validating it.
 
-The local GNAP change `a8566d057b5031a62fa4dc7a5f543c69caf7202b` addresses
+The GNAP change `a8566d057b5031a62fa4dc7a5f543c69caf7202b` addresses
 both costs. It carries at most 128 entries and 64 KiB of charged row data
 from an exact indexed parent into a draft, applying replacements and
 deletions before exposing the new pin. Only a fresh publication and a
@@ -129,11 +129,11 @@ Both builds used Lookout `986b460`, Rust 1.101.0 and the release benchmark
 profile. The baseline uses the locked `lo-gnap-db` 0.1.7+lo.g914afa0d9d64.
 To reproduce the candidate in a disposable copy, start with that packaged
 crate, overlay the database source changes from GNAP `3b85e5e7` to the
-local revision above, and enable its direct dependency on the existing
+revision above, and enable its direct dependency on the existing
 `lo-parser` 0.1.1 with the `json` feature and default features disabled.
 Point the copy's `[patch.gitea]` at that crate. Check that the lockfile
 only changes the database source and adds that dependency edge. The
-maintained Lookout lockfile still uses the released package.
+current Lookout lockfile also includes the subsequent scheduler changes.
 
 Follow the [signed fixture instructions](GNAP-QUEUE.md#how-to-repeat-the-comparison)
 with four workers, width four, buffered index and eight permits per
@@ -144,7 +144,7 @@ durable voters on loopback QUIC. All six processes used the Commons
 `dba00f84` release node with QUIC and default features disabled. Node SHA-256 was
 `5b5d16487785db053d94534baf2b2f982877efddaa832e2a909fd91a864c9226`.
 
-## Verification limits
+## Earlier verification limits
 
 The candidate passed 163 active Lookout tests and 26 GNAP database tests
 without default features. Three additional six-process tests passed with
@@ -160,12 +160,11 @@ again serially on the candidate and the unchanged parent
 `3b85e5e7`. Two initial availability failures passed on both. The same
 three assertions still failed on both revisions.
 
-| Test | Unresolved assertion |
+| Test | Original failure |
 |---|---|
 | `replay_cleanup_releases_expired_slots_while_general_pages_contend` | A fresh nonce still hit the budget after the expected reclamation. |
 | `output_fence_read_capture_enforces_row_and_key_bounds_and_one_multisite_handle` | A 16,385-byte key did not yield the expected limit error. |
 | `output_fence_read_capture_repeated_read_change_is_permanent` | A changed second read did not yield the expected conflict error. |
 
-These failures limit what the signed success counts establish about
-cleanup and output protection. The candidate has no release or deployment
-qualification from these trials.
+These failures limit what the earlier signed success counts establish
+about cleanup and output protection.

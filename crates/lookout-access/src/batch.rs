@@ -59,7 +59,7 @@ pub(super) struct Turn {
 pub(super) struct Gate {
     #[cfg(feature = "grant-index")]
     pub(super) width: usize,
-    pub(super) turn: tokio::sync::Mutex<Turn>,
+    pub(super) turn: std::sync::Arc<tokio::sync::Mutex<Turn>>,
     // Limit preparation before signing. An issued grant must not have to
     // rejoin the tail of the entire opening backlog for its first proof.
     // Both pools still feed the same ordered store queue below.
@@ -593,6 +593,19 @@ mod ready {
             }
         }
 
+        async fn member(self, turn: Arc<tokio::sync::OwnedMutexGuard<super::Turn>>) -> Answer {
+            let store = self.host.owners.replay.clone();
+            store
+                .run_ready_member(async move {
+                    // Cancellation requests an abort. Do not start a later
+                    // drain while a selected job is still inside a poll.
+                    let _turn = turn;
+                    self.run().await
+                })
+                .await
+                .map_err(|_| Error::Unavailable)?
+        }
+
         async fn run(self) -> Answer {
             let Self {
                 host,
@@ -656,7 +669,7 @@ mod ready {
             // The leader always includes its own command. Losing a driver
             // closes the selected replies as unknown, without retry.
             {
-                let turn = self.turn.lock().await;
+                let turn = Arc::new(self.turn.clone().lock_owned().await);
                 #[cfg(feature = "grant-benchmark")]
                 let mut turn = turn;
                 let mut jobs = Vec::new();
@@ -703,7 +716,7 @@ mod ready {
                     let answers = if matches!(batch, Kind::Interaction | Kind::FollowUp) {
                         let ready = jobs
                             .into_iter()
-                            .map(|job| (job.guard(), boxed(|| job.run())))
+                            .map(|job| (job.guard(), boxed(|| job.member(turn.clone()))))
                             .collect();
                         if batch == Kind::Interaction {
                             store.dispatch_ready_interactions(ready).await
@@ -713,7 +726,17 @@ mod ready {
                     } else {
                         store
                             .dispatch_ready_grants(
-                                jobs.into_iter().map(|job| boxed(|| job.run())).collect(),
+                                jobs.into_iter()
+                                    .map(|job| {
+                                        // Dynamic registration can require a standalone
+                                        // write. Keep its original dispatch order.
+                                        if batch == Kind::Provisioned {
+                                            boxed(|| job.member(turn.clone()))
+                                        } else {
+                                            boxed(|| job.run())
+                                        }
+                                    })
+                                    .collect(),
                             )
                             .await
                     }
@@ -724,7 +747,11 @@ mod ready {
                         // Per store, count each drain once. A gap counts only
                         // if a member was waiting after the previous drain.
                         if let Some(queued) = timing.1.iter().map(|(_, t)| *t).min() {
-                            let previous = turn.finished.replace(end).unwrap_or(timing.0);
+                            let previous = Arc::get_mut(&mut turn)
+                                .ok_or(Error::Unavailable)?
+                                .finished
+                                .replace(end)
+                                .unwrap_or(timing.0);
                             super::super::phase_times::record(
                                 "drain",
                                 queued.max(previous),
