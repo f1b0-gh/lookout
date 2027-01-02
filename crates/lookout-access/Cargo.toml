@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [features]
+grant-benchmark = ["grant-index"]
 grant-index = ["lo-gnap-db/ledger-index"]
 
 [dependencies]

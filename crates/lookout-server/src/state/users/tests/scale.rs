@@ -101,7 +101,7 @@ async fn load(workers: usize) -> Result<()> {
     require(
         match layout.as_str() {
             "shared" => true,
-            "homes" => {
+            "homes" | "cohost" => {
                 population.is_none() && sizes.iter().all(|n| *n <= 16) && profile == "provisioned"
             }
             _ => false,
@@ -149,7 +149,7 @@ async fn load(workers: usize) -> Result<()> {
         settings.capacity.requests = permits.max(size);
         settings.capacity.https_connections = settings.capacity.requests.max(32);
         settings.capacity.http_connections = settings.capacity.https_connections.max(64);
-        if layout == "homes" {
+        if layout != "shared" {
             settings.capacity.homes = Some(dir.directory(&format!("homes-{offset}")));
         }
         settings.capacity.openings = permits;
@@ -208,10 +208,20 @@ async fn load(workers: usize) -> Result<()> {
         let (roster, groups) = read(&settings, &material)?;
         let mut clusters = Vec::new();
         let mut serving = Vec::new();
-        if layout == "homes" {
+        if layout != "shared" {
             let destinations = homes::plan(&roster)?;
-            for &home in &destinations {
-                clusters.push(dedicated(&settings, &material, home).await?);
+            let ordered: Vec<_> = destinations.iter().copied().collect();
+            for chunk in ordered.chunks(if layout == "cohost" { 8 } else { 1 }) {
+                if let [home] = chunk {
+                    clusters.push(dedicated(&settings, &material, *home).await?);
+                } else {
+                    let group = LedgerFixture::start_homes(chunk).await?;
+                    assert_eq!(group.len(), chunk.len());
+                    for (home, cluster) in chunk.iter().zip(group) {
+                        connect_home(&settings, &material, *home, &cluster).await?;
+                        clusters.push(cluster);
+                    }
+                }
             }
             stores.ensure(&roster, &settings, &material).await?;
             for home in destinations {
@@ -243,6 +253,8 @@ async fn load(workers: usize) -> Result<()> {
         .await?;
         let barrier = Arc::new(tokio::sync::Barrier::new(size + 1));
         let (release, start) = tokio::sync::watch::channel(None::<Instant>);
+        let cached = (size == 1).then(|| Arc::new(lookout_access::GrantSlot::default()));
+        let cached_session = sessions.first().cloned();
         let mut jobs = tokio::task::JoinSet::new();
         for session in sessions {
             let host = hosts.for_session(&session)?;
@@ -250,6 +262,7 @@ async fn load(workers: usize) -> Result<()> {
             let barrier = barrier.clone();
             let mut start = start.clone();
             let arrivals = arrivals.clone();
+            let cached = cached.clone();
             jobs.spawn(async move {
                 barrier.wait().await;
                 start.changed().await.unwrap();
@@ -262,7 +275,7 @@ async fn load(workers: usize) -> Result<()> {
                 } else {
                     (*start.borrow()).unwrap()
                 };
-                let mut grant = match host.open(&session).await {
+                let grant = match host.open(&session).await {
                     Ok(grant) => grant,
                     Err(e) => {
                         return (
@@ -274,7 +287,7 @@ async fn load(workers: usize) -> Result<()> {
                 };
                 let opened = start.elapsed().as_micros();
                 match host
-                    .admit(&session, &mut grant, "GET", "/api/alerts", Vec::new())
+                    .admit(&session, &grant, "GET", "/api/alerts", Vec::new())
                     .await
                 {
                     Ok(lease) => {
@@ -288,6 +301,9 @@ async fn load(workers: usize) -> Result<()> {
                             evidence["owner"]["subject"],
                             session.identity().principal().subject
                         );
+                        if let Some(slot) = cached {
+                            *slot.lock().await = Some(Arc::new(grant));
+                        }
                         (Some(opened), stop, None)
                     }
                     Err(e) => (
@@ -302,6 +318,8 @@ async fn load(workers: usize) -> Result<()> {
         let count = commands(&serving)?;
         barrier.wait().await;
         let before = load_average();
+        #[cfg(feature = "grant-benchmark")]
+        lookout_access::phase_times::start();
         let sent = Instant::now();
         release.send(Some(sent))?;
         let mut opened = Vec::new();
@@ -325,7 +343,7 @@ async fn load(workers: usize) -> Result<()> {
         let elapsed_ms = sent.elapsed().as_millis();
         let after = load_average();
         let calls = commands(&serving)? - count;
-        if layout == "homes" {
+        if layout != "shared" {
             assert_eq!(control_before, replay.ledger_commands()?);
         }
         let mut report = json!({"buffered_index":buffered,"roster":profile,"elapsed_ms":elapsed_ms,"users":size,"width":width,"openings":permits,"keys_ms":key_ms,"oidc_ms":login_ms,
@@ -347,9 +365,19 @@ async fn load(workers: usize) -> Result<()> {
             };
             report[phase] = json!({"p50":percentile(50),"p95":percentile(95),"p99":percentile(99),"max":times.last()});
         }
+        #[cfg(feature = "grant-benchmark")]
+        {
+            report["phases"] = lookout_access::phase_times::finish();
+        }
         report["population"] = json!(population);
         report["layout"] = json!(layout);
         report["stores"] = json!(serving.len());
+        let groups = if layout == "cohost" {
+            serving.len().div_ceil(8)
+        } else {
+            serving.len()
+        };
+        report["serving_processes"] = json!(6 * groups);
         report["workers"] = json!(workers);
         report["parallelism"] = json!(std::thread::available_parallelism().ok().map(|n| n.get()));
         report["loadavg_1m"] = json!([before, after]);
@@ -366,8 +394,17 @@ async fn load(workers: usize) -> Result<()> {
         let checkpoint = format!("clients-{:x}", Sha256::digest(settings.origin.as_bytes()));
         let mut registry_bytes = None::<usize>;
         for store in &serving {
-            if let Some((_, data)) = store.load_checkpoint(&checkpoint).await? {
-                *registry_bytes.get_or_insert(0) += data.len();
+            match store.load_checkpoint(&checkpoint).await {
+                Ok(Some((_, data))) => *registry_bytes.get_or_insert(0) += data.len(),
+                Ok(None) => {}
+                Err(error) => {
+                    // A timed-out submit can retire the session. Preserve the
+                    // observations without certifying the registry or retrying.
+                    report["failed_check"] = json!("registry");
+                    report["passed"] = json!(false);
+                    eprintln!("INCOMPLETE_LOAD {report}");
+                    return Err(error.into());
+                }
             }
         }
         report["registry_bytes"] = json!(registry_bytes);
@@ -391,8 +428,47 @@ async fn load(workers: usize) -> Result<()> {
                 assert_eq!(calls, 5 * size);
             }
             assert!(
-                (4 * size + 1..=5 * size).contains(&calls),
+                (5 * size.div_ceil(width)..=5 * size).contains(&calls),
                 "unexpected ledger work"
+            );
+        }
+        if let (Some(slot), Some(session)) = (cached, cached_session) {
+            let host = hosts.for_session(&session)?;
+            let n = 16;
+            let barrier = Arc::new(tokio::sync::Barrier::new(n + 1));
+            let mut proof_jobs = tokio::task::JoinSet::new();
+            for _ in 0..n {
+                let (host, slot, session, barrier) =
+                    (host.clone(), slot.clone(), session.clone(), barrier.clone());
+                proof_jobs.spawn(async move {
+                    barrier.wait().await;
+                    let lease = host
+                        .admit_cached(&session, &slot, "GET", "/api/alerts", Vec::new())
+                        .await
+                        .unwrap();
+                    let evidence = lease.evidence().unwrap();
+                    assert_eq!(
+                        evidence["owner"]["subject"],
+                        session.identity().principal().subject
+                    );
+                    evidence["resource_authorization"]["claims"]["jti"].clone()
+                });
+            }
+            let before = commands(&serving)?;
+            let started = Instant::now();
+            barrier.wait().await;
+            let mut first = None;
+            while let Some(task) = proof_jobs.join_next().await {
+                let jti = task?;
+                assert!(jti.is_string());
+                assert_eq!(first.get_or_insert_with(|| jti.clone()), &jti);
+            }
+            let elapsed_us = started.elapsed().as_micros();
+            let calls = commands(&serving)? - before;
+            assert!((n.div_ceil(width)..=n).contains(&calls));
+            eprintln!(
+                "CACHED_LOAD {}",
+                json!({"requests":n,"commands":calls,"elapsed_us":elapsed_us,"width":width})
             );
         }
         drop(hosts);
@@ -479,9 +555,9 @@ async fn partitioned() -> Result<()> {
         for dest in &destinations {
             before.insert(*dest, stores.get(Some(*dest))?.ledger_commands()?);
         }
-        let mut grant = host.open(&session).await?;
+        let grant = host.open(&session).await?;
         let lease = host
-            .admit(&session, &mut grant, "GET", "/api/alerts", Vec::new())
+            .admit(&session, &grant, "GET", "/api/alerts", Vec::new())
             .await?;
         assert_eq!(
             lease.evidence()?["resource_authorization"]["claims"]["cnf"]["kid"],
@@ -509,10 +585,20 @@ async fn dedicated(
     material: &Material,
     home: lo_gnap_db::SignerHome,
 ) -> Result<LedgerFixture> {
+    let cluster = LedgerFixture::start_home(home).await?;
+    connect_home(config, material, home, &cluster).await?;
+    Ok(cluster)
+}
+
+async fn connect_home(
+    config: &Config,
+    material: &Material,
+    home: lo_gnap_db::SignerHome,
+    cluster: &LedgerFixture,
+) -> Result<()> {
     let base = config.capacity.homes.as_ref().unwrap();
     let root = base.join(format!("{:04}", home.slot()));
     fs::DirBuilder::new().mode(0o700).create(&root)?;
-    let cluster = LedgerFixture::start_home(home).await?;
     let mut endpoint = cluster.endpoint();
     let original = endpoint.credentials.clone();
     endpoint.credentials = root.join("credentials");
@@ -542,7 +628,7 @@ async fn dedicated(
             .is_err()
     );
 
-    Ok(cluster)
+    Ok(())
 }
 
 #[test]
@@ -642,9 +728,9 @@ async fn live() -> Result<()> {
         key = updated.to_owned();
         assert_eq!(keys(&read(&config, &material)?.1)["alice"], key);
         let host = admin.hosts.for_session(&session)?;
-        let mut grant = host.open(&session).await?;
+        let grant = host.open(&session).await?;
         let lease = host
-            .admit(&session, &mut grant, "GET", "/api/alerts", Vec::new())
+            .admit(&session, &grant, "GET", "/api/alerts", Vec::new())
             .await?;
         assert_eq!(
             lease.evidence()?["resource_authorization"]["claims"]["cnf"]["kid"],

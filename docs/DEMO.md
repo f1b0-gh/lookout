@@ -15,8 +15,9 @@ stop or delete voter disks. Use a fresh stream for each new run.
 
 - GitHub read access to `f1b0-gh/gnap` for the guarded database and native
   build scripts and to `f1b0-gh/lo-commons` for the ledger client and test executable.
-  The [workspace](../Cargo.toml) pins the GNAP libraries together. The build scripts follow the host package revision
-  recorded in [Cargo.lock](../Cargo.lock).
+  The [workspace](../Cargo.toml) pins the database, core, JWT, supervisor and
+  validation libraries to one Git revision. The native tools still follow the
+  registry host and ledger releases verified against [Cargo.lock](../Cargo.lock).
 - A checkout of Lookout and read access to the private Gitea `ops` Cargo
   registry for the packages in [Cargo.lock](../Cargo.lock). The checkout
   [configures the index](../.cargo/config.toml). Supply `Bearer <read-token>` through

@@ -26,7 +26,7 @@ mod transport;
 pub use data_policy::DataPolicy;
 use http::{Method, Request, StatusCode};
 use lookout_access::{
-    BrowserHosts, EnrolledLease, SessionGrant, SharedLease,
+    BrowserHosts, EnrolledLease, SharedLease,
     io::{AuthorizedSocket, EnrolledSocket},
 };
 use lookout_auth::{BrowserAuth, Session};
@@ -129,7 +129,7 @@ impl Drop for Connection {
         }
     }
 }
-type GrantSlot = Arc<AsyncMutex<Option<SessionGrant>>>;
+type GrantSlot = Arc<lookout_access::GrantSlot>;
 #[derive(Default)]
 struct GrantCache {
     slots: HashMap<usize, CachedGrant>,
@@ -384,10 +384,9 @@ impl Service {
     ) -> Result<SharedLease, Reply> {
         let host = self.host.for_session(session).map_err(access_error)?;
         let slot = self.grant_slot(session, &host)?;
-        let mut grant = slot.lock().await;
         host.admit_cached(
             session,
-            &mut grant,
+            &slot,
             request.method().as_str(),
             request.uri().path(),
             request.body().clone(),

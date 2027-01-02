@@ -89,3 +89,11 @@ codegen-units = 1
 [profile.release.package.tiny-keccak]
 opt-level = 3
 codegen-units = 1
+
+# Keep database types unified across the private GNAP dependencies.
+[patch.gitea]
+lo-gnap-db = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
+lo-gnap-core = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
+lo-gnap-jwt = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
+lo-gnap-supervisor = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }
+lo-gnap-validation = { git = "https://github.com/f1b0-gh/gnap.git", rev = "9287da5eb28327db20fc7d4af772be9b450ad9c4" }

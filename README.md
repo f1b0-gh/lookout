@@ -89,12 +89,18 @@ and **91.56 ms at p95** across 32 runs with 50 million pending grants.
 Each flow used five ledger calls. Timings exclude browser transport,
 human interaction, startup and key generation.
 
-In [local signed burst tests](docs/GNAP-CAPACITY.md#how-many-simultaneous-requests-completed),
-all 128 users reached first authorization on a shared ledger. At 1,000
-simultaneous arrivals, 202 completed with immediate index saves and 336
-with grouped saves. The rest hit the opening deadline. Both runs missed
-the p95 targets. [Use admission limits](docs/GNAP-HOST.md#set-admission-limits)
-and measure on your own hardware before increasing concurrency.
+In the [single-VM concurrency test](docs/GNAP-STEPS.md), 16 concurrent
+users needed 21 ledger commands with batching across all five steps,
+down from 69 with creation batching alone. First authorization took
+262 ms at the median and 488 ms at p95 in the final sweeps. At 128
+users all completed, with a p95 of 4.48 seconds. Both missed their
+latency targets. Batching is opt-in. Review the [overload results](docs/GNAP-STEPS.md#what-happened-at-the-opening-deadline)
+before changing the [admission limits](docs/GNAP-HOST.md#set-admission-limits).
+A separate [storage experiment](docs/GNAP-STORAGE.md) measured how larger
+batches affect write volume. The supported maximum remains four.
+The [GNAP performance roadmap](docs/ROADMAP.md#3-improve-throughput-and-tail-latency)
+lists separate controls for grant preparation and ledger batch size as the
+next concurrency experiment.
 
 New [provisioned clients](docs/GNAP-HOST.md#provisioned-and-legacy-clients)
 consume no dynamic registry slots. A separate probe enrolled 4,097 real
@@ -118,13 +124,14 @@ for GitHub. An existing Git checkout can be adopted with `jj git init --colocate
 The [build prerequisites](docs/DEMO.md#prerequisites) include Linux x86-64,
 Docker, Python 3.11+, Node 24, Nickel, Nix and the pinned Rust environment.
 [Cargo.lock](Cargo.lock) selects packages from the private Gitea `ops` registry
-and pins [the GNAP libraries](https://github.com/f1b0-gh/gnap/tree/714abfa00e573e139c19c4102d02fc7f1cb418fe/crates/lo-gnap)
-for grant handling and guarded writes. The [native launcher](scripts/native.py)
-needs GitHub read access to `f1b0-gh/gnap` and `f1b0-gh/lo-commons`.
-It matches the registry URL, version and archive checksum to the approved
-[releases](Cargo.toml), then checks the exact clean source revisions before
-using the GNAP tools or building the ledger test node. Refresh these values
-together when updating the dependencies.
+and the [GNAP database revision](https://github.com/f1b0-gh/gnap/tree/9287da5eb28327db20fc7d4af772be9b450ad9c4/crates/lo-gnap/db).
+The [workspace](Cargo.toml) pins the database and four supporting libraries
+to one Git commit so that the host and server use the same Rust types.
+Cargo and the [native launcher](scripts/native.py) need GitHub read access
+to `f1b0-gh/gnap` and `f1b0-gh/lo-commons`. The launcher verifies the
+registry URL, version and archive checksum of the host and ledger packages
+before checking out the corresponding tool revisions. Update those release
+pins together.
 The [web build](web/README.md) uses published npm packages independently.
 
 The [CI workflow](.github/workflows/checks.yml) runs web checks on pushes and
