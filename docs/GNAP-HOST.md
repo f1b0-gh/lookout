@@ -248,7 +248,8 @@ ledger. Verification pauses before nonce consumption. The host checks the
 session and policy again when the job runs. Only the signed step can
 resume verification and stage its nonce. When a group finishes, the oldest
 pending caller can start immediately, even if someone in the previous
-group has yet to collect their result.
+group has yet to collect their result. See the [signed queue trials](GNAP-QUEUE.md)
+for the measured cost of handing off a busy store.
 
 Browser binding and consent use two separate submissions
 within one private operation. Acknowledged binding lets the host check
