@@ -98,6 +98,9 @@ latency targets. Batching is opt-in. Review the [overload results](docs/GNAP-STE
 before changing the [admission limits](docs/GNAP-HOST.md#set-admission-limits).
 A separate [storage experiment](docs/GNAP-STORAGE.md) measured how larger
 batches affect write volume. The supported maximum remains four.
+The [GNAP performance roadmap](docs/ROADMAP.md#3-improve-throughput-and-tail-latency)
+lists separate controls for grant preparation and ledger batch size as the
+next concurrency experiment.
 
 New [provisioned clients](docs/GNAP-HOST.md#provisioned-and-legacy-clients)
 consume no dynamic registry slots. A separate probe enrolled 4,097 real
