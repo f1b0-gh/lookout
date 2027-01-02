@@ -310,6 +310,30 @@ mod ready {
             assert_eq!(fresh.entry.drive.available_permits(), 1);
         }
 
+        #[tokio::test]
+        async fn idle_completion_is_immediate_and_a_cancelled_yield_cannot_pass_twice() {
+            use std::{
+                future::Future,
+                pin::pin,
+                task::{Context, Waker},
+            };
+            let waiting = Mutex::new(Waiting::default());
+            let mut cx = Context::from_waker(Waker::noop());
+            let alone = register(&waiting, Kind::Provisioned);
+            assert!(pin!(alone.finish()).poll(&mut cx).is_ready());
+            let lead = register(&waiting, Kind::Provisioned);
+            let next = register(&waiting, Kind::Interaction);
+            let third = register(&waiting, Kind::FollowUp);
+            {
+                let mut passing = pin!(lead.finish());
+                assert!(passing.as_mut().poll(&mut cx).is_pending());
+            }
+            assert_eq!(next.entry.drive.available_permits(), 1);
+            assert_eq!(third.entry.drive.available_permits(), 0);
+            drop(next);
+            assert_eq!(third.entry.drive.available_permits(), 1);
+        }
+
         #[test]
         fn oldest_job_leads_and_compatible_followers_keep_their_order() {
             use Kind::*;
@@ -480,10 +504,7 @@ mod ready {
             }
             Ok(())
         }
-    }
-
-    impl Drop for Ticket<'_> {
-        fn drop(&mut self) {
+        fn handoff(&self) -> bool {
             // A cancellation can race election before the caller even
             // polls its permit. Close first so the next election skips it.
             self.entry.drive.close();
@@ -498,7 +519,7 @@ mod ready {
                                 entry.drive.close();
                             }
                         }
-                        return;
+                        return false;
                     }
                 };
                 if !waiting
@@ -506,13 +527,31 @@ mod ready {
                     .as_ref()
                     .is_some_and(|driver| driver.ptr_eq(&Arc::downgrade(&self.entry)))
                 {
-                    return;
+                    return false;
                 }
                 waiting.driver = None;
                 waiting.elect()
             };
             if let Some(entry) = next {
                 entry.drive.add_permits(1);
+                return true;
+            }
+            false
+        }
+
+        async fn finish(self) {
+            if self.handoff() {
+                // Let the elected task run before this caller starts more
+                // signing work on the same worker. Never wait for arrivals.
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
+    impl Drop for Ticket<'_> {
+        fn drop(&mut self) {
+            if !self.entry.drive.is_closed() {
+                self.handoff();
             }
         }
     }
@@ -715,7 +754,7 @@ mod ready {
                 }
                 drop(turn);
             }
-            drop(ticket);
+            ticket.finish().await;
             reply.await.map_err(|_| Error::Unavailable)?
         }
     }
