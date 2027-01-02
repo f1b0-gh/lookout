@@ -78,8 +78,8 @@ the OS disk. Three waves give little precision for ranking widths 24 and 25.
   every conditional command intact.
 * **Queueing.** The [phase measurements](GNAP-STORAGE-PHASES.csv) show a
   p95 wait of 1.425 seconds for an opening permit alone at width 16.
-  Changing group size also changes the permit count. Vary them independently
-  in the next comparison.
+  Changing group size in this experiment also changed the permit count.
+  The current host can [vary preparation independently](GNAP-HOST.md#tune-preparation-independently).
 
 ## What survived a restart?
 

@@ -1,5 +1,6 @@
 //! Session-bound GNAP rights for Lookout's trusted application router.
 mod batch;
+pub use batch::GrantLimits;
 mod browser_hosts;
 #[cfg(feature = "grant-benchmark")]
 pub mod phase_times;
@@ -293,7 +294,12 @@ impl Host {
             owners,
             None,
             Arc::new(tokio::sync::Semaphore::new(MAX_OPENINGS)),
-            Arc::new(batch::Gate::new(1)),
+            Arc::new(batch::Gate::new(GrantLimits::new(
+                MAX_OPENINGS,
+                1,
+                None,
+                None,
+            )?)),
         )
     }
     fn build(
@@ -478,15 +484,11 @@ impl Host {
         // Refused local policy checks never initiate a grant. Reserve before
         // constructing or signing the initial request, outside all ledger I/O.
         let _reservation = Arc::new(grant_spacing::start(&self.owners.signer)?);
-        #[cfg(feature = "grant-index")]
-        let preparing = if self.gate.width > 1 {
-            let permit = self.gate.prepare(batch::Preparation::Open).await?;
+        let preparing = self.gate.prepare(batch::Preparation::Open).await?;
+        if preparing.is_some() {
             self.current_session(&session)?;
             self.snapshot(Some(snapshot.version()))?;
-            Some(permit)
-        } else {
-            None
-        };
+        }
         let rights: Vec<_> = actions
             .iter()
             .map(|a| Access::Reference(a.name().into()))
@@ -539,16 +541,7 @@ impl Host {
                 return Err(Error::Invalid);
             };
             let next = boxed(|| self.interact(draft, reply, Some(&opening))).await?;
-            // Keep the caller's opening and per-key reservation throughout
-            // the flow, but release preparation capacity for a protocol wait.
-            let _resume = if tokio::time::Instant::now() < next.resume_at {
-                drop(preparing);
-                tokio::time::sleep_until(next.resume_at).await;
-                Some(self.gate.prepare(batch::Preparation::Resume).await?)
-            } else {
-                preparing
-            };
-            return self.finish(next, Some(&opening)).await;
+            return self.finish(next, preparing, Some(&opening)).await;
         }
         let signed = self.sign(initial, REQUEST_PROOF_SECONDS)?;
         let next = {
@@ -572,6 +565,7 @@ impl Host {
         };
         self.finish(
             next,
+            preparing,
             #[cfg(feature = "grant-index")]
             None,
         )
@@ -736,6 +730,7 @@ impl Host {
     async fn finish(
         self: &Arc<Self>,
         next: Continuation,
+        preparing: Option<tokio::sync::SemaphorePermit<'_>>,
         #[cfg(feature = "grant-index")] opening: Option<&batch::Opening>,
     ) -> Result<SessionGrant> {
         let Continuation {
@@ -750,11 +745,9 @@ impl Host {
             callback,
             resume_at,
         } = next;
-        // The AS may mandate a delay. A different grant can advance while
-        // this caller waits. Start the continuation on a new private parent.
-        if tokio::time::Instant::now() < resume_at {
-            tokio::time::sleep_until(resume_at).await;
-        }
+        // The caller retains its global opening and per-key reservation.
+        // Recheck authority after both the protocol wait and any pool wait.
+        let _resume = self.gate.resume(preparing, resume_at).await?;
         self.current_session(&session)?;
         self.snapshot(Some(snapshot.version()))?;
         let continuation = flow
@@ -991,12 +984,7 @@ impl Host {
         if !Arc::ptr_eq(&self.identity, &grant.host) {
             return Err(Error::Denied);
         }
-        #[cfg(feature = "grant-index")]
-        let _preparing = if self.gate.width > 1 {
-            Some(self.gate.prepare(batch::Preparation::Resource).await?)
-        } else {
-            None
-        };
+        let _preparing = self.gate.prepare(batch::Preparation::Resource).await?;
         let caller = self.current_session(caller)?;
         if caller.identity().session() != grant.session.identity().session() {
             return Err(Error::Denied);

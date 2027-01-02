@@ -1,6 +1,6 @@
 //! The global map is only used to select a host. Existing leases hold their
 //! own retirement fence. Key turnover must acquire it before acknowledging.
-use super::{Config, Error, Host, Owners, Result};
+use super::{Config, Error, GrantLimits, Host, Owners, Result};
 use lo_gnap_core::Principal;
 use lookout_auth::Session;
 use sha2::{Digest, Sha256};
@@ -11,16 +11,18 @@ use std::{
 use tokio::sync::Semaphore;
 
 #[derive(Clone)]
-pub struct BrowserHosts(Arc<Directory>);
+pub struct BrowserHosts(Directory);
+#[derive(Clone)]
 enum Directory {
     Single(Arc<Host>),
-    Assigned {
-        config: Config,
-        issuer: String,
-        openings: Arc<Semaphore>,
-        width: usize,
-        state: RwLock<State>,
-    },
+    Assigned(Arc<Assigned>),
+}
+struct Assigned {
+    config: Config,
+    issuer: String,
+    openings: Arc<Semaphore>,
+    limits: GrantLimits,
+    state: RwLock<State>,
 }
 #[derive(Default)]
 struct State {
@@ -31,7 +33,7 @@ struct State {
 }
 impl From<Arc<Host>> for BrowserHosts {
     fn from(host: Arc<Host>) -> Self {
-        Self(Arc::new(Directory::Single(host)))
+        Self(Directory::Single(host))
     }
 }
 
@@ -41,7 +43,8 @@ impl BrowserHosts {
         issuer: String,
         users: BTreeMap<String, Owners>,
     ) -> Result<Self> {
-        let registry = Self::empty(config, issuer, super::MAX_OPENINGS, 1)?;
+        let limits = GrantLimits::new(super::MAX_OPENINGS, 1, None, None)?;
+        let registry = Self::empty(config, issuer, limits)?;
         registry.update(users, None)?;
         Ok(registry)
     }
@@ -52,27 +55,32 @@ impl BrowserHosts {
         openings: usize,
         width: usize,
     ) -> Result<Self> {
-        let registry = Self::empty(config, issuer, openings, width)?;
+        let limits = GrantLimits::new(openings, width, None, None)?;
+        Self::with_limits(config, issuer, users, limits).await
+    }
+
+    pub async fn with_limits(
+        config: Config,
+        issuer: String,
+        users: BTreeMap<String, Owners>,
+        limits: GrantLimits,
+    ) -> Result<Self> {
+        let registry = Self::empty(config, issuer, limits)?;
         registry.prepare_stores(&users).await?;
         registry.update(users, None)?;
         Ok(registry)
     }
-    fn empty(config: Config, issuer: String, openings: usize, width: usize) -> Result<Self> {
-        if issuer.is_empty()
-            || !(1..=4096).contains(&openings)
-            || !(1..=4).contains(&width)
-            || width > openings
-            || (width > 1 && !cfg!(feature = "grant-index"))
-        {
+    fn empty(config: Config, issuer: String, limits: GrantLimits) -> Result<Self> {
+        if issuer.is_empty() {
             return Err(Error::Invalid);
         }
-        let registry = Self(Arc::new(Directory::Assigned {
+        let registry = Self(Directory::Assigned(Arc::new(Assigned {
             config,
             issuer,
-            openings: Arc::new(Semaphore::new(openings)),
-            width,
+            openings: Arc::new(Semaphore::new(limits.openings)),
+            limits,
             state: RwLock::new(State::default()),
-        }));
+        })));
         Ok(registry)
     }
 
@@ -83,9 +91,10 @@ impl BrowserHosts {
         #[cfg(not(feature = "grant-index"))]
         let _ = users;
         #[cfg(feature = "grant-index")]
-        if let Directory::Assigned { width, state, .. } = self.0.as_ref()
-            && *width > 1
+        if let Directory::Assigned(directory) = &self.0
+            && directory.limits.width > 1
         {
+            let Assigned { limits, state, .. } = directory.as_ref();
             let mut seen = BTreeSet::new();
             for owners in users.values() {
                 let id = Arc::as_ptr(&owners.replay).addr();
@@ -110,7 +119,7 @@ impl BrowserHosts {
                     .await
                     .map_err(|_| Error::Unavailable)?
                     .map_or(0, |(_, bytes)| bytes.len());
-                let gate = super::batch::Gate::sized(*width, size);
+                let gate = super::batch::Gate::sized(*limits, size);
                 state
                     .write()
                     .map_err(|_| Error::Unavailable)?
@@ -125,16 +134,16 @@ impl BrowserHosts {
     /// Only the sole operator may supply new or rotated keys. Reuse unchanged hosts
     /// so adding one analyst does not invalidate another analyst's grant.
     pub fn update(&self, users: BTreeMap<String, Owners>, retire: Option<&str>) -> Result<()> {
-        let Directory::Assigned {
+        let Directory::Assigned(directory) = &self.0 else {
+            return Err(Error::Invalid);
+        };
+        let Assigned {
             config,
             issuer,
             openings,
-            width,
+            limits,
             state,
-        } = self.0.as_ref()
-        else {
-            return Err(Error::Invalid);
-        };
+        } = directory.as_ref();
         if users.len() > super::MAX_BROWSER_SIGNERS {
             return Err(Error::Invalid);
         }
@@ -184,7 +193,7 @@ impl BrowserHosts {
                         .gates
                         .get(&id)
                         .cloned()
-                        .unwrap_or_else(|| Arc::new(super::batch::Gate::new(*width)))
+                        .unwrap_or_else(|| Arc::new(super::batch::Gate::new(*limits)))
                 })
                 .clone();
             let host = Host::build(
@@ -214,16 +223,17 @@ impl BrowserHosts {
 
     pub fn for_session(&self, session: &Session) -> Result<Arc<Host>> {
         let principal = session.identity().principal();
-        match self.0.as_ref() {
+        match &self.0 {
             Directory::Single(host) => Ok(host.clone()),
-            Directory::Assigned { issuer, state, .. } if *issuer == principal.issuer => state
+            Directory::Assigned(directory) if directory.issuer == principal.issuer => directory
+                .state
                 .read()
                 .map_err(|_| Error::Unavailable)?
                 .hosts
                 .get(&principal.subject)
                 .cloned()
                 .ok_or(Error::Denied),
-            Directory::Assigned { .. } => Err(Error::Denied),
+            Directory::Assigned(_) => Err(Error::Denied),
         }
     }
 
@@ -231,10 +241,10 @@ impl BrowserHosts {
         if !(1..=120).contains(&seconds) {
             return Err(Error::Invalid);
         }
-        match self.0.as_ref() {
+        match &self.0 {
             Directory::Single(host) => host.enable_hunts(seconds),
-            Directory::Assigned { state, .. } => {
-                let mut current = state.write().map_err(|_| Error::Unavailable)?;
+            Directory::Assigned(directory) => {
+                let mut current = directory.state.write().map_err(|_| Error::Unavailable)?;
                 for host in current.hosts.values() {
                     host.enable_hunts(seconds)?;
                 }

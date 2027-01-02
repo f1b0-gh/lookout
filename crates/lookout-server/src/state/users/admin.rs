@@ -143,15 +143,14 @@ impl Admin {
             stores,
             groups,
         )?;
-        let hosts = BrowserHosts::configured(
+        let hosts = BrowserHosts::with_limits(
             lookout_access::Config {
                 resource_origin: config.origin.clone(),
                 resource: config.resource.clone(),
             },
             config.issuer.clone(),
             users,
-            config.capacity.openings,
-            config.capacity.ready_batch,
+            config.capacity.grant_limits()?,
         )
         .await?;
         let socket = config.state.join(SOCKET);

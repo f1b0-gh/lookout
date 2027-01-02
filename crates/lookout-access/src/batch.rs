@@ -1,5 +1,55 @@
 //! Per-store scheduling. Creation and follow-up steps drain separately.
 //! Requests drive the queue, with neither a timer nor a detached worker.
+use tokio::sync::{Semaphore, SemaphorePermit};
+
+/// Validated bounds shared by all browser hosts in a directory. Only
+/// `openings` is global. Preparation pools and store turns are per ledger.
+#[derive(Clone, Copy)]
+pub struct GrantLimits {
+    pub(super) openings: usize,
+    #[cfg(feature = "grant-index")]
+    pub(super) width: usize,
+    starting: Option<usize>,
+    resuming: Option<usize>,
+}
+
+impl GrantLimits {
+    /// Omitted settings keep serial dispatch free of extra preparation gates.
+    /// Indexed batching defaults to eight permits per pool at every batch size.
+    pub fn new(
+        openings: usize,
+        ready_batch: usize,
+        opening_preparations: Option<usize>,
+        followup_preparations: Option<usize>,
+    ) -> super::Result<Self> {
+        if !(1..=4096).contains(&openings)
+            || !(1..=4).contains(&ready_batch)
+            || ready_batch > openings
+            || (ready_batch > 1 && !cfg!(feature = "grant-index"))
+            || opening_preparations.is_some_and(|n| !(1..=openings).contains(&n))
+            || followup_preparations.is_some_and(|n| !(1..=4096).contains(&n))
+        {
+            return Err(super::Error::Invalid);
+        }
+        let default = (ready_batch > 1).then_some(8_usize);
+        Ok(Self {
+            openings,
+            #[cfg(feature = "grant-index")]
+            width: ready_batch,
+            starting: opening_preparations.or(default.map(|n| n.min(openings))),
+            resuming: followup_preparations.or(default),
+        })
+    }
+
+    pub fn opening_preparations(self) -> Option<usize> {
+        self.starting
+    }
+
+    pub fn followup_preparations(self) -> Option<usize> {
+        self.resuming
+    }
+}
+
 pub(super) struct Gate {
     #[cfg(feature = "grant-index")]
     pub(super) width: usize,
@@ -7,14 +57,13 @@ pub(super) struct Gate {
     // Limit preparation before signing. An issued grant must not have to
     // rejoin the tail of the entire opening backlog for its first proof.
     // Both pools still feed the same ordered store queue below.
-    #[cfg(feature = "grant-index")]
-    starting: tokio::sync::Semaphore,
-    #[cfg(feature = "grant-index")]
-    resuming: tokio::sync::Semaphore,
+    starting: Option<Semaphore>,
+    resuming: Option<Semaphore>,
+    #[cfg(feature = "grant-benchmark")]
+    limits: GrantLimits,
     #[cfg(feature = "grant-index")]
     waiting: std::sync::Mutex<ready::Waiting>,
 }
-#[cfg(feature = "grant-index")]
 pub(super) enum Preparation {
     Open,
     Resume,
@@ -22,14 +71,16 @@ pub(super) enum Preparation {
 }
 
 impl Gate {
-    #[cfg(feature = "grant-index")]
     pub(super) async fn prepare(
         &self,
         step: Preparation,
-    ) -> super::Result<tokio::sync::SemaphorePermit<'_>> {
+    ) -> super::Result<Option<SemaphorePermit<'_>>> {
         let pool = match step {
             Preparation::Open => &self.starting,
             Preparation::Resume | Preparation::Resource => &self.resuming,
+        };
+        let Some(pool) = pool else {
+            return Ok(None);
         };
         #[cfg(feature = "grant-benchmark")]
         let start = std::time::Instant::now();
@@ -39,28 +90,44 @@ impl Gate {
             .map_err(|_| super::Error::Unavailable)?;
         #[cfg(feature = "grant-benchmark")]
         {
-            let phase = match step {
-                Preparation::Open => "open_permit",
-                Preparation::Resume => "resume_permit",
-                Preparation::Resource => "resource_permit",
+            let (phase, capacity) = match step {
+                Preparation::Open => ("open_permit", self.limits.starting),
+                Preparation::Resume => ("resume_permit", self.limits.resuming),
+                Preparation::Resource => ("resource_permit", self.limits.resuming),
             };
             let end = std::time::Instant::now();
-            super::phase_times::record(phase, start, end, end, 1);
+            if let Some(capacity) = capacity {
+                let occupied = capacity.saturating_sub(pool.available_permits());
+                super::phase_times::record(phase, start, end, end, occupied);
+            }
         }
-        Ok(permit)
+        Ok(Some(permit))
     }
 
-    pub(super) fn new(width: usize) -> Self {
-        #[cfg(not(feature = "grant-index"))]
-        debug_assert_eq!(width, 1);
+    /// An immediate continuation keeps its place. A protocol wait yields
+    /// the opening slot and resumes with the independent follow-up pool.
+    pub(super) async fn resume<'a>(
+        &'a self,
+        preparing: Option<SemaphorePermit<'a>>,
+        resume_at: tokio::time::Instant,
+    ) -> super::Result<Option<SemaphorePermit<'a>>> {
+        if tokio::time::Instant::now() >= resume_at {
+            return Ok(preparing);
+        }
+        drop(preparing);
+        tokio::time::sleep_until(resume_at).await;
+        self.prepare(Preparation::Resume).await
+    }
+
+    pub(super) fn new(limits: GrantLimits) -> Self {
         Self {
             #[cfg(feature = "grant-index")]
-            width,
+            width: limits.width,
             turn: tokio::sync::Mutex::new(()),
-            #[cfg(feature = "grant-index")]
-            starting: tokio::sync::Semaphore::new(2 * width),
-            #[cfg(feature = "grant-index")]
-            resuming: tokio::sync::Semaphore::new(2 * width),
+            starting: limits.starting.map(Semaphore::new),
+            resuming: limits.resuming.map(Semaphore::new),
+            #[cfg(feature = "grant-benchmark")]
+            limits,
             #[cfg(feature = "grant-index")]
             waiting: Default::default(),
         }
@@ -75,7 +142,7 @@ mod ready {
             Action, Error, Host, Result, Session, Signed, StoreError, boxed,
             grant_spacing::Reservation,
         },
-        Gate,
+        Gate, GrantLimits,
     };
     use sha2::{Digest, Sha256};
     use std::collections::{BTreeSet, VecDeque};
@@ -115,7 +182,7 @@ mod ready {
         }
 
         // The oldest ready job chooses the next group. Search at most
-        // the two pools' total capacity for compatible followers. Keep
+        // four batch widths for compatible followers regardless of pool size. Keep
         // skipped jobs in place and never cross a dynamic registry edit.
         fn take_ready(
             &mut self,
@@ -146,8 +213,8 @@ mod ready {
     }
 
     impl Gate {
-        pub(crate) fn sized(width: usize, registry_bytes: usize) -> Self {
-            let mut gate = Self::new(width);
+        pub(crate) fn sized(limits: GrantLimits, registry_bytes: usize) -> Self {
+            let mut gate = Self::new(limits);
             let limit = REGISTRY_BUDGET.saturating_sub(registry_bytes) / PER_SIGNER;
             gate.waiting = Mutex::new(Waiting {
                 limit,
@@ -208,8 +275,35 @@ mod ready {
         }
 
         #[test]
+        fn wider_preparation_does_not_extend_the_drain_or_its_search() {
+            use Kind::*;
+            let gate = Gate::new(GrantLimits::new(48, 2, Some(40), Some(8)).unwrap());
+            let mut pending = Waiting::default();
+            for kind in std::iter::repeat_n(Interaction, 8).chain([Provisioned, Provisioned]) {
+                pending.queue.push_back((kind, std::sync::Weak::new()));
+            }
+            assert!(
+                pending
+                    .take_ready(Some(Provisioned), 1, gate.width)
+                    .is_none()
+            );
+            pending.queue.pop_front();
+            assert!(matches!(
+                pending.take_ready(Some(Provisioned), 1, gate.width),
+                Some((Provisioned, _))
+            ));
+            assert!(
+                pending
+                    .take_ready(Some(Provisioned), 2, gate.width)
+                    .is_none()
+            );
+            assert_eq!(pending.queue.len(), 8);
+        }
+
+        #[test]
         fn repeated_keys_are_charged_once_and_exhaustion_stays_serial() {
-            let mut pending = Gate::sized(4, REGISTRY_BUDGET - 2 * PER_SIGNER)
+            let limits = GrantLimits::new(16, 4, Some(12), Some(3)).unwrap();
+            let mut pending = Gate::sized(limits, REGISTRY_BUDGET - 2 * PER_SIGNER)
                 .waiting
                 .into_inner()
                 .unwrap();
@@ -222,7 +316,7 @@ mod ready {
                 assert_eq!(pending.width(4), 1);
             }
             assert_eq!(
-                Gate::sized(4, usize::MAX)
+                Gate::sized(limits, usize::MAX)
                     .waiting
                     .into_inner()
                     .unwrap()
@@ -463,9 +557,9 @@ mod ready {
     }
 }
 
-#[cfg(all(test, feature = "grant-index"))]
+#[cfg(test)]
 mod tests {
-    use super::{Gate, Preparation};
+    use super::{Gate, GrantLimits, Preparation};
     use std::{
         future::Future,
         pin::pin,
@@ -473,32 +567,86 @@ mod tests {
     };
 
     #[test]
-    fn queued_openings_leave_bounded_room_for_current_grants() {
-        let gate = Gate::new(4);
-        let starts = gate.starting.try_acquire_many(8).unwrap();
+    fn limits_are_checked_before_constructing_semaphores() {
+        assert!(GrantLimits::new(8, 1, Some(9), None).is_err());
+        assert!(GrantLimits::new(8, 1, Some(0), None).is_err());
+        assert!(GrantLimits::new(8, 1, None, Some(usize::MAX)).is_err());
+        assert!(GrantLimits::new(8, 1, None, Some(0)).is_err());
+        assert!(GrantLimits::new(8, 5, None, None).is_err());
+        assert!(GrantLimits::new(1, 2, None, None).is_err());
+        let serial = GrantLimits::new(8, 1, None, None).unwrap();
+        assert_eq!(serial.opening_preparations(), None);
+        assert_eq!(serial.followup_preparations(), None);
+    }
+
+    #[cfg(feature = "grant-index")]
+    #[test]
+    fn changing_width_keeps_the_same_preparation_capacity() {
+        for width in [2, 3, 4] {
+            let limits = GrantLimits::new(16, width, None, None).unwrap();
+            assert_eq!(limits.opening_preparations(), Some(8));
+            assert_eq!(limits.followup_preparations(), Some(8));
+            let gate = Gate::new(GrantLimits::new(16, width, Some(12), Some(3)).unwrap());
+            assert_eq!(gate.width, width);
+            assert_eq!(gate.starting.unwrap().available_permits(), 12);
+            assert_eq!(gate.resuming.unwrap().available_permits(), 3);
+        }
+    }
+
+    #[tokio::test]
+    async fn queued_openings_leave_bounded_room_for_current_grants() {
+        let gate = Gate::new(GrantLimits::new(16, 1, Some(12), Some(3)).unwrap());
+        let mut starts = Vec::new();
+        for _ in 0..12 {
+            starts.push(gate.prepare(Preparation::Open).await.unwrap().unwrap());
+        }
         let mut queued = pin!(gate.prepare(Preparation::Open));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(queued.as_mut().poll(&mut cx).is_pending());
 
         // Saturate and release the other pool while a real opener waits.
-        let resources = gate.resuming.try_acquire_many(8).unwrap();
+        let resources = gate.resuming.as_ref().unwrap().try_acquire_many(3).unwrap();
         let mut proof = pin!(gate.prepare(Preparation::Resource));
         assert!(proof.as_mut().poll(&mut cx).is_pending());
         drop(resources);
         assert!(matches!(
             proof.as_mut().poll(&mut cx),
-            std::task::Poll::Ready(Ok(_))
+            std::task::Poll::Ready(Ok(Some(_)))
         ));
         let mut resume = pin!(gate.prepare(Preparation::Resume));
         assert!(matches!(
             resume.as_mut().poll(&mut cx),
-            std::task::Poll::Ready(Ok(_))
+            std::task::Poll::Ready(Ok(Some(_)))
         ));
         assert!(queued.as_mut().poll(&mut cx).is_pending());
-        drop(starts);
+        starts.pop();
         assert!(matches!(
             queued.as_mut().poll(&mut cx),
-            std::task::Poll::Ready(Ok(_))
+            std::task::Poll::Ready(Ok(Some(_)))
         ));
+    }
+
+    #[tokio::test]
+    async fn immediate_continuation_keeps_its_permit_and_waiting_releases_it() {
+        use tokio::time::{Duration, Instant};
+        let gate = Gate::new(GrantLimits::new(2, 1, Some(1), Some(1)).unwrap());
+        let pool = gate.starting.as_ref().unwrap();
+        let held = gate.prepare(Preparation::Resource).await.unwrap();
+        let start = gate.prepare(Preparation::Open).await.unwrap();
+        let immediate = gate.resume(start, Instant::now()).await.unwrap();
+        assert_eq!(pool.available_permits(), 0);
+        let mut cx = Context::from_waker(Waker::noop());
+        {
+            let mut wait = pin!(gate.resume(immediate, Instant::now() + Duration::from_secs(60)));
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(pool.available_permits(), 1);
+        }
+        // Cancelling a waiter must not leave the next request queued behind it.
+        {
+            let mut wait = pin!(gate.prepare(Preparation::Resume));
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+        }
+        drop(held);
+        assert_eq!(gate.resuming.as_ref().unwrap().available_permits(), 1);
     }
 }

@@ -62,7 +62,8 @@ requires no interaction. First use still requires independent authorization.
 
 ## 3. Improve throughput and tail latency
 
-- [ ] Decouple grant preparation concurrency from ledger batch size. Preserve authorization checks and abuse protection while allowing more independent work to execute concurrently.
+- [x] Decouple grant preparation concurrency from ledger batch size. Preserve authorization checks and abuse protection while allowing more independent work to execute concurrently.
+  See the [per-store controls and signed comparison](GNAP-HOST.md#tune-preparation-independently).
 - [ ] Measure [pipelined replication](https://github.com/tigerbeetle/tigerbeetle/blob/main/docs/ARCHITECTURE.md),
   concurrent disk writes and replication, and group commit. Batch independent
   commands already queued, preserve individual outcomes and dispatch idle

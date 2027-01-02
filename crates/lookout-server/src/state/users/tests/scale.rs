@@ -59,6 +59,15 @@ fn commands(stores: &[Arc<GnapStore>]) -> Result<usize> {
 }
 
 async fn load(workers: usize) -> Result<()> {
+    let preparation_limit = |name: &str| -> Result<Option<usize>> {
+        match std::env::var(name) {
+            Ok(value) => Ok(Some(value.parse()?)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    };
+    let starting = preparation_limit("LOOKOUT_OPENING_PREPARATIONS")?;
+    let resuming = preparation_limit("LOOKOUT_FOLLOWUP_PREPARATIONS")?;
     let sizes = std::env::var("LOOKOUT_SIGNED_LOAD")
         .unwrap_or_else(|_| "1,16,128,1000".into())
         .split(',')
@@ -154,7 +163,10 @@ async fn load(workers: usize) -> Result<()> {
         }
         settings.capacity.openings = permits;
         settings.capacity.ready_batch = width;
+        settings.capacity.opening_preparations = starting;
+        settings.capacity.followup_preparations = resuming;
         settings.capacity.validate()?;
+        let limits = settings.capacity.grant_limits()?;
         eprintln!("Preparing {population} independent LO signers");
         let start = Instant::now();
         match profile.as_str() {
@@ -240,15 +252,14 @@ async fn load(workers: usize) -> Result<()> {
             &stores,
             groups,
         )?;
-        let hosts = BrowserHosts::configured(
+        let hosts = BrowserHosts::with_limits(
             lookout_access::Config {
                 resource_origin: settings.origin.clone(),
                 resource: settings.resource.clone(),
             },
             issuer.origin.clone(),
             users,
-            permits,
-            width,
+            limits,
         )
         .await?;
         let barrier = Arc::new(tokio::sync::Barrier::new(size + 1));
@@ -347,6 +358,8 @@ async fn load(workers: usize) -> Result<()> {
             assert_eq!(control_before, replay.ledger_commands()?);
         }
         let mut report = json!({"buffered_index":buffered,"roster":profile,"elapsed_ms":elapsed_ms,"users":size,"width":width,"openings":permits,"keys_ms":key_ms,"oidc_ms":login_ms,
+            "opening_preparations":limits.opening_preparations(),
+            "followup_preparations":limits.followup_preparations(),
             "commands":calls,"grants":opened.len(),"authorized":total.len(),"errors":errors,
             "under_one_second":total.iter().filter(|v|**v<1_000_000).count()});
         if let Some(window) = window {
@@ -536,15 +549,14 @@ async fn partitioned() -> Result<()> {
         &stores,
         groups,
     )?;
-    let hosts = BrowserHosts::configured(
+    let hosts = BrowserHosts::with_limits(
         lookout_access::Config {
             resource_origin: config.origin.clone(),
             resource: config.resource.clone(),
         },
         issuer.origin.clone(),
         users,
-        16,
-        4,
+        config.capacity.grant_limits()?,
     )
     .await?;
     for name in ["alice", "bob"] {

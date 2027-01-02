@@ -9,7 +9,9 @@ struct Sample {
     phase: &'static str,
     wait: Duration,
     service: Duration,
-    width: usize,
+    // At permit acquisition this samples occupied slots on that store.
+    // At dispatch it counts members of a single ledger group.
+    concurrency: usize,
 }
 
 static TRIAL: Mutex<Option<Vec<Sample>>> = Mutex::new(None);
@@ -26,7 +28,7 @@ pub(super) fn record(
     queued: Instant,
     started: Instant,
     finished: Instant,
-    width: usize,
+    concurrency: usize,
 ) {
     if let Ok(mut trial) = TRIAL.lock()
         && let Some(data) = trial.as_mut()
@@ -36,7 +38,7 @@ pub(super) fn record(
             phase,
             wait: started.duration_since(queued),
             service: finished.duration_since(started),
-            width,
+            concurrency,
         });
     }
 }
@@ -66,24 +68,25 @@ pub fn finish() -> serde_json::Value {
             continue;
         }
         let mut waits: Vec<_> = samples.iter().map(|s| s.wait.as_micros()).collect();
-        let mut times: Vec<_> = samples.iter().map(|s| s.service.as_micros()).collect();
-        let mut widths = [0usize; 4];
-        for s in &samples {
-            widths[s.width - 1] += 1;
-        }
         let summary = |v: &mut [u128]| {
             v.sort_unstable();
             let at = |p: usize| v[(v.len() * p).div_ceil(100) - 1];
             json!({"p50":at(50),"p95":at(95),"p99":at(99)})
         };
         if phase.ends_with("_permit") {
-            result[phase] = json!({"count": samples.len(), "queue_us":summary(&mut waits)});
+            let peak = samples.iter().map(|s| s.concurrency).max();
+            result[phase] = json!({"count": samples.len(), "queue_us":summary(&mut waits), "peak_occupied":peak});
             continue;
         }
+        let mut times: Vec<_> = samples.iter().map(|s| s.service.as_micros()).collect();
         result[phase] = json!({"count": samples.len(),"service_us":summary(&mut times)});
         // Claim and consent are intervals inside an interaction. Signing
         // also runs outside the drain. Only queued jobs have drain widths.
         if !matches!(phase, "sign" | "claim" | "consent") {
+            let mut widths = [0usize; 4];
+            for s in &samples {
+                widths[s.concurrency - 1] += 1;
+            }
             result[phase]["members_by_width"] = json!(widths);
             result[phase]["queue_us"] = summary(&mut waits);
         }
